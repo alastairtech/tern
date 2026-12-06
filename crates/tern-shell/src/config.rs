@@ -1,0 +1,583 @@
+//! UniBar settings, stored in ~/.config/tern/unibar.toml and changed from the settings window.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    Amber,
+    Teal,
+    Blue,
+    Rose,
+    Green,
+    Red,
+    Coral,
+    Yellow,
+    Mint,
+    Violet,
+    Orchid,
+    /// The colour in `Config::custom_accent`.
+    Custom,
+}
+
+impl Accent {
+    /// The built-in colours, in the order the settings window shows them.
+    pub const PRESETS: [Accent; 11] = [
+        Accent::Amber,
+        Accent::Yellow,
+        Accent::Green,
+        Accent::Mint,
+        Accent::Teal,
+        Accent::Blue,
+        Accent::Violet,
+        Accent::Orchid,
+        Accent::Rose,
+        Accent::Red,
+        Accent::Coral,
+    ];
+
+    /// The colour of a built-in accent; `None` for `Custom`.
+    pub fn preset_rgb(self) -> Option<u32> {
+        Some(match self {
+            Accent::Amber => 0xf0a64a,
+            Accent::Teal => 0x5cc8c2,
+            Accent::Blue => 0x6aa7f8,
+            Accent::Rose => 0xec7a9c,
+            Accent::Green => 0x8ccf7e,
+            Accent::Red => 0xe86868,
+            Accent::Coral => 0xf28c6c,
+            Accent::Yellow => 0xe6cf62,
+            Accent::Mint => 0x6fd8b0,
+            Accent::Violet => 0xa891f5,
+            Accent::Orchid => 0xd683e0,
+            Accent::Custom => return None,
+        })
+    }
+}
+
+/// Parse a hex colour: `#rrggbb`, `rrggbb`, `#rgb` or `rgb`.
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        6 => u32::from_str_radix(h, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+            Some((r * 0x11) << 16 | (g * 0x11) << 8 | b * 0x11)
+        }
+        _ => None,
+    }
+}
+
+pub fn hex(rgb: u32) -> String {
+    format!("#{rgb:06x}")
+}
+
+/// Which screen edge the bar sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarPosition {
+    Top,
+    Bottom,
+}
+
+/// Whether the bar spans the screen or only its content's width, centred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarWidth {
+    Full,
+    Fit,
+}
+
+/// Where notifications pop up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotifyPosition {
+    #[default]
+    TopRight,
+    TopCenter,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
+impl NotifyPosition {
+    pub const ALL: [NotifyPosition; 5] = [NotifyPosition::TopRight, NotifyPosition::TopCenter, NotifyPosition::TopLeft, NotifyPosition::BottomRight, NotifyPosition::BottomLeft];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            NotifyPosition::TopRight => "Top right",
+            NotifyPosition::TopCenter => "Top centre",
+            NotifyPosition::TopLeft => "Top left",
+            NotifyPosition::BottomRight => "Bottom right",
+            NotifyPosition::BottomLeft => "Bottom left",
+        }
+    }
+}
+
+/// Where the volume and brightness level shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OsdPosition {
+    Bottom,
+    Centre,
+    Top,
+}
+
+impl OsdPosition {
+    pub const ALL: [OsdPosition; 3] = [OsdPosition::Bottom, OsdPosition::Centre, OsdPosition::Top];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OsdPosition::Bottom => "Bottom",
+            OsdPosition::Centre => "Centre",
+            OsdPosition::Top => "Top",
+        }
+    }
+}
+
+/// Something the bar can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarItem {
+    Workspaces,
+    Search,
+    Network,
+    Bluetooth,
+    Weather,
+    Volume,
+    Battery,
+    Clock,
+    Power,
+}
+
+impl BarItem {
+    /// The default order.
+    pub const ALL: [BarItem; 9] =
+        [BarItem::Workspaces, BarItem::Search, BarItem::Network, BarItem::Bluetooth, BarItem::Weather, BarItem::Volume, BarItem::Battery, BarItem::Clock, BarItem::Power];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BarItem::Workspaces => "Workspaces",
+            BarItem::Search => "Search",
+            BarItem::Network => "Wi-Fi",
+            BarItem::Bluetooth => "Bluetooth",
+            BarItem::Weather => "Weather",
+            BarItem::Volume => "Volume",
+            BarItem::Battery => "Battery",
+            BarItem::Clock => "Clock",
+            BarItem::Power => "Power",
+        }
+    }
+
+    /// What it is, for items without text.
+    pub fn about(self) -> &'static str {
+        match self {
+            BarItem::Workspaces => "Dots; click one to switch",
+            BarItem::Power => "Lock, suspend, log out, restart, shut down",
+            BarItem::Weather => "Set the place on the Time & weather page; click for the forecast",
+            _ => "",
+        }
+    }
+
+    /// What its text is, for the settings window; `None` if it has none.
+    pub fn text_hint(self) -> Option<&'static str> {
+        match self {
+            BarItem::Workspaces => None,
+            BarItem::Search => Some("\"Search apps, windows, files\""),
+            BarItem::Network => Some("Network name"),
+            BarItem::Bluetooth => Some("Connected device"),
+            BarItem::Weather => Some("Temperature"),
+            BarItem::Volume => Some("Volume level"),
+            BarItem::Battery => Some("Charge percentage"),
+            BarItem::Clock => Some("Date and time"),
+            BarItem::Power => None,
+        }
+    }
+}
+
+/// One bar item's place and look.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarItemCfg {
+    pub item: BarItem,
+    #[serde(default = "yes")]
+    pub show: bool,
+    /// Show its text next to its icon.
+    #[serde(default = "yes")]
+    pub text: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// The first day of the week in the calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeekStart {
+    Monday,
+    Sunday,
+    Saturday,
+}
+
+impl WeekStart {
+    pub fn weekday(self) -> chrono::Weekday {
+        match self {
+            WeekStart::Monday => chrono::Weekday::Mon,
+            WeekStart::Sunday => chrono::Weekday::Sun,
+            WeekStart::Saturday => chrono::Weekday::Sat,
+        }
+    }
+}
+
+/// Which bundled icon set draws the bar's volume and battery icons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IconSet {
+    Lucide,
+    Tabler,
+    Phosphor,
+    Material,
+}
+
+impl IconSet {
+    pub const ALL: [IconSet; 4] = [IconSet::Lucide, IconSet::Tabler, IconSet::Phosphor, IconSet::Material];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IconSet::Lucide => "Lucide",
+            IconSet::Tabler => "Tabler",
+            IconSet::Phosphor => "Phosphor",
+            IconSet::Material => "Material",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub bar_height: u32,
+    pub bar_position: BarPosition,
+    pub bar_width: BarWidth,
+    /// Opacity of the bar's background in percent; text and icons stay solid.
+    pub bar_opacity: u32,
+    pub accent: Accent,
+    /// Used when `accent` is `custom`, as `#rrggbb`.
+    pub custom_accent: String,
+    pub icons: IconSet,
+    /// Font family for text; empty means the system's default sans-serif.
+    pub font: String,
+    /// Font family for numbers and labels (clock, battery, section titles); empty means the system monospace.
+    pub mono_font: String,
+    /// Size the bar's text and icons in proportion to the bar height, instead of `text_size`/`icon_size`.
+    pub scale_with_bar: bool,
+    /// Bar and search box text size in px when not scaling with the bar.
+    pub text_size: u32,
+    /// Bar icon size in px when not scaling with the bar.
+    pub icon_size: u32,
+    /// Search field as a rounded, accent-bordered box (off: a flat strip with an accent line).
+    pub search_box: bool,
+    /// How long the search box takes to grow out of the bar; 0 turns the animation off.
+    pub search_anim_ms: u32,
+    /// The bar's items in order, with whether each is shown and has its text.
+    /// Empty means the default order (see `items`).
+    pub bar_items: Vec<BarItemCfg>,
+    // Before `bar_items`: still read, so hidden items stay hidden, but no longer written.
+    #[serde(skip_serializing)]
+    pub show_workspaces: bool,
+    #[serde(skip_serializing)]
+    pub show_volume: bool,
+    #[serde(skip_serializing)]
+    pub show_network: bool,
+    #[serde(skip_serializing)]
+    pub show_battery: bool,
+    /// Show the battery as a share of its charge limit, so charged to the limit reads 100%.
+    pub battery_scale_to_limit: bool,
+    pub clock_24h: bool,
+    pub show_date: bool,
+    pub week_start: WeekStart,
+    /// ISO 8601 week numbers beside the calendar's rows.
+    pub week_numbers: bool,
+    pub search_files: bool,
+    pub running_limit: u32,
+    /// Typing this character first in the search runs the rest as a shell command.
+    pub run_prefix: String,
+    /// Super+Tab overview: a quick press leaves it open until you pick a window.
+    pub switcher_sticky: bool,
+    /// Holding Super+Tab at least this long (ms) makes letting go of Super switch, as a
+    /// classic switcher does. 0: holding never does.
+    pub switcher_hold_ms: u32,
+    /// Pressing Tab again while holding Super makes letting go of Super switch.
+    pub switcher_cycle_switches: bool,
+    /// Tapping Super alone opens the overview (kept open), when niri can bind it; Super+Tab
+    /// is then a plain switcher.
+    pub overview_on_super: bool,
+    /// Super+Q closes the window selected in the overview (not the one behind it).
+    pub switcher_super_q: bool,
+    /// Show the desktop wallpaper behind the overview instead of the dimmed windows.
+    pub switcher_wallpaper: bool,
+    /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
+    pub switcher_panel_opacity: u32,
+    /// The overview's side panel's share of the screen width, in percent (30 to 50).
+    pub switcher_panel_width: u32,
+    /// How long the overview takes to open and close (ms): windows zoom between their place on
+    /// the screen and the grid, and the side panel slides in. 0: no animation.
+    pub switcher_anim_ms: u32,
+    /// App ids the overview leaves out (its grid and workspace previews). Only in the file.
+    pub switcher_hidden_apps: Vec<String>,
+    /// Notifications (Settings → Notifications): where toasts appear, how long they stay
+    /// (seconds, when the app doesn't say), how many at once, do not disturb, keeping them in
+    /// the side panel, and apps whose notifications don't pop up.
+    pub notify_position: NotifyPosition,
+    pub notify_seconds: u32,
+    pub notify_max: u32,
+    pub notify_dnd: bool,
+    pub notify_history: bool,
+    pub notify_muted_apps: Vec<String>,
+    /// Tern's own toasts: Wi-Fi, Bluetooth, power.
+    pub notify_wifi: bool,
+    pub notify_bluetooth: bool,
+    pub notify_power: bool,
+    /// The volume and brightness level.
+    pub osd: bool,
+    pub osd_position: OsdPosition,
+    /// Apps pinned to the top of the search (desktop ids, in order). Right-click an app there to
+    /// pin or unpin it.
+    pub search_pins: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            bar_height: 30,
+            bar_position: BarPosition::Bottom,
+            bar_width: BarWidth::Full,
+            bar_opacity: 95,
+            accent: Accent::Amber,
+            custom_accent: "#b48cf0".into(),
+            icons: IconSet::Lucide,
+            font: String::new(),
+            mono_font: String::new(),
+            scale_with_bar: false,
+            text_size: 13,
+            icon_size: 15,
+            search_box: true,
+            search_anim_ms: 220,
+            bar_items: Vec::new(),
+            show_workspaces: true,
+            show_volume: true,
+            show_network: true,
+            show_battery: true,
+            battery_scale_to_limit: true,
+            clock_24h: true,
+            show_date: true,
+            week_start: WeekStart::Monday,
+            week_numbers: false,
+            search_files: true,
+            running_limit: 8,
+            run_prefix: ">".into(),
+            switcher_sticky: true,
+            switcher_hold_ms: 2000,
+            switcher_cycle_switches: true,
+            overview_on_super: true,
+            switcher_super_q: true,
+            switcher_wallpaper: false,
+            switcher_panel_opacity: 95,
+            switcher_panel_width: 40,
+            switcher_anim_ms: 260,
+            switcher_hidden_apps: Vec::new(),
+            notify_position: NotifyPosition::TopRight,
+            notify_seconds: 6,
+            notify_max: 4,
+            notify_dnd: false,
+            notify_history: true,
+            notify_muted_apps: Vec::new(),
+            notify_wifi: true,
+            notify_bluetooth: true,
+            notify_power: true,
+            osd: true,
+            osd_position: OsdPosition::Bottom,
+            search_pins: Vec::new(),
+        }
+    }
+}
+
+pub fn path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    base.join("tern/unibar.toml")
+}
+
+/// Marks the Super-tap binding in the Tern session's binds.kdl (written by Tern Settings when
+/// niri supports release bindings).
+pub const SUPER_TAP_MARK: &str = "// tern: tap Super for the overview";
+
+/// Is tapping Super bound to the overview in the Tern session?
+/// Marks the Super+Q binding Tern Settings points at tern-shell.
+pub const SUPER_Q_MARK: &str = "// tern: closes the overview's selected window";
+
+pub fn super_tap_bound() -> bool {
+    std::fs::read_to_string(path().with_file_name("binds.kdl")).is_ok_and(|t| t.contains(SUPER_TAP_MARK))
+}
+
+impl Config {
+    pub fn load() -> Config {
+        match std::fs::read_to_string(path()) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+                eprintln!("tern-shell: ignoring bad {}: {e}", path().display());
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        }
+    }
+
+    pub fn save(&self) {
+        let p = path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match toml::to_string_pretty(self) {
+            Ok(text) => {
+                if let Err(e) = std::fs::write(&p, format!("# UniBar settings. Edited by the settings window; hand edits apply on restart.\n{text}")) {
+                    eprintln!("tern-shell: could not save {}: {e}", p.display());
+                }
+            }
+            Err(e) => eprintln!("tern-shell: could not encode settings: {e}"),
+        }
+    }
+
+    /// The accent colour in use. A bad custom colour falls back to amber.
+    pub fn accent_rgb(&self) -> u32 {
+        self.accent.preset_rgb().or_else(|| parse_hex(&self.custom_accent)).unwrap_or(0xf0a64a)
+    }
+
+    /// The bar's layer-shell anchor: its edge, plus both sides (the surface always spans the
+    /// screen; in `Fit` the bar is drawn as a centred panel on a transparent strip).
+    pub fn bar_anchor(&self) -> iced_layershell::reexport::Anchor {
+        use iced_layershell::reexport::Anchor;
+        let edge = match self.bar_position {
+            BarPosition::Top => Anchor::Top,
+            BarPosition::Bottom => Anchor::Bottom,
+        };
+        edge | Anchor::Left | Anchor::Right
+    }
+
+    /// Every bar item once, in the order set; new or missing ones go at the end.
+    pub fn items(&self) -> Vec<BarItemCfg> {
+        let mut out: Vec<BarItemCfg> = Vec::new();
+        for i in &self.bar_items {
+            if !out.iter().any(|o| o.item == i.item) {
+                out.push(i.clone());
+            }
+        }
+        for item in BarItem::ALL {
+            if !out.iter().any(|o| o.item == item) {
+                // missing items go at the end, except Bluetooth (added later), which goes after Wi-Fi
+                let at = match item {
+                    BarItem::Bluetooth => out.iter().position(|o| o.item == BarItem::Network).map_or(out.len(), |i| i + 1),
+                    BarItem::Weather => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
+                    _ => out.len(),
+                };
+                let show = match item {
+                    BarItem::Workspaces => self.show_workspaces,
+                    BarItem::Volume => self.show_volume,
+                    BarItem::Network => self.show_network,
+                    BarItem::Battery => self.show_battery,
+                    // new: off until you turn it on
+                    BarItem::Weather => false,
+                    _ => true,
+                };
+                // Wi-Fi was icon-only before its name could be shown; Bluetooth starts as an icon
+                out.insert(at, BarItemCfg { item, show, text: !matches!(item, BarItem::Network | BarItem::Bluetooth) });
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn item(&self, item: BarItem) -> BarItemCfg {
+        self.items().into_iter().find(|i| i.item == item).unwrap()
+    }
+
+    /// Text size for the bar and search box.
+    pub fn bar_text_size(&self) -> f32 {
+        if self.scale_with_bar { (self.bar_height as f32 * 13.0 / 30.0).round().clamp(10.0, 24.0) } else { self.text_size as f32 }
+    }
+
+    /// Icon size for the bar.
+    pub fn bar_icon_size(&self) -> f32 {
+        if self.scale_with_bar { (self.bar_height as f32 * 15.0 / 30.0).round().clamp(12.0, 32.0) } else { self.icon_size as f32 }
+    }
+
+    pub fn run_prefix(&self) -> char {
+        self.run_prefix.chars().find(|c| !c.is_whitespace()).unwrap_or('>')
+    }
+
+    pub fn clock_format(&self) -> &'static str {
+        match (self.show_date, self.clock_24h) {
+            (true, true) => "%a %-d %b · %H:%M",
+            (true, false) => "%a %-d %b · %-I:%M %p",
+            (false, true) => "%H:%M",
+            (false, false) => "%-I:%M %p",
+        }
+    }
+
+    /// Just the time, for the calendar.
+    pub fn time_format(&self) -> &'static str {
+        if self.clock_24h { "%H:%M" } else { "%-I:%M %p" }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_items_from_old_and_new_settings() {
+        let old: Config = toml::from_str("show_volume = false").unwrap();
+        let items = old.items();
+        assert_eq!(items.iter().map(|i| i.item).collect::<Vec<_>>(), BarItem::ALL);
+        assert!(!old.item(BarItem::Volume).show && old.item(BarItem::Battery).show);
+        let new: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\ntext = false\n[[bar_items]]\nitem = \"search\"\n").unwrap();
+        let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
+        // Weather (newer than a saved order) goes just before the clock, hidden until turned on
+        assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
+        assert_eq!(order.len(), 9);
+        assert_eq!(order[8], BarItem::Power);
+        assert!(!new.item(BarItem::Weather).show);
+        // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
+        let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();
+        let order: Vec<BarItem> = saved.items().iter().map(|i| i.item).collect();
+        assert_eq!(order[..5], [BarItem::Weather, BarItem::Clock, BarItem::Network, BarItem::Bluetooth, BarItem::Power]);
+        assert!(saved.item(BarItem::Bluetooth).show && !saved.item(BarItem::Bluetooth).text);
+        assert!(!new.item(BarItem::Clock).text && new.item(BarItem::Clock).show);
+        assert!(!toml::to_string(&new).unwrap().contains("show_volume"));
+    }
+
+    #[test]
+    fn hex_forms() {
+        assert_eq!(parse_hex("#b48cf0"), Some(0xb48cf0));
+        assert_eq!(parse_hex("B48CF0"), Some(0xb48cf0));
+        assert_eq!(parse_hex("#f80"), Some(0xff8800));
+        assert_eq!(parse_hex("#b48cf"), None);
+        assert_eq!(parse_hex("#gggggg"), None);
+        assert_eq!(parse_hex("+12345"), None);
+        assert_eq!(hex(0x0a0b0c), "#0a0b0c");
+    }
+
+    #[test]
+    fn old_and_custom_configs() {
+        let old: Config = toml::from_str("accent = \"teal\"").unwrap();
+        assert_eq!(old.accent_rgb(), 0x5cc8c2);
+        let custom: Config = toml::from_str("accent = \"custom\"\ncustom_accent = \"#123456\"").unwrap();
+        assert_eq!(custom.accent_rgb(), 0x123456);
+        let bad: Config = toml::from_str("accent = \"custom\"\ncustom_accent = \"nope\"").unwrap();
+        assert_eq!(bad.accent_rgb(), 0xf0a64a);
+    }
+}

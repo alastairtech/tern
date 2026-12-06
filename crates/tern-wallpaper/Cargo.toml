@@ -1,0 +1,12 @@
+[package]
+name = "tern-wallpaper"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Draws Tern's desktop wallpaper on every output"
+
+[dependencies]
+iced = { version = "0.14", features = ["image", "tokio"] }
+iced_layershell = "0.19.1"
+tern-common = { path = "../tern-common" }
+tokio = { version = "1.54.1", features = ["rt", "time"] }

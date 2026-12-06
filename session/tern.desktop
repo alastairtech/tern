@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Tern
+Comment=Tern desktop: the niri compositor with the Tern shell
+Exec=tern-session
+Type=Application
+DesktopNames=Tern;niri

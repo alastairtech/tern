@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tern Settings
+Comment=Wallpaper, lock screen, UniBar, default apps and credits
+Exec=tern-settings
+Icon=tern
+Terminal=false
+Categories=Settings;
+Keywords=wallpaper;background;lock;bar;unibar;default;apps;about;credits;
+StartupWMClass=tern-settings

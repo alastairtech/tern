@@ -1,0 +1,4808 @@
+//! tern-shell: the Tern bottom bar and Super search, as Wayland layer-shell surfaces.
+//!
+//!   tern-shell                       run the shell
+//!   tern-shell msg search toggle     open or close the search
+//!   tern-shell msg search query fire open the search with text
+
+// shared with tern-settings and tern-lock, which use parts the bar does not
+#[allow(dead_code)]
+mod config;
+mod audio;
+mod bluetooth;
+mod capture;
+mod events;
+mod notify;
+mod toasts;
+#[allow(dead_code)]
+mod fonts;
+mod icons;
+mod idle;
+mod locker;
+mod network;
+mod niri;
+mod power;
+mod ipc;
+mod pane;
+mod search;
+mod status;
+mod sysmon;
+mod toplevels;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use iced::widget::{Space, Text, button, column, container, image, mouse_area, pick_list, responsive, row, sensor, scrollable, slider, stack, svg, text_input, toggler, tooltip};
+use iced::{Alignment, Border, Color, Element, Event, Length, Point, Subscription, Task, keyboard, window};
+use iced_layershell::build_pattern::daemon;
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
+use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
+use iced_layershell::to_layer_message;
+
+use search::{Action, App, Item};
+use std::collections::HashMap;
+use toplevels::{Toplevels, Window, Workspace};
+
+mod theme {
+    use iced::{Color, Font};
+    const fn rgb(hex: u32) -> Color {
+        Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    }
+    pub const PANEL: Color = Color { a: 0.95, ..rgb(0x0d1117) };
+    pub const SURFACE: Color = rgb(0x1b222c);
+    pub const SURFACE2: Color = rgb(0x232c38);
+    pub const LINE: Color = rgb(0x2e3947);
+    pub const TEXT: Color = rgb(0xc9d2de);
+    pub const DIM: Color = rgb(0x6f7d8f);
+    static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xf0a64a);
+    static BAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
+    /// Accent colour from the settings.
+    pub fn accent() -> Color {
+        let v = ACCENT_RGB.load(std::sync::atomic::Ordering::Relaxed);
+        Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    }
+    /// Bar height from the settings.
+    pub fn bar_height() -> u32 {
+        BAR.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    static FONTS: std::sync::RwLock<(Font, Font)> = std::sync::RwLock::new((Font::DEFAULT, Font::MONOSPACE));
+    static BAR_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(95);
+    /// The bar's background, at the opacity from the settings.
+    pub fn bar_bg() -> Color {
+        Color { a: BAR_ALPHA.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0, ..PANEL }
+    }
+    static BAR_TEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(13);
+    static BAR_ICON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(15);
+    /// Text font from the settings.
+    pub fn font() -> Font {
+        FONTS.read().unwrap().0
+    }
+    /// Font for numbers and labels from the settings.
+    pub fn mono() -> Font {
+        FONTS.read().unwrap().1
+    }
+    /// Text size in the bar and search box.
+    pub fn bar_text() -> f32 {
+        BAR_TEXT.load(std::sync::atomic::Ordering::Relaxed) as f32
+    }
+    /// Icon size in the bar.
+    pub fn bar_icon() -> f32 {
+        BAR_ICON.load(std::sync::atomic::Ordering::Relaxed) as f32
+    }
+    pub fn apply(cfg: &crate::config::Config) {
+        use std::sync::atomic::Ordering::Relaxed;
+        ACCENT_RGB.store(cfg.accent_rgb(), Relaxed);
+        BAR.store(cfg.bar_height, Relaxed);
+        BAR_TEXT.store(cfg.bar_text_size() as u32, Relaxed);
+        BAR_ALPHA.store(cfg.bar_opacity.min(100), Relaxed);
+        BAR_ICON.store(cfg.bar_icon_size() as u32, Relaxed);
+        *FONTS.write().unwrap() = (crate::fonts::font(&cfg.font, Font::DEFAULT), crate::fonts::font(&cfg.mono_font, Font::MONOSPACE));
+    }
+    pub const ACCENT2: Color = rgb(0x6cc3c9);
+    pub const ERROR: Color = rgb(0xe86868);
+    pub const SCRIM: Color = Color { a: 0.55, ..rgb(0x05080c) };
+    pub const SIZE: f32 = 13.0;
+}
+
+/// `iced::widget::text` in the font from the settings. Calls that set `.font(...)` override it.
+fn text<'a>(fragment: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    iced::widget::text(fragment).font(theme::font())
+}
+/// The font list entry that means "the system default".
+/// Width of the search box when it starts growing out of the bar's search hint.
+const START_W: f32 = 260.0;
+const INPUT_ID: &str = "tern-search-input";
+const WIFI_PW_ID: &str = "tern-wifi-password";
+/// Space between bar items, between an item's icon and its text, and at the bar's ends.
+const ITEM_GAP: f32 = 16.0;
+const ICON_GAP: f32 = 6.0;
+const BAR_PAD: f32 = 14.0;
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("msg") => return ipc::send(&args[1..]),
+        Some("brightness") => return brightness(args.get(1).map(String::as_str).unwrap_or("")),
+        Some("-h" | "--help" | "help") => {
+            println!("usage: tern-shell [msg search toggle|open|close|query TEXT] [msg power|volume|network|calendar|session toggle|open|close] [brightness +N|-N|N]");
+            return std::process::ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    theme::apply(&config::Config::load());
+    let result = daemon(Shell::new, || "tern-shell".to_string(), Shell::update, Shell::view)
+        .subscription(Shell::subscription)
+        .style(Shell::style)
+        .theme(Shell::theme)
+        .settings(Settings {
+            layer_settings: LayerShellSettings {
+                size: Some((0, theme::bar_height())),
+                exclusive_zone: theme::bar_height() as i32,
+                anchor: config::Config::load().bar_anchor(),
+                layer: Layer::Top,
+                keyboard_interactivity: KeyboardInteractivity::None,
+                start_mode: StartMode::AllScreens,
+                ..Default::default()
+            },
+            default_text_size: theme::SIZE.into(),
+            ..Default::default()
+        })
+        .run();
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tern-shell: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Default)]
+struct Shell {
+    overlay: Option<window::Id>,
+    apps: Arc<Vec<App>>,
+    toplevels: Option<Toplevels>,
+    windows: Vec<Window>,
+    workspaces: Vec<Workspace>,
+    status: status::Status,
+    // search state
+    query: String,
+    results: Vec<Item>,
+    selected: usize,
+    skip_window: Option<u32>,
+    recent: Vec<PathBuf>,
+    fd: (String, Vec<PathBuf>),
+    pointer_from: Option<Point>,
+    hover_armed: bool,
+    /// When the search box started growing out of the bar's search hint.
+    search_anim: Option<Instant>,
+    /// Keep redrawing until then (a menu that has just opened).
+    redraw_until: Option<Instant>,
+    // Super+Tab switcher
+    switcher: Option<window::Id>,
+    sw_list: Vec<Window>,
+    sw_sel: usize,
+    sw_from: Option<u32>,
+    sw_sticky: bool,
+    /// Super is held (as far as the switcher has seen), since when, and whether Super+Tab was
+    /// pressed again during this hold.
+    sw_super_down: bool,
+    sw_hold_start: Option<Instant>,
+    sw_cycled: bool,
+    /// A Super tap opens the sticky overview, so Super+Tab is a plain switcher.
+    sw_super_tap: bool,
+    /// The wallpaper behind the overview, when it shows one.
+    sw_bg: Option<SwitcherBg>,
+    /// CPU and memory use over the last five minutes, for the side panel.
+    sysmon: sysmon::SysMon,
+    /// Where niri has the overview's windows (by Tern's id), for zooming between there and the grid.
+    sw_place: HashMap<u32, niri::Placed>,
+    /// The output's workspaces and its size, for the previews down the overview's left edge.
+    sw_spaces: Vec<niri::Workspace>,
+    sw_output: Option<(f32, f32)>,
+    /// The preview under the pointer, and how far each is slid out (0 half hidden, 1 out).
+    sw_ws_hover: Option<u64>,
+    sw_ws_slide: HashMap<u64, f32>,
+    sw_slide_at: Option<Instant>,
+    /// The pointer over the overview, and a window being dragged to a workspace.
+    sw_cursor: iced::Point,
+    sw_drag: Option<Drag>,
+    /// The overview's opening: when it was asked for, whether its surface is up and the windows'
+    /// places are known (it starts when both are), and when it started.
+    sw_open_at: Option<Instant>,
+    sw_opened: bool,
+    sw_placed: bool,
+    sw_anim_at: Option<Instant>,
+    /// Closing: when it started, and the window to bring forward once it has.
+    sw_leaving: Option<Instant>,
+    sw_leave_activate: Option<u32>,
+    /// The window picked to close the overview, which zooms to where niri brings it.
+    sw_picked: Option<u32>,
+    /// The wallpaper worked out ahead of time, for the next time the overview opens.
+    sw_bg_ready: Option<BgReady>,
+    /// It is being worked out again.
+    sw_bg_loading: bool,
+    /// When the wallpaper's settings last changed, to work it out again when they do.
+    wallpaper_modified: Option<std::time::SystemTime>,
+    /// Windows closed from the overview that the compositor still lists (so they aren't re-added).
+    sw_closing: std::collections::HashSet<u32>,
+    /// Columns the switcher's grid has now (set while drawing it), for the up and down arrows.
+    sw_cols: std::cell::Cell<usize>,
+    /// Where the first window picture in the grid starts, down from the overview's top (set
+    /// while laying the grid out), to line the workspace previews up with it.
+    sw_grid_top: std::cell::Cell<f32>,
+    /// Window pictures, when the compositor can capture windows.
+    capture: Option<capture::Capture>,
+    thumbs: std::collections::HashMap<u32, capture::Thumb>,
+    pane: pane::Pane,
+    /// The list open under the side panel's Wi-Fi and Bluetooth tiles.
+    pane_open: Option<PaneSection>,
+    bt: bluetooth::Bluetooth,
+    bt_scanning: bool,
+    bt_busy: Option<String>,
+    bt_error: Option<String>,
+    // settings
+    config: config::Config,
+    /// When unibar.toml last changed (Tern Settings edits it), to apply edits as they happen.
+    config_modified: Option<std::time::SystemTime>,
+    // battery menu
+    power_menu: Option<window::Id>,
+    power: power::Power,
+    power_error: Option<String>,
+    // power (session) menu
+    session_menu: Option<window::Id>,
+    /// The action waiting for a second click to confirm.
+    session_confirm: Option<SessionAction>,
+    can_hibernate: bool,
+    // calendar
+    calendar_menu: Option<window::Id>,
+    /// First day of the month the calendar shows.
+    cal_month: Option<chrono::NaiveDate>,
+    // network menu
+    network_menu: Option<window::Id>,
+    bluetooth_menu: Option<window::Id>,
+    /// The weather (Time & weather page): settings, the last forecast, and when it was asked for.
+    weather_cfg: tern_common::weather::Settings,
+    weather_cfg_modified: Option<std::time::SystemTime>,
+    weather: Option<Result<tern_common::weather::Weather, String>>,
+    weather_at: Option<Instant>,
+    /// The side panel's forecast is showing.
+    weather_open: bool,
+    /// You, for the top of the search: name, user@host, and your photo (bytes, picture), read
+    /// when the search opens.
+    me: Option<(String, String, Option<(Vec<u8>, image::Handle)>)>,
+    /// Dragging a pinned app: which one (its place in the shown list) and whether it has moved
+    /// far enough to be a drag rather than a click; where the pointer is over the pins, and where
+    /// it was pressed.
+    pin_drag: Option<(usize, bool)>,
+    /// The search's power button is showing lock, suspend… in place of the results.
+    search_power: bool,
+    pin_x: f32,
+    pin_press_x: f32,
+    /// Now Playing: when the media was read (to move the progress bar on), its cover art (url,
+    /// picture) and the one being fetched, and a seek being dragged (seconds).
+    media_at: Option<Instant>,
+    art: Option<(String, image::Handle)>,
+    art_loading: Option<String>,
+    media_seek: Option<f32>,
+    media_ticks: u32,
+    /// Notifications: kept for the side panel (oldest first), showing as toasts, and the
+    /// connection to tell apps what happened to them.
+    notes: Vec<notify::Note>,
+    toasts: Vec<toasts::Toast>,
+    toast_window: Option<window::Id>,
+    toast_hover: Option<u32>,
+    notify_bus: Option<notify::Bus>,
+    /// Where the toast surface was opened.
+    toast_pos: config::NotifyPosition,
+    /// The volume or brightness level at the bottom of the screen.
+    osd: Option<toasts::Osd>,
+    osd_window: Option<window::Id>,
+    brightness_seen: Option<u8>,
+    /// A status has been read, so changes after it can be announced.
+    status_seen: bool,
+    /// Idle timers, and the Power page's settings they follow.
+    idle: Option<idle::Idle>,
+    power_cfg: tern_common::power::Power,
+    power_cfg_modified: Option<std::time::SystemTime>,
+    /// On battery power, as last seen (decides which timeouts and profile apply).
+    on_battery: bool,
+    /// The low-battery power saver has been switched on (until plugged in again).
+    saver_on: bool,
+    /// What the bar's Bluetooth item shows (`None`: no Bluetooth).
+    bt_status: Option<bluetooth::Quick>,
+    net: network::Details,
+    net_scanning: bool,
+    /// What the menu is doing, e.g. "Connecting to Home…".
+    net_busy: Option<String>,
+    net_error: Option<String>,
+    /// The secured network the password field is open for, and what is typed in it.
+    net_password_for: Option<String>,
+    net_password: String,
+    // volume menu
+    volume_menu: Option<window::Id>,
+    audio: audio::Audio,
+    /// Width of the bar panel in Fit mode, to line the battery menu up with it.
+    fit_panel_w: f32,
+    bars: Vec<window::Id>,
+}
+
+/// What the power menu can do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionAction {
+    Lock,
+    Suspend,
+    Hibernate,
+    Logout,
+    Reboot,
+    Shutdown,
+}
+
+impl SessionAction {
+    fn label(self) -> &'static str {
+        match self {
+            SessionAction::Lock => "Lock",
+            SessionAction::Suspend => "Suspend",
+            SessionAction::Hibernate => "Hibernate",
+            SessionAction::Logout => "Log out",
+            SessionAction::Reboot => "Restart",
+            SessionAction::Shutdown => "Shut down",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            SessionAction::Lock => "Lock the screen",
+            SessionAction::Suspend => "Sleep, keeping everything open",
+            SessionAction::Hibernate => "Save to disk and power off",
+            SessionAction::Logout => "End the session; unsaved work is lost",
+            SessionAction::Reboot => "Restart the computer",
+            SessionAction::Shutdown => "Turn the computer off",
+        }
+    }
+
+    fn icon(self, g: &icons::Glyphs) -> &'static [u8] {
+        match self {
+            SessionAction::Lock => g.lock,
+            SessionAction::Suspend => g.suspend,
+            SessionAction::Hibernate => g.hibernate,
+            SessionAction::Logout => g.logout,
+            SessionAction::Reboot => g.restart,
+            SessionAction::Shutdown => g.power,
+        }
+    }
+
+    /// Ends the session or turns the computer off, so it asks twice.
+    fn confirm(self) -> bool {
+        matches!(self, SessionAction::Logout | SessionAction::Reboot | SessionAction::Shutdown)
+    }
+
+    fn command(self) -> String {
+        match self {
+            // tern-lock in the Tern session, logind (DMS's lock screen) elsewhere
+            SessionAction::Lock => locker::MENU_LOCK.into(),
+            // lock before sleeping, so the desktop isn't visible on waking
+            SessionAction::Suspend => locker::lock_then("systemctl suspend"),
+            SessionAction::Hibernate => locker::lock_then("systemctl hibernate"),
+            // niri ends the session; without niri, end this user's graphical login session
+            SessionAction::Logout => {
+                "niri msg action quit --skip-confirmation || loginctl terminate-session \"$(loginctl show-user \"$(id -u)\" -p Display --value)\"".into()
+            }
+            SessionAction::Reboot => "systemctl reboot".into(),
+            SessionAction::Shutdown => "systemctl poweroff".into(),
+        }
+    }
+}
+
+/// Gear icon (Material Design "settings" glyph, Apache-2.0).
+
+const GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>"##;
+
+/// Space between the switcher's windows, and what each card adds around its picture
+/// (padding, and the name and title under it).
+const SW_GAP: f32 = 14.0;
+/// The overview's top padding, the gap under its "N windows" heading, and a card's padding.
+const SW_TOP: f32 = 28.0;
+const SW_HEAD_GAP: f32 = 16.0;
+const SW_CARD_PAD: f32 = 10.0;
+const SW_CARD_X: f32 = 20.0;
+const SW_CARD_Y: f32 = 20.0 + 6.0 + 20.0 + 6.0 + 16.0;
+/// Below this picture height the grid stops shrinking and scrolls instead.
+const SW_MIN_PREVIEW_H: f32 = 90.0;
+
+/// The switcher's grid for `n` windows in a `w` × `h` area: the number of columns that makes the
+/// pictures (of shape `aspect`, width over height) as big as they can be, and the picture size.
+/// One window fills the area, two share it, more make rows; past what fits, it scrolls.
+/// A battery's state in words, and the time left or to full when known.
+fn battery_state(b: &power::Battery) -> (&str, Option<String>) {
+    match b.state.as_str() {
+        "discharging" => ("On battery", b.time_to_empty.map(|t| format!("{} left", power::format_duration(t)))),
+        "charging" => ("Charging", b.time_to_full.map(|t| format!("{} to full", power::format_duration(t)))),
+        "fully-charged" => ("Fully charged", None),
+        "pending-charge" => ("Plugged in, not charging", b.charge_limit.map(|l| format!("Held by the {l}% charge limit"))),
+        "" => ("Unknown", None),
+        other => (other, None),
+    }
+}
+
+/// The lists that open under the side panel's tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSection {
+    Wifi,
+    Bluetooth,
+}
+
+/// A Wi-Fi or Bluetooth tile in the side panel: click it for its list; its pill turns it on or off.
+fn tile(label: &'static str, sub: String, on: Option<bool>, open: bool, section: PaneSection, power: Message) -> Element<'static, Message> {
+    let on_ = on.unwrap_or(false);
+    let pill = button(text(match on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "–",
+    })
+    .font(theme::mono())
+    .size(theme::SIZE - 1.0)
+    .color(if on_ { theme::PANEL } else { theme::DIM }))
+    .padding([3, 10])
+    .on_press_maybe(on.is_some().then_some(power))
+    .style(move |_, st| button::Style {
+        background: Some(
+            if on_ {
+                theme::accent()
+            } else if matches!(st, button::Status::Hovered) {
+                theme::SURFACE2
+            } else {
+                theme::PANEL
+            }
+            .into(),
+        ),
+        border: Border { color: if on_ { theme::accent() } else { theme::LINE }, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    button(
+        row![
+            column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill),
+            pill,
+            text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([10, 12])
+    .width(Length::FillPortion(1))
+    .on_press(Message::PaneExpand(if open { None } else { Some(section) }))
+    .style(move |_, s| button::Style {
+        background: Some(
+            if open {
+                Color { a: 0.14, ..theme::accent() }
+            } else if matches!(s, button::Status::Hovered) {
+                theme::SURFACE2
+            } else {
+                theme::SURFACE
+            }
+            .into(),
+        ),
+        text_color: theme::TEXT,
+        border: Border { color: if open { Color { a: 0.5, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// A side panel card.
+fn pane_card(_: &iced::Theme) -> container::Style {
+    container::Style { background: Some(theme::SURFACE.into()), border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() }, ..Default::default() }
+}
+
+/// A small button in the side panel's lists.
+fn pane_btn(t: &'static str, on: Option<Message>) -> Element<'static, Message> {
+    button(text(t).size(theme::SIZE - 1.0).color(if on.is_some() { theme::TEXT } else { theme::DIM }))
+        .padding([5, 10])
+        .on_press_maybe(on)
+        .style(|_, st| button::Style {
+            background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::PANEL }.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Is a program on PATH?
+fn which(prog: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
+}
+
+/// The desktop wallpaper, for behind the overview.
+#[derive(Debug, Clone)]
+pub enum SwitcherBg {
+    /// The picture, its size in pixels, how it's fitted, the colour around it and the desktop's dim.
+    Image { handle: image::Handle, size: (u32, u32), fit: tern_common::wallpaper::Fit, colour: Color, dim: f32 },
+    Colour(Color),
+    Gradient(iced::Gradient),
+}
+
+/// An app's icon at `px`, or a plain box when it has none.
+fn app_icon<'a>(apps: &[App], app_id: &str, px: f32) -> Element<'a, Message> {
+    match search::window_icon(apps, app_id) {
+        Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(px).height(px).into(),
+        Some(p) => image(p).width(px).height(px).into(),
+        None => text("▣").size(px * 0.75).color(theme::ACCENT2).into(),
+    }
+}
+
+/// A place in the overview's column of workspaces.
+#[derive(Debug, Clone)]
+enum Slot {
+    Ws(niri::Workspace),
+    /// Standing in for a second workspace when niri has only one.
+    Blank(usize),
+    /// Add one (or drop a window on it to put it on a new one).
+    Plus(usize),
+}
+
+impl Slot {
+    /// An id for hover and sliding: the workspace's, else one no workspace has.
+    fn key(&self) -> u64 {
+        match self {
+            Slot::Ws(w) => w.id,
+            Slot::Blank(i) => u64::MAX - 1 - *i as u64,
+            Slot::Plus(_) => u64::MAX,
+        }
+    }
+}
+
+/// The "+" is this much the height of a workspace preview.
+const PLUS_H: f32 = 0.45;
+
+/// A window card pressed in the overview: a click picks it, a drag takes it to a workspace.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    idx: usize,
+    win: u32,
+    from: iced::Point,
+    /// Moved far enough to be a drag.
+    moved: bool,
+}
+
+/// How far the pointer moves before a press on a card is a drag.
+const DRAG_START: f32 = 8.0;
+/// Workspace previews: their width, and how long they take to slide out.
+const WS_W: f32 = 252.0;
+const WS_SLIDE: Duration = Duration::from_millis(160);
+
+/// Pair niri's windows with the overview's by app and title (each used once), as both see the
+/// same windows.
+fn match_placed(list: &[Window], placed: Vec<niri::Placed>) -> HashMap<u32, niri::Placed> {
+    let mut left: Vec<Option<niri::Placed>> = placed.into_iter().map(Some).collect();
+    let mut out = HashMap::new();
+    for w in list {
+        let found = left.iter().position(|p| p.as_ref().is_some_and(|p| p.app_id == w.app_id && p.title == w.title));
+        // a title that changed in between: the only other window of that app
+        let found = found.or_else(|| {
+            let same: Vec<usize> = left.iter().enumerate().filter(|(_, p)| p.as_ref().is_some_and(|p| p.app_id == w.app_id)).map(|(i, _)| i).collect();
+            (same.len() == 1 && list.iter().filter(|o| o.app_id == w.app_id).count() == 1).then(|| same[0])
+        });
+        if let Some(p) = found.and_then(|i| left[i].take()) {
+            out.insert(w.id, p);
+        }
+    }
+    out
+}
+
+/// What the overview's wallpaper picture was made from: the file (and when it last changed), so
+/// an unchanged wallpaper keeps its decoded picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BgKey {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// The overview's wallpaper, worked out ahead of time so the overview shows it on its first frame.
+#[derive(Debug, Clone)]
+pub struct BgReady {
+    bg: Option<SwitcherBg>,
+    key: Option<BgKey>,
+    /// When a slideshow next changes picture, to work it out again then.
+    due: Option<std::time::SystemTime>,
+}
+
+/// Work out the desktop's wallpaper as the desktop draws it (blurred if it is), decoded so it
+/// draws at once. Slow the first time a blur is made and when the picture is decoded, so run off
+/// the UI thread. `prev` is the last result: its picture is kept if the file is the same.
+fn switcher_bg(prev: Option<(BgKey, image::Handle)>) -> BgReady {
+    use tern_common::wallpaper::{self, Source};
+    let d = wallpaper::Wallpaper::load().desktop;
+    let due = (d.source == Source::Slideshow).then(|| wallpaper::next_change(&d, std::time::SystemTime::now()));
+    let mut key = None;
+    let bg = (|| {
+        let colour = |s: &str| {
+            let v = tern_common::parse_hex(s).unwrap_or(0x0d1117);
+            Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
+        };
+        Some(match d.source {
+            Source::Colour => SwitcherBg::Colour(colour(&d.colour)),
+            Source::Gradient => SwitcherBg::Gradient(
+                iced::gradient::Linear::new(iced::Radians::from(iced::Degrees(d.gradient_angle as f32)))
+                    .add_stop(0.0, colour(&d.gradient_from))
+                    .add_stop(1.0, colour(&d.gradient_to))
+                    .into(),
+            ),
+            Source::Image | Source::Slideshow => {
+                let p = wallpaper::desktop_image(&d)?;
+                let p = wallpaper::blurred(&p, d.blur).unwrap_or(p);
+                let k = BgKey { modified: std::fs::metadata(&p).and_then(|m| m.modified()).ok(), path: p };
+                let size = wallpaper::size_of(&k.path).filter(|(w, h)| *w > 0 && *h > 0)?;
+                let handle = match prev {
+                    Some((pk, h)) if pk == k => h,
+                    // decoded here rather than by the renderer, which would read the file again
+                    // each time the overview opens
+                    _ => {
+                        let (w, h, px) = wallpaper::decode_rgba(&k.path)?;
+                        image::Handle::from_rgba(w, h, px)
+                    }
+                };
+                key = Some(k);
+                let dim = d.dim.min(90) as f32 / 100.0;
+                SwitcherBg::Image { handle, size, fit: d.fit, colour: colour(&d.colour), dim }
+            }
+        })
+    })();
+    BgReady { bg, key, due }
+}
+
+/// The wallpaper image where the desktop draws it. The switcher's layer stops at UniBar, so the
+/// image is laid out on the whole screen (`area` plus the bar) as tern-wallpaper does it, then
+/// cropped to the part the switcher covers; laying it out in `area` alone would shift it.
+fn switcher_picture<'a>(handle: &image::Handle, (iw, ih): (u32, u32), fit: tern_common::wallpaper::Fit, area: iced::Size, bar: f32, top: bool, opacity: f32) -> Element<'a, Message> {
+    use tern_common::wallpaper::Fit;
+    let (sw, sh) = (area.width, area.height + bar);
+    let off = if top { bar } else { 0.0 };
+    let (fw, fh) = (iw as f32, ih as f32);
+    if fit == Fit::Tile {
+        // tiles start at the screen's top left, so the first row loses what's under a top bar
+        let skip = (off % fh) as u32;
+        let (cols, rows) = ((sw / fw).ceil() as usize, ((area.height + skip as f32) / fh).ceil() as usize);
+        let mut grid = column![];
+        for r in 0..rows.min(64) {
+            let mut line = row![];
+            for _ in 0..cols.min(64) {
+                let mut img = image(handle.clone()).width(fw).opacity(opacity);
+                img = if r == 0 && skip > 0 {
+                    img.crop(iced::Rectangle { x: 0, y: skip, width: iw, height: ih - skip }).height((ih - skip) as f32)
+                } else {
+                    img.height(fh)
+                };
+                line = line.push(img);
+            }
+            grid = grid.push(line);
+        }
+        return container(grid).clip(true).width(Length::Fill).height(Length::Fill).into();
+    }
+    // where the image sits on the screen
+    let (w, h) = match fit {
+        Fit::Fill => {
+            let s = (sw / fw).max(sh / fh);
+            (fw * s, fh * s)
+        }
+        Fit::Fit => {
+            let s = (sw / fw).min(sh / fh);
+            (fw * s, fh * s)
+        }
+        Fit::Stretch => (sw, sh),
+        _ => (fw, fh),
+    };
+    let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+    // the part of it inside the switcher, in screen and then image coordinates
+    let (x0, x1) = (x.max(0.0), (x + w).min(sw));
+    let (y0, y1) = (y.max(off), (y + h).min(off + area.height));
+    if x1 <= x0 || y1 <= y0 {
+        return Space::new().into();
+    }
+    let (kx, ky) = (fw / w, fh / h);
+    let crop = iced::Rectangle {
+        x: ((x0 - x) * kx).round() as u32,
+        y: ((y0 - y) * ky).round() as u32,
+        width: (((x1 - x0) * kx).round() as u32).max(1),
+        height: (((y1 - y0) * ky).round() as u32).max(1),
+    };
+    let img = image(handle.clone()).crop(crop).content_fit(iced::ContentFit::Fill).width(x1 - x0).height(y1 - y0).opacity(opacity);
+    container(img)
+        .padding(iced::Padding { left: x0, top: y0 - off, right: 0.0, bottom: 0.0 })
+        .clip(true)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Lucide's "x", drawn in the close button's colour.
+const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
+
+fn switcher_layout(n: usize, w: f32, h: f32, aspect: f32) -> (usize, f32, f32) {
+    let n = n.max(1);
+    let mut best = (1, 0.0_f32, 0.0_f32);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let tile_w = (w - SW_GAP * (cols as f32 - 1.0)) / cols as f32;
+        let room_h = (h - SW_GAP * (rows as f32 - 1.0)) / rows as f32 - SW_CARD_Y;
+        let ph = ((tile_w - SW_CARD_X) / aspect).min(room_h);
+        if ph > best.2 {
+            best = (cols, ph * aspect, ph);
+        }
+    }
+    if best.2 < SW_MIN_PREVIEW_H {
+        // too many to fit: fixed-size pictures, as many columns as fit, scrolling
+        let pw = SW_MIN_PREVIEW_H * aspect;
+        let cols = (((w + SW_GAP) / (pw + SW_CARD_X + SW_GAP)).floor() as usize).clamp(1, n);
+        return (cols, pw, SW_MIN_PREVIEW_H);
+    }
+    best
+}
+
+#[to_layer_message(multi)]
+#[derive(Debug, Clone)]
+enum Message {
+    AppsLoaded(Arc<Vec<App>>),
+    Toplevel(toplevels::Event),
+    Capture(capture::Event),
+    FocusWorkspace(u32),
+    Ipc(ipc::Command),
+    Tick,
+    AnimFrame,
+    Status(status::Status),
+    OpenSearch(String),
+    CloseSearch,
+    Query(String),
+    FilesFound((String, Vec<PathBuf>)),
+    Move(i32),
+    Hover(usize),
+    Pointer(Point),
+    Activate(usize),
+    Submit,
+    WindowClosed(window::Id),
+    WindowOpened(window::Id),
+    TypeAhead(window::Id, String),
+    Key(window::Id, keyboard::key::Named, bool),
+    Modifiers(window::Id, bool),
+    SwitcherStep(i32),
+    SwitcherPick(usize),
+    SwitcherHover(usize),
+    SwitcherCommit,
+    SwitcherClose,
+    /// Close the window of this card in the overview.
+    SwitcherCloseWindow(usize),
+    /// What to draw behind the overview, once worked out.
+    SwitcherBg(BgReady),
+    /// Where niri has the windows and its workspaces, for the overview's zoom and previews.
+    SwitcherPlaced(niri::Snapshot),
+    /// A card pressed (a click or the start of a drag), the pointer moved, the button let go.
+    SwDragStart(usize),
+    SwPointer(iced::Point),
+    SwRelease,
+    /// The pointer on and off a workspace preview, and a click on one.
+    SwWsEnter(u64),
+    SwWsExit(u64),
+    SwWsClick(u64),
+    /// The − on an extra empty workspace.
+    SwWsRemove(u64),
+    /// A card's cog: that app's window rules in Tern Settings.
+    SwitcherRules(usize),
+    /// Time for a CPU and memory reading.
+    SysSample,
+    Pane(pane::Pane),
+    ArtLoaded(String, Option<Vec<u8>>),
+    /// Pin or unpin an app at the top of the search (desktop id).
+    TogglePin(String),
+    LaunchPin(String),
+    /// Pinned apps: pressed (start a drag or a click), the pointer moved over them, released,
+    /// or the pointer left them.
+    PinPress(usize),
+    PinMove(f32),
+    PinRelease,
+    PinLeave,
+    /// The search's power and settings buttons.
+    SearchPower,
+    SearchSettings,
+    /// Every second while Now Playing is on screen: move the progress bar.
+    MediaTick,
+    MediaSeek(f32),
+    MediaSeekDone,
+    MediaCmd(&'static str),
+    SetVolume(f32),
+    SetBrightness(f32),
+    /// Open (or close, with `None`) the Wi-Fi or Bluetooth list in the overview's side panel.
+    PaneExpand(Option<PaneSection>),
+    BtRead(bluetooth::Bluetooth),
+    BtScanned(bluetooth::Bluetooth),
+    BtScan,
+    BtCmd(bluetooth::Cmd),
+    BtDone(Result<(), String>),
+    BtSettings,
+    BtStatus(Option<bluetooth::Quick>),
+    ToggleBluetoothMenu,
+    CloseBluetoothMenu,
+    /// Open Tern Settings on its UniBar page.
+    OpenSettings,
+    /// See whether unibar.toml changed, and apply it.
+    ConfigCheck,
+    TogglePower,
+    ClosePower,
+    PowerRead(power::Power),
+    SetProfile(String),
+    ProfileSet(Result<(), String>),
+    FitPanelWidth(f32),
+    /// logind asked to lock, or the computer is about to sleep.
+    /// logind wants the screen locked (asked, or before sleep).
+    LockSession(locker::Reason),
+    Idle(idle::Event),
+    WeatherRead(Result<tern_common::weather::Weather, String>),
+    /// Sound, power or the network just changed.
+    Changed(events::Event),
+    Notify(notify::Event),
+    /// Click a toast (its default action) or one in the panel.
+    ToastClick(u32),
+    ToastAction(u32, String),
+    ToastClose(u32),
+    ToastHover(Option<u32>),
+    ToastTick,
+    NoteRemove(u32),
+    NotesClear,
+    ToggleDnd,
+    /// The volume, read alone straight after a sound event.
+    VolumeNow(Option<(u8, bool)>),
+    /// Show or hide the forecast in the side panel.
+    WeatherExpand(bool),
+    /// The UniBar part of the settings check.
+    ConfigCheckBar,
+    ToggleSession,
+    CloseSession,
+    CanHibernate(bool),
+    Session(SessionAction),
+    ToggleCalendar,
+    CloseCalendar,
+    /// Move the calendar by months; 0 goes back to this month.
+    CalShift(i32),
+    ToggleNetwork,
+    CloseNetwork,
+    NetRead(network::Details),
+    NetScanned(network::Details),
+    NetScan,
+    NetPick(network::Network),
+    NetPassword(String),
+    NetCancel,
+    NetCmd(network::Cmd),
+    NetDone(Result<(), String>),
+    NetSettings,
+    ToggleVolume,
+    CloseVolume,
+    AudioRead(audio::Audio),
+    /// A change from the volume menu; `true` re-reads afterwards (not while a slider is dragged).
+    Audio(audio::Cmd, bool),
+    AudioDone(bool),
+    AudioSettled,
+    Noop,
+}
+
+/// When unibar.toml last changed.
+fn config_modified() -> Option<std::time::SystemTime> {
+    std::fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+}
+
+impl Shell {
+    fn new() -> (Self, Task<Message>) {
+        let apps = Task::perform(async { tokio::task::spawn_blocking(search::load_apps).await.unwrap_or_default() }, Message::AppsLoaded);
+        let config = config::Config::load();
+        let shell = Shell {
+            config,
+            config_modified: config_modified(),
+            power_cfg: tern_common::power::Power::load(),
+            power_cfg_modified: tern_common::power::Power::modified(),
+            on_battery: tern_common::power::on_battery(),
+            weather_cfg: tern_common::weather::Settings::load(),
+            weather_cfg_modified: tern_common::weather::Settings::modified(),
+            wallpaper_modified: tern_common::wallpaper::Wallpaper::modified(),
+            ..Self::default()
+        };
+        let mut shell = shell;
+        let bg = shell.refresh_switcher_bg();
+        (shell, Task::batch([apps, bg, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
+    }
+
+    fn style(&self, _: &iced::Theme) -> iced::theme::Style {
+        iced::theme::Style { background_color: Color::TRANSPARENT, text_color: theme::TEXT }
+    }
+
+    fn theme(&self, _: window::Id) -> iced::Theme {
+        iced::Theme::Dark
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        Subscription::batch([
+            Subscription::run(toplevels::stream).map(Message::Toplevel),
+            Subscription::run(capture::stream).map(Message::Capture),
+            Subscription::run(ipc::listen).map(Message::Ipc),
+            Subscription::run(locker::watch).map(Message::LockSession),
+            Subscription::run(idle::stream).map(Message::Idle),
+            Subscription::run(events::stream).map(Message::Changed),
+            Subscription::run(notify::stream).map(Message::Notify),
+            if self.switcher.is_some() && self.pane.media.is_some() {
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::MediaTick)
+            } else {
+                Subscription::none()
+            },
+            if !self.toasts.is_empty() || self.osd.is_some() {
+                iced::time::every(Duration::from_millis(200)).map(|_| Message::ToastTick)
+            } else {
+                Subscription::none()
+            },
+            iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
+            iced::time::every(Duration::from_secs(1)).map(|_| Message::ConfigCheck),
+            iced::time::every(sysmon::EVERY).map(|_| Message::SysSample),
+            if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() {
+                iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimFrame)
+            } else {
+                Subscription::none()
+            },
+            window::close_events().map(Message::WindowClosed),
+            iced::event::listen_with(|event, status, id| match event {
+                // Focus the search field once its window really exists (a focus task sent
+                // together with the open request runs too early and is lost).
+                Event::Window(window::Event::Opened { .. }) => Some(Message::WindowOpened(id)),
+                // Typing that no widget took (field not focused yet): feed it to the search.
+                Event::Keyboard(keyboard::Event::KeyPressed { text: Some(t), modifiers, .. })
+                    if status == iced::event::Status::Ignored
+                        && !modifiers.control()
+                        && !modifiers.alt()
+                        && !modifiers.logo()
+                        && t.chars().all(|c| !c.is_control()) =>
+                {
+                    Some(Message::TypeAhead(id, t.to_string()))
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(named), modifiers, .. }) => {
+                    Some(Message::Key(id, named, modifiers.shift()))
+                }
+                // Super+Tab: letting go of Super picks the selected window.
+                Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(id, m.logo())),
+                Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(c), modifiers, .. }) if modifiers.control() => {
+                    match c.as_str() {
+                        "n" => Some(Message::Move(1)),
+                        "p" => Some(Message::Move(-1)),
+                        _ => None,
+                    }
+                }
+                Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::Pointer(position)),
+                _ => None,
+            }),
+        ])
+    }
+
+    fn refresh(&mut self) -> Task<Message> {
+        let src = search::Sources {
+            apps: &self.apps,
+            windows: &self.windows,
+            skip_window: self.skip_window,
+            recent: &self.recent,
+            fd: if self.config.search_files && self.fd.0.eq_ignore_ascii_case(self.query.trim()) { &self.fd.1 } else { &[] },
+            running_limit: self.config.running_limit as usize,
+            run_prefix: self.config.run_prefix(),
+        };
+        self.results = search::query(&self.query, &src);
+        self.selected = self.selected.min(self.results.len().saturating_sub(1));
+        let q = self.query.trim().to_string();
+        if self.config.search_files && q.chars().count() >= 3 && !q.starts_with(self.config.run_prefix()) && q != self.fd.0 {
+            Task::perform(
+                async move {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    search::find_files(q).await
+                },
+                Message::FilesFound,
+            )
+        } else {
+            Task::none()
+        }
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::AppsLoaded(apps) => {
+                self.apps = apps;
+                if self.overlay.is_some() {
+                    return self.refresh();
+                }
+            }
+            Message::Toplevel(toplevels::Event::Ready(t)) => self.toplevels = Some(t),
+            Message::Toplevel(toplevels::Event::Windows(w)) => {
+                self.windows = w;
+                self.thumbs.retain(|id, _| self.windows.iter().any(|w| w.id == *id));
+                if self.switcher.is_some() {
+                    self.sync_switcher();
+                }
+                if self.overlay.is_some() {
+                    return self.refresh();
+                }
+            }
+            Message::Toplevel(toplevels::Event::Workspaces(w)) => self.workspaces = w,
+            Message::Capture(capture::Event::Ready(c)) => self.capture = Some(c),
+            Message::Capture(capture::Event::Thumb(id, t)) => {
+                if self.switcher.is_some() {
+                    self.thumbs.insert(id, t);
+                }
+            }
+            Message::Capture(capture::Event::Unavailable(e)) => eprintln!("tern-shell: no window pictures: {e}"),
+            Message::FocusWorkspace(key) => {
+                if let Some(t) = &self.toplevels {
+                    t.activate_workspace(key);
+                }
+            }
+            Message::Toplevel(toplevels::Event::Unavailable(e)) => eprintln!("tern-shell: window list unavailable: {e}"),
+            Message::Ipc(ipc::Command::SearchToggle) => {
+                return if self.overlay.is_some() { self.update(Message::CloseSearch) } else { self.update(Message::OpenSearch(String::new())) };
+            }
+            Message::Ipc(ipc::Command::SearchOpen(q)) => return self.update(Message::OpenSearch(q)),
+            Message::Ipc(ipc::Command::SearchClose) => return self.update(Message::CloseSearch),
+            Message::AnimFrame => {
+                if self.search_anim.is_some_and(|t| t.elapsed() >= self.search_anim_len()) {
+                    self.search_anim = None;
+                }
+                if self.redraw_until.is_some_and(|t| Instant::now() >= t) {
+                    self.redraw_until = None;
+                }
+                // no word from niri in time: open without the windows' places
+                if self.sw_anim_at.is_none() && self.sw_opened && self.sw_open_at.is_some_and(|t| t.elapsed() > Duration::from_millis(200)) {
+                    self.sw_placed = true;
+                    self.sw_start_anim();
+                }
+                if self.sw_anim_at.is_some_and(|t| t.elapsed() >= self.sw_anim_len()) {
+                    self.sw_anim_at = None;
+                    self.sw_open_at = None;
+                }
+                if self.sw_leaving.is_some_and(|t| t.elapsed() >= self.sw_anim_len()) {
+                    return self.sw_finish_close();
+                }
+                // the workspace previews slide toward where they're going
+                let now = Instant::now();
+                let dt = self.sw_slide_at.map_or(0.016, |t| (now - t).as_secs_f32()).min(0.05);
+                self.sw_slide_at = Some(now);
+                let step = dt / WS_SLIDE.as_secs_f32();
+                let targets: Vec<(u64, f32)> = self.sw_slots().iter().map(|s| (s.key(), self.sw_slide_target(s.key()))).collect();
+                for (id, to) in targets {
+                    let v = self.sw_ws_slide.entry(id).or_insert(0.0);
+                    *v = if *v < to { (*v + step).min(to) } else { (*v - step).max(to) };
+                }
+                if !self.sw_sliding() {
+                    // still: the next slide starts its clock afresh
+                    self.sw_slide_at = None;
+                }
+            }
+            Message::Tick => {
+                let mut status = Task::perform(status::read(), Message::Status);
+                if self.config.items().iter().any(|i| i.item == config::BarItem::Bluetooth && i.show) {
+                    status = Task::batch([status, Task::perform(bluetooth::quick(), Message::BtStatus)]);
+                }
+                if self.switcher.is_some() {
+                    status = Task::batch([status, Task::perform(power::read(), Message::PowerRead)]);
+                }
+                status = Task::batch([status, self.weather_due()]);
+                if self.power_menu.is_some() {
+                    return Task::batch([status, Task::perform(power::read(), Message::PowerRead)]);
+                }
+                if self.volume_menu.is_some() {
+                    return Task::batch([status, Task::perform(audio::read(), Message::AudioRead)]);
+                }
+                let bt_open = self.bluetooth_menu.is_some() || (self.switcher.is_some() && self.pane_open == Some(PaneSection::Bluetooth));
+                if bt_open && self.bt_busy.is_none() && !self.bt_scanning {
+                    return Task::batch([status, Task::perform(bluetooth::read(), Message::BtRead)]);
+                }
+                let wifi_open = self.network_menu.is_some() || (self.switcher.is_some() && self.pane_open == Some(PaneSection::Wifi));
+                if wifi_open && self.net_busy.is_none() && self.net_password_for.is_none() {
+                    return Task::batch([status, Task::perform(network::details(false), Message::NetRead)]);
+                }
+                return status;
+            }
+            Message::TogglePower => {
+                if self.power_menu.is_some() {
+                    return self.update(Message::ClosePower);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-power");
+                self.power_menu = Some(id);
+                self.power_error = None;
+                return Task::batch([close, open, Task::perform(power::read(), Message::PowerRead)]);
+            }
+            Message::ClosePower => {
+                if let Some(id) = self.power_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::PowerRead(p) => self.power = p,
+            Message::SetProfile(name) => {
+                // show the choice straight away; the read afterwards corrects it if it failed
+                if let Some(p) = &mut self.power.profiles {
+                    p.active = name.clone();
+                }
+                self.power_error = None;
+                return Task::perform(power::set_profile(name), Message::ProfileSet);
+            }
+            Message::ProfileSet(r) => {
+                self.power_error = r.err().map(|e| if e.is_empty() { "Could not change the power profile".into() } else { e });
+                return Task::perform(power::read(), Message::PowerRead);
+            }
+            Message::FitPanelWidth(w) => self.fit_panel_w = w,
+            Message::ToggleSession => {
+                if self.session_menu.is_some() {
+                    return self.update(Message::CloseSession);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-session");
+                self.session_menu = Some(id);
+                self.session_confirm = None;
+                let check = Task::perform(
+                    async {
+                        tokio::process::Command::new("busctl")
+                            .args(["call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "CanHibernate"])
+                            .output()
+                            .await
+                            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"yes\""))
+                    },
+                    Message::CanHibernate,
+                );
+                return Task::batch([close, open, check]);
+            }
+            Message::CloseSession => {
+                self.session_confirm = None;
+                if let Some(id) = self.session_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::CanHibernate(b) => self.can_hibernate = b,
+            Message::LockSession(reason) => {
+                if reason == locker::Reason::Sleep && !self.power_cfg.lock_before_suspend {
+                    return Task::none();
+                }
+                self.lock_now();
+            }
+            Message::Idle(idle::Event::Ready(h)) => {
+                self.idle = Some(h);
+                self.apply_idle();
+            }
+            Message::Idle(idle::Event::Idled(kind)) => {
+                let tern_session = std::process::Command::new("systemctl").args(["--user", "-q", "is-active", "tern.service"]).status().is_ok_and(|s| s.success());
+                if !tern_session {
+                    return Task::none();
+                }
+                match kind {
+                    idle::Kind::Lock => self.lock_now(),
+                    idle::Kind::MonitorsOff => spawn(&["niri", "msg", "action", "power-off-monitors"]),
+                    // only while the lock screen is up
+                    idle::Kind::AfterLock => spawn(&["sh", "-c", r#"pgrep -u "$(id -u)" -x tern-lock >/dev/null && niri msg action power-off-monitors"#]),
+                    idle::Kind::Suspend => {
+                        let verb = self.power_cfg.idle(self.on_battery).suspend_behavior.verb();
+                        spawn(&["systemctl", verb]);
+                    }
+                }
+            }
+            Message::Idle(idle::Event::Unavailable(e)) => eprintln!("tern-shell: idle timers unavailable: {e}"),
+            Message::Session(a) => {
+                // ending the session or turning off takes a second click
+                if a.confirm() && self.session_confirm != Some(a) {
+                    self.session_confirm = Some(a);
+                    return Task::none();
+                }
+                let close = Task::batch([self.update(Message::CloseSession), self.update(Message::CloseSearch)]);
+                spawn(&["sh", "-c", &a.command()]);
+                return close;
+            }
+            Message::ToggleCalendar => {
+                if self.calendar_menu.is_some() {
+                    return self.update(Message::CloseCalendar);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-calendar");
+                self.calendar_menu = Some(id);
+                self.cal_month = None;
+                return Task::batch([close, open]);
+            }
+            Message::CloseCalendar => {
+                if let Some(id) = self.calendar_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::CalShift(n) => {
+                use chrono::Datelike;
+                let today = chrono::Local::now().date_naive();
+                self.cal_month = if n == 0 {
+                    None
+                } else {
+                    let first = self.cal_month.unwrap_or_else(|| today.with_day(1).unwrap());
+                    let months = first.year() * 12 + first.month0() as i32 + n;
+                    chrono::NaiveDate::from_ymd_opt(months.div_euclid(12), months.rem_euclid(12) as u32 + 1, 1)
+                };
+            }
+            Message::ToggleNetwork => {
+                if self.network_menu.is_some() {
+                    return self.update(Message::CloseNetwork);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-network");
+                self.network_menu = Some(id);
+                self.net_error = None;
+                self.net_busy = None;
+                self.net_password_for = None;
+                self.net_password.clear();
+                self.net_scanning = true;
+                // what NetworkManager already knows now, then a fresh scan
+                return Task::batch([
+                    close,
+                    open,
+                    Task::perform(network::details(false), Message::NetRead),
+                    Task::perform(network::details(true), Message::NetScanned),
+                ]);
+            }
+            Message::CloseNetwork => {
+                if let Some(id) = self.network_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::NetRead(d) => {
+                self.status.wifi = d.wifi.clone();
+                self.net = d;
+            }
+            Message::NetScanned(d) => {
+                self.net_scanning = false;
+                return self.update(Message::NetRead(d));
+            }
+            Message::NetScan => {
+                self.net_scanning = true;
+                return Task::perform(network::details(true), Message::NetScanned);
+            }
+            Message::NetPick(n) => {
+                if n.in_use {
+                    return Task::none();
+                }
+                if n.secure && !n.saved {
+                    self.net_password_for = Some(n.ssid);
+                    self.net_password.clear();
+                    self.net_error = None;
+                    return iced_runtime::widget::operation::focus(WIFI_PW_ID);
+                }
+                return self.update(Message::NetCmd(network::Cmd::Connect { ssid: n.ssid, password: None }));
+            }
+            Message::NetPassword(p) => self.net_password = p,
+            Message::NetCancel => {
+                self.net_password_for = None;
+                self.net_password.clear();
+            }
+            Message::NetCmd(cmd) => {
+                self.net_error = None;
+                self.net_busy = Some(match &cmd {
+                    network::Cmd::Radio(true) => "Turning Wi-Fi on…".into(),
+                    network::Cmd::Radio(false) => "Turning Wi-Fi off…".into(),
+                    network::Cmd::Connect { ssid, .. } => format!("Connecting to {ssid}…"),
+                    network::Cmd::Disconnect(_) => "Disconnecting…".into(),
+                });
+                if let network::Cmd::Radio(on) = cmd {
+                    self.net.wifi.enabled = on;
+                }
+                self.net_password_for = None;
+                self.net_password.clear();
+                return Task::perform(network::run(cmd), Message::NetDone);
+            }
+            Message::NetDone(r) => {
+                self.net_busy = None;
+                self.net_error = r.err();
+                return Task::perform(network::details(false), Message::NetRead);
+            }
+            Message::NetSettings => {
+                spawn(&["nm-connection-editor"]);
+                let close = self.update(Message::SwitcherClose);
+                return Task::batch([close, self.update(Message::CloseNetwork)]);
+            }
+            Message::ToggleVolume => {
+                if self.volume_menu.is_some() {
+                    return self.update(Message::CloseVolume);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-volume");
+                self.volume_menu = Some(id);
+                return Task::batch([close, open, Task::perform(audio::read(), Message::AudioRead)]);
+            }
+            Message::CloseVolume => {
+                if let Some(id) = self.volume_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::AudioRead(a) => self.audio = a,
+            Message::Audio(cmd, reread) => {
+                self.audio.apply(&cmd);
+                return Task::perform(audio::run(cmd), move |_| Message::AudioDone(reread));
+            }
+            Message::AudioDone(reread) => {
+                if reread {
+                    return self.update(Message::AudioSettled);
+                }
+            }
+            Message::AudioSettled => {
+                return Task::batch([Task::perform(audio::read(), Message::AudioRead), Task::perform(status::read(), Message::Status)]);
+            }
+            Message::Status(s) => {
+                let mut tasks = Vec::new();
+                if self.status_seen {
+                    tasks = self.announce(&s);
+                }
+                self.status_seen = true;
+                self.status = s;
+                return Task::batch(tasks);
+            }
+            Message::OpenSearch(q) => {
+                self.refresh_me();
+                self.query = q;
+                self.selected = 0;
+                self.skip_window = self.windows.iter().find(|w| w.activated).map(|w| w.id);
+                self.recent = search::recent_files();
+                self.pointer_from = None;
+                self.hover_armed = false;
+                let refresh = self.refresh();
+                if self.overlay.is_some() {
+                    return Task::batch([refresh, iced_runtime::widget::operation::focus(INPUT_ID)]);
+                }
+                let (id, open) = Message::layershell_open(NewLayerShellSettings {
+                    size: Some((0, 0)),
+                    layer: Layer::Overlay,
+                    anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                    exclusive_zone: Some(-1),
+                    margin: None,
+                    keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                    output_option: OutputOption::Active,
+                    events_transparent: false,
+                    namespace: Some("tern-search".into()),
+                });
+                self.overlay = Some(id);
+                return Task::batch([open.chain(iced_runtime::widget::operation::focus(INPUT_ID)), refresh]);
+            }
+            Message::CloseSearch => {
+                self.search_power = false;
+                if let Some(id) = self.overlay.take() {
+                    self.query.clear();
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::WindowOpened(id) => {
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu].contains(&Some(id));
+                if menu {
+                    // iced_layershell can skip a new surface's first frame when the data it shows
+                    // arrived before the surface was configured; keep redrawing briefly so it appears
+                    self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
+                }
+                if self.overlay != Some(id) && self.switcher != Some(id) && !menu && !self.bars.contains(&id) {
+                    self.bars.push(id);
+                }
+                if self.switcher == Some(id) && self.sw_open_at.is_some() {
+                    // as with the search: animate only once the surface exists
+                    self.sw_opened = true;
+                    self.sw_start_anim();
+                }
+                if self.overlay == Some(id) {
+                    // start growing only once the surface exists: frame ticks sent before it
+                    // is configured stop iced_layershell from ever drawing it
+                    self.search_anim = (self.config.search_box && self.config.search_anim_ms > 0).then(Instant::now);
+                    return Task::batch([
+                        iced_runtime::widget::operation::focus(INPUT_ID),
+                        iced_runtime::widget::operation::move_cursor_to_end(INPUT_ID),
+                    ]);
+                }
+            }
+            Message::TypeAhead(id, t) => {
+                if self.overlay == Some(id) {
+                    self.query.push_str(&t);
+                    self.selected = 0;
+                    let refresh = self.refresh();
+                    return Task::batch([
+                        refresh,
+                        iced_runtime::widget::operation::focus(INPUT_ID),
+                        iced_runtime::widget::operation::move_cursor_to_end(INPUT_ID),
+                    ]);
+                }
+            }
+            Message::WindowClosed(id) => {
+                if self.toast_window == Some(id) {
+                    self.toast_window = None;
+                }
+                if self.osd_window == Some(id) {
+                    self.osd_window = None;
+                }
+                if self.overlay == Some(id) {
+                    self.overlay = None;
+                }
+                if self.switcher == Some(id) {
+                    self.switcher = None;
+                }
+                if self.power_menu == Some(id) {
+                    self.power_menu = None;
+                }
+                if self.volume_menu == Some(id) {
+                    self.volume_menu = None;
+                }
+                if self.network_menu == Some(id) {
+                    self.network_menu = None;
+                }
+                if self.bluetooth_menu == Some(id) {
+                    self.bluetooth_menu = None;
+                }
+                if self.calendar_menu == Some(id) {
+                    self.calendar_menu = None;
+                }
+                if self.session_menu == Some(id) {
+                    self.session_menu = None;
+                    self.session_confirm = None;
+                }
+                self.bars.retain(|b| *b != id);
+            }
+            Message::Query(q) => {
+                // typing goes back to the results
+                self.search_power = false;
+                self.session_confirm = None;
+                self.query = q;
+                self.selected = 0;
+                return self.refresh();
+            }
+            Message::FilesFound((q, files)) => {
+                if q.eq_ignore_ascii_case(self.query.trim()) {
+                    let keep = self.results.get(self.selected).map(|r| r.name.clone());
+                    self.fd = (q, files);
+                    let _ = self.refresh();
+                    if let Some(name) = keep {
+                        self.selected = self.results.iter().position(|r| r.name == name).unwrap_or(0);
+                    }
+                }
+            }
+            Message::Move(d) => {
+                let n = self.results.len() as i32;
+                if n > 0 {
+                    self.selected = ((self.selected as i32 + d).rem_euclid(n)) as usize;
+                }
+            }
+            Message::Pointer(p) => match self.pointer_from {
+                None => self.pointer_from = Some(p),
+                Some(from) if !self.hover_armed => self.hover_armed = (p.x - from.x).abs() + (p.y - from.y).abs() > 4.0,
+                _ => {}
+            },
+            Message::Hover(i) => {
+                if self.hover_armed {
+                    self.selected = i;
+                }
+            }
+            Message::Submit => return self.update(Message::Activate(self.selected)),
+            Message::Activate(i) => {
+                if let Some(item) = self.results.get(i).cloned() {
+                    let close = self.update(Message::CloseSearch);
+                    self.run(&item.action);
+                    return close;
+                }
+            }
+            Message::Key(id, named, shift) => {
+                use keyboard::key::Named;
+                if Some(id) == self.power_menu && named == Named::Escape {
+                    return self.update(Message::ClosePower);
+                }
+                if Some(id) == self.volume_menu && named == Named::Escape {
+                    return self.update(Message::CloseVolume);
+                }
+                if Some(id) == self.session_menu && named == Named::Escape {
+                    // Esc first cancels a pending confirmation, then closes
+                    if self.session_confirm.take().is_none() {
+                        return self.update(Message::CloseSession);
+                    }
+                    return Task::none();
+                }
+                if Some(id) == self.calendar_menu {
+                    return match named {
+                        Named::Escape => self.update(Message::CloseCalendar),
+                        Named::ArrowLeft | Named::PageUp => self.update(Message::CalShift(-1)),
+                        Named::ArrowRight | Named::PageDown => self.update(Message::CalShift(1)),
+                        Named::Home => self.update(Message::CalShift(0)),
+                        _ => Task::none(),
+                    };
+                }
+                if Some(id) == self.bluetooth_menu && named == Named::Escape {
+                    return self.update(Message::CloseBluetoothMenu);
+                }
+                if Some(id) == self.network_menu && named == Named::Escape {
+                    return self.update(if self.net_password_for.is_some() { Message::NetCancel } else { Message::CloseNetwork });
+                }
+                if Some(id) == self.overlay {
+                    return match named {
+                        Named::Escape => self.update(Message::CloseSearch),
+                        Named::ArrowDown => self.update(Message::Move(1)),
+                        Named::ArrowUp => self.update(Message::Move(-1)),
+                        Named::Tab => self.update(Message::Move(if shift { -1 } else { 1 })),
+                        _ => Task::none(),
+                    };
+                }
+                if Some(id) == self.switcher && self.net_password_for.is_some() {
+                    // typing a Wi-Fi password in the side panel: the field has the keys
+                    return if named == Named::Escape { self.update(Message::NetCancel) } else { Task::none() };
+                }
+                if Some(id) == self.switcher && self.sw_leaving.is_some() {
+                    return Task::none();
+                }
+                if Some(id) == self.switcher {
+                    let cols = self.sw_cols.get().max(1) as i32;
+                    return match named {
+                        Named::Escape => self.update(Message::SwitcherClose),
+                        Named::Enter => self.update(Message::SwitcherCommit),
+                        Named::Tab => self.update(Message::SwitcherStep(if shift { -1 } else { 1 })),
+                        Named::ArrowRight => self.update(Message::SwitcherStep(1)),
+                        Named::ArrowLeft => self.update(Message::SwitcherStep(-1)),
+                        Named::ArrowDown => self.update(Message::SwitcherStep(cols)),
+                        Named::ArrowUp => self.update(Message::SwitcherStep(-cols)),
+                        _ => Task::none(),
+                    };
+                }
+            }
+            Message::Modifiers(id, held) => {
+                if Some(id) != self.switcher || held == self.sw_super_down {
+                    return Task::none();
+                }
+                self.sw_super_down = held;
+                if held {
+                    // Super pressed again with the overview open: a new hold, timed from its Tab
+                    self.sw_hold_start = None;
+                    self.sw_cycled = false;
+                    return Task::none();
+                }
+                let held_for = self.sw_hold_start.take().map_or(Duration::ZERO, |t| t.elapsed());
+                let hold_ms = self.config.switcher_hold_ms;
+                let long = hold_ms > 0 && held_for >= Duration::from_millis(hold_ms as u64);
+                let cycled = std::mem::take(&mut self.sw_cycled) && self.config.switcher_cycle_switches;
+                // a quick press stays open (sticky); a long hold or cycling switches on release
+                let sticky = self.config.switcher_sticky && !self.sw_super_tap;
+                if !self.sw_sticky && (!sticky || long || cycled) {
+                    return self.update(Message::SwitcherCommit);
+                }
+            }
+            Message::Ipc(ipc::Command::SwitcherShow) => {
+                let t = self.switcher_open_or_step(1);
+                self.sw_sticky = true;
+                return t;
+            }
+            Message::Ipc(ipc::Command::SwitcherNext) => return self.switcher_press(1),
+            Message::Ipc(ipc::Command::SwitcherPrev) => return self.switcher_press(-1),
+            Message::Ipc(ipc::Command::SwitcherClose) => return self.update(Message::SwitcherClose),
+            Message::Ipc(ipc::Command::WindowClose) => {
+                if self.switcher.is_some() {
+                    return self.update(Message::SwitcherCloseWindow(self.sw_sel));
+                }
+                if let (Some(w), Some(t)) = (self.windows.iter().find(|w| w.activated), &self.toplevels) {
+                    t.close(w.id);
+                }
+            }
+            Message::SwitcherBg(ready) => {
+                self.sw_bg_loading = false;
+                if self.switcher.is_some() && self.config.switcher_wallpaper {
+                    self.sw_bg = ready.bg.clone();
+                }
+                self.sw_bg_ready = Some(ready);
+            }
+            Message::SwitcherCloseWindow(i) => {
+                if i < self.sw_list.len() {
+                    let w = self.sw_list.remove(i);
+                    self.sw_closing.insert(w.id);
+                    if let Some(t) = &self.toplevels {
+                        t.close(w.id);
+                    }
+                    self.thumbs.remove(&w.id);
+                    if self.sw_from == Some(w.id) {
+                        self.sw_from = None;
+                    }
+                    if self.sw_sel > i || self.sw_sel >= self.sw_list.len() {
+                        self.sw_sel = self.sw_sel.saturating_sub(1);
+                    }
+                    // the pointer is over another card now: don't let that pick it
+                    self.hover_armed = false;
+                    self.pointer_from = None;
+                }
+            }
+            Message::SwitcherStep(_) if self.sw_leaving.is_some() => {}
+            Message::SwitcherStep(d) => {
+                let n = self.sw_list.len() as i32;
+                if n > 0 {
+                    // arrows clamp at the edges, Tab wraps
+                    let next = self.sw_sel as i32 + d;
+                    self.sw_sel = if d.abs() == 1 { next.rem_euclid(n) } else { next.clamp(0, n - 1) } as usize;
+                }
+            }
+            Message::SwitcherHover(i) => {
+                if self.hover_armed {
+                    self.sw_sel = i;
+                }
+            }
+            Message::SwitcherPick(i) => {
+                if self.sw_leaving.is_some() {
+                    return Task::none();
+                }
+                self.sw_sel = i;
+                return self.update(Message::SwitcherCommit);
+            }
+            Message::SwitcherCommit => {
+                if self.sw_leaving.is_some() {
+                    return Task::none();
+                }
+                if let Some(w) = self.sw_list.get(self.sw_sel) {
+                    self.sw_picked = Some(w.id);
+                    let in_view = self.sw_place.get(&w.id).is_some_and(|p| p.pos.is_some());
+                    if self.sw_anim_on() && in_view {
+                        // it zooms back to where it is now: bring it forward once it's there, so
+                        // niri doesn't move it from under the zoom
+                        self.sw_leave_activate = Some(w.id);
+                    } else if let Some(t) = &self.toplevels {
+                        // out of view: niri brings it in while the overview zooms out
+                        t.activate(w.id);
+                    }
+                }
+                return self.update(Message::SwitcherClose);
+            }
+            Message::SwitcherClose => {
+                if self.sw_leaving.is_some() {
+                    return Task::none();
+                }
+                if self.switcher.is_some() && self.sw_anim_on() && self.sw_opened {
+                    // from where the opening got to, if it hadn't finished
+                    let p = self.sw_progress();
+                    let len = self.sw_anim_len().as_secs_f32();
+                    self.sw_leaving = Some(Instant::now() - Duration::from_secs_f32(len * (1.0 - p)).min(Duration::from_secs_f32(len)));
+                    self.sw_anim_at = None;
+                    self.sw_open_at = None;
+                    return Task::none();
+                }
+                return self.sw_finish_close();
+            }
+            Message::SysSample => self.sysmon.sample(),
+            Message::SwitcherPlaced(snap) => {
+                if self.switcher.is_some() {
+                    self.sw_place = match_placed(&self.sw_list, snap.windows);
+                    self.sw_spaces = snap.workspaces;
+                    self.sw_output = snap.output;
+                    if self.sw_open_at.is_some() {
+                        self.sw_placed = true;
+                        self.sw_start_anim();
+                    }
+                }
+            }
+            Message::SwDragStart(i) => {
+                if self.sw_leaving.is_none() {
+                    if let Some(w) = self.sw_list.get(i) {
+                        self.sw_drag = Some(Drag { idx: i, win: w.id, from: self.sw_cursor, moved: false });
+                    }
+                }
+            }
+            Message::SwPointer(p) => {
+                self.sw_cursor = p;
+                if let Some(d) = &mut self.sw_drag {
+                    if !d.moved && ((p.x - d.from.x).powi(2) + (p.y - d.from.y).powi(2)).sqrt() > DRAG_START {
+                        d.moved = true;
+                    }
+                }
+            }
+            Message::SwRelease => {
+                let Some(d) = self.sw_drag.take() else { return Task::none() };
+                if !d.moved {
+                    // a click
+                    return self.update(Message::SwitcherPick(d.idx));
+                }
+                let Some(key) = self.sw_ws_hover else { return Task::none() };
+                let Some(slot) = self.sw_slots().into_iter().find(|s| s.key() == key) else { return Task::none() };
+                let ws = match slot {
+                    Slot::Ws(w) => w.id,
+                    // a new workspace after the ones before it
+                    Slot::Blank(n) | Slot::Plus(n) => {
+                        let Some(id) = self.sw_place.get(&d.win).map(|pl| pl.id) else { return Task::none() };
+                        return Task::perform(
+                            async move {
+                                niri::move_to_new_workspace(id, n).await;
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                                niri::snapshot().await
+                            },
+                            Message::SwitcherPlaced,
+                        );
+                    }
+                };
+                if let Some(w) = self.sw_spaces.iter_mut().find(|w| w.id == ws) {
+                    w.empty = false;
+                }
+                let last_col = self.sw_place.values().filter(|p| p.workspace == Some(ws)).filter_map(|p| p.cell.map(|c| c.0)).max().unwrap_or(0);
+                if let Some(pl) = self.sw_place.get_mut(&d.win).filter(|pl| pl.workspace != Some(ws)) {
+                    // show it there now (niri puts it in a new column at the end), then ask again
+                    let id = pl.id;
+                    pl.workspace = Some(ws);
+                    pl.pos = None;
+                    pl.cell = Some((last_col + 1, 1));
+                    return Task::perform(
+                        async move {
+                            niri::move_to_workspace(id, ws).await;
+                            tokio::time::sleep(Duration::from_millis(150)).await;
+                            niri::snapshot().await
+                        },
+                        Message::SwitcherPlaced,
+                    );
+                }
+            }
+            Message::SwWsEnter(id) => self.sw_ws_hover = Some(id),
+            Message::SwitcherRules(i) => {
+                if let Some(w) = self.sw_list.get(i).filter(|w| !w.app_id.is_empty()) {
+                    // tern-settings opens on the rule (or turns the open one to it)
+                    spawn(&["tern-settings", "windows", "--rule", &w.app_id.clone()]);
+                    return self.update(Message::SwitcherClose);
+                }
+            }
+            Message::SwWsRemove(id) => {
+                let slots = self.sw_slots();
+                let Some(i) = slots.iter().position(|s| s.key() == id) else { return Task::none() };
+                let Slot::Ws(ws) = slots[i].clone() else { return Task::none() };
+                if !self.sw_slot_removable(&slots[i]) {
+                    return Task::none();
+                }
+                // if it's showing, go to the one before (niri takes it away once it isn't)
+                let before = i.checked_sub(1).and_then(|j| match &slots[j] {
+                    Slot::Ws(w) => Some(w.id),
+                    _ => None,
+                });
+                self.sw_ws_hover = None;
+                return Task::perform(
+                    async move {
+                        niri::remove_workspace(ws, before).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        niri::snapshot().await
+                    },
+                    Message::SwitcherPlaced,
+                );
+            }
+            Message::SwWsExit(id) => {
+                if self.sw_ws_hover == Some(id) {
+                    self.sw_ws_hover = None;
+                }
+            }
+            Message::SwWsClick(key) => {
+                let slot = self.sw_slots().into_iter().find(|s| s.key() == key);
+                if let Some(Slot::Blank(n) | Slot::Plus(n)) = slot {
+                    // one more workspace; the overview stays open
+                    return Task::perform(
+                        async move {
+                            niri::ensure_workspaces(n + 1).await;
+                            niri::snapshot().await
+                        },
+                        Message::SwitcherPlaced,
+                    );
+                }
+                let id = key;
+                if slot.is_some() && self.sw_leaving.is_none() {
+                    // straight there: the windows' places on this workspace don't apply
+                    self.sw_leave_activate = None;
+                    let close = self.sw_finish_close();
+                    return Task::batch([Task::future(niri::focus_workspace(id)).discard(), close]);
+                }
+            }
+            Message::Pane(p) => {
+                self.pane = p;
+                self.media_at = Some(Instant::now());
+                let url = self.pane.media.as_ref().map(|m| m.art_url.clone()).unwrap_or_default();
+                if url.is_empty() {
+                    self.art = None;
+                } else if self.art.as_ref().is_none_or(|(u, _)| *u != url) && self.art_loading.as_deref() != Some(&url) {
+                    self.art_loading = Some(url.clone());
+                    return Task::perform(pane::art(url.clone()), move |b| Message::ArtLoaded(url.clone(), b));
+                }
+            }
+            Message::ArtLoaded(url, bytes) => {
+                self.art_loading = None;
+                // made once per picture: a new handle each frame would flicker
+                self.art = bytes.map(|b| (url, image::Handle::from_bytes(b)));
+            }
+            Message::MediaTick => {
+                self.media_ticks = self.media_ticks.wrapping_add(1);
+                // the track may have changed: ask again every few seconds (the bar moves between)
+                if self.media_ticks % 3 == 0 && self.media_seek.is_none() {
+                    return Task::perform(pane::read(), Message::Pane);
+                }
+            }
+            Message::MediaSeek(s) => self.media_seek = Some(s),
+            Message::MediaSeekDone => {
+                if let (Some(s), Some(m)) = (self.media_seek.take(), self.pane.media.as_mut()) {
+                    m.position_us = Some((s as f64 * 1e6) as u64);
+                    self.media_at = Some(Instant::now());
+                    spawn(&["playerctl", "-p", &m.player.clone(), "position", &format!("{s:.0}")]);
+                }
+            }
+            Message::MediaCmd(cmd) => {
+                // the player the panel shows, not whichever playerctl would pick
+                match self.pane.media.as_ref().map(|m| m.player.clone()) {
+                    Some(p) => spawn(&["playerctl", "-p", &p, cmd]),
+                    None => spawn(&["playerctl", cmd]),
+                }
+                return Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        pane::read().await
+                    },
+                    Message::Pane,
+                );
+            }
+            Message::SetVolume(v) => {
+                let v = v.round() as u8;
+                self.status.volume = Some((v, false));
+                spawn(&["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{v}%")]);
+                if v > 0 {
+                    spawn(&["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"]);
+                }
+            }
+            Message::SetBrightness(v) => {
+                let v = (v.round() as u8).max(1);
+                self.pane.brightness = Some(v);
+                spawn(&["tern-shell", "brightness", &v.to_string()]);
+            }
+            Message::PaneExpand(section) => {
+                self.pane_open = section;
+                self.net_password_for = None;
+                self.net_password.clear();
+                match section {
+                    Some(PaneSection::Wifi) => {
+                        self.net_error = None;
+                        self.net_scanning = true;
+                        return Task::batch([Task::perform(network::details(false), Message::NetRead), Task::perform(network::details(true), Message::NetScanned)]);
+                    }
+                    Some(PaneSection::Bluetooth) => {
+                        self.bt_error = None;
+                        if self.bt.powered {
+                            self.bt_scanning = true;
+                            return Task::batch([Task::perform(bluetooth::read(), Message::BtRead), Task::perform(bluetooth::scan(), Message::BtScanned)]);
+                        }
+                        return Task::perform(bluetooth::read(), Message::BtRead);
+                    }
+                    None => {}
+                }
+            }
+            Message::BtStatus(q) => {
+                let was = self.bt_status.as_ref().map(|b| b.connected.clone());
+                let now = q.as_ref().map(|b| b.connected.clone());
+                let g = icons::of(self.config.icons);
+                let task = match (was, now) {
+                    (Some(a), Some(b)) if a != b && self.config.notify_bluetooth => match (a, b) {
+                        (_, Some(dev)) => self.tern_toast("Bluetooth", format!("Connected to {dev}"), g.bluetooth_connected),
+                        (Some(dev), None) => self.tern_toast("Bluetooth", format!("{dev} disconnected"), g.bluetooth),
+                        _ => Task::none(),
+                    },
+                    _ => Task::none(),
+                };
+                self.bt_status = q;
+                return task;
+            }
+            Message::WeatherExpand(b) => self.weather_open = b,
+            Message::Notify(e) => return toasts::on_event(self, e),
+            Message::ToastClick(id) => {
+                let default = self.notes.iter().chain(self.toasts.iter().map(|t| &t.note)).any(|n| n.id == id && n.actions.iter().any(|(k, _)| k == "default"));
+                if default {
+                    return self.invoke(id, "default".into());
+                }
+                return self.drop_toast(id, Some(notify::Reason::Dismissed));
+            }
+            Message::ToastAction(id, key) => return self.invoke(id, key),
+            Message::ToastClose(id) => {
+                self.toast_hover = None;
+                return self.drop_toast(id, Some(notify::Reason::Dismissed));
+            }
+            Message::ToastHover(h) => self.toast_hover = h,
+            Message::ToastTick => return self.toast_tick(),
+            Message::NoteRemove(id) => {
+                self.notes.retain(|n| n.id != id);
+                return self.drop_toast(id, Some(notify::Reason::Dismissed));
+            }
+            Message::NotesClear => {
+                let ids: Vec<u32> = self.notes.drain(..).map(|n| n.id).collect();
+                return Task::batch(ids.into_iter().map(|id| self.drop_toast(id, Some(notify::Reason::Dismissed))).collect::<Vec<_>>());
+            }
+            Message::ToggleDnd => {
+                self.config.notify_dnd = !self.config.notify_dnd;
+                self.config.save();
+            }
+            Message::VolumeNow(v) => {
+                if self.status_seen && v != self.status.volume && self.volume_menu.is_none() && self.switcher.is_none() {
+                    if let Some((level, muted)) = v {
+                        self.status.volume = v;
+                        return self.show_osd(toasts::OsdKind::Volume, level, muted);
+                    }
+                }
+                self.status.volume = v;
+            }
+            Message::Changed(events::Event::Brightness(v)) => {
+                let before = self.brightness_seen.replace(v);
+                if before.is_some_and(|b| b != v) && self.switcher.is_none() {
+                    return self.show_osd(toasts::OsdKind::Brightness, v, false);
+                }
+            }
+            Message::Changed(e) => {
+                let mut tasks = vec![Task::perform(status::read(), Message::Status)];
+                match e {
+                    events::Event::Audio => {
+                        tasks.insert(0, Task::perform(status::volume(), Message::VolumeNow));
+                        if self.volume_menu.is_some() {
+                            tasks.push(Task::perform(audio::read(), Message::AudioRead));
+                        }
+                    }
+                    events::Event::Power => {
+                        if self.power_menu.is_some() || self.switcher.is_some() {
+                            tasks.push(Task::perform(power::read(), Message::PowerRead));
+                        }
+                        // the per-source timeouts and power profile follow straight away too
+                        tasks.push(self.update(Message::ConfigCheck));
+                    }
+                    events::Event::Network => {
+                        let wifi_open = self.network_menu.is_some() || (self.switcher.is_some() && self.pane_open == Some(PaneSection::Wifi));
+                        if wifi_open && self.net_busy.is_none() && self.net_password_for.is_none() {
+                            tasks.push(Task::perform(network::details(false), Message::NetRead));
+                        }
+                    }
+                    _ => {}
+                }
+                return Task::batch(tasks);
+            }
+            Message::WeatherRead(r) => {
+                // keep the last good forecast through a failed update
+                if r.is_ok() || !matches!(self.weather, Some(Ok(_))) {
+                    self.weather = Some(r);
+                }
+            }
+            Message::ToggleBluetoothMenu => {
+                if self.bluetooth_menu.is_some() {
+                    return self.update(Message::CloseBluetoothMenu);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-bluetooth");
+                self.bluetooth_menu = Some(id);
+                self.bt_busy = None;
+                self.bt_error = None;
+                let powered = self.bt_status.as_ref().is_some_and(|q| q.powered);
+                self.bt_scanning = powered;
+                let mut tasks = vec![close, open, Task::perform(bluetooth::read(), Message::BtRead)];
+                if powered {
+                    tasks.push(Task::perform(bluetooth::scan(), Message::BtScanned));
+                }
+                return Task::batch(tasks);
+            }
+            Message::CloseBluetoothMenu => {
+                if let Some(id) = self.bluetooth_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::Ipc(ipc::Command::BluetoothToggle) => return self.update(Message::ToggleBluetoothMenu),
+            Message::Ipc(ipc::Command::BluetoothOpen) if self.bluetooth_menu.is_none() => return self.update(Message::ToggleBluetoothMenu),
+            Message::Ipc(ipc::Command::BluetoothClose) => return self.update(Message::CloseBluetoothMenu),
+            Message::BtRead(b) => {
+                self.pane.bluetooth = b.available.then_some(b.powered);
+                self.bt_status = b.quick();
+                self.bt = b;
+            }
+            Message::BtSettings => {
+                spawn(&["blueman-manager"]);
+                let close = self.update(Message::SwitcherClose);
+                return Task::batch([close, self.update(Message::CloseBluetoothMenu)]);
+            }
+            Message::BtScanned(b) => {
+                self.bt_scanning = false;
+                self.bt_status = b.quick();
+                self.bt = b;
+            }
+            Message::BtScan => {
+                self.bt_scanning = true;
+                self.bt_error = None;
+                return Task::perform(bluetooth::scan(), Message::BtScanned);
+            }
+            Message::BtCmd(cmd) => {
+                let mac = match &cmd {
+                    bluetooth::Cmd::Connect(m) | bluetooth::Cmd::Disconnect(m) | bluetooth::Cmd::Pair(m) | bluetooth::Cmd::Forget(m) => m.as_str(),
+                    bluetooth::Cmd::Power(_) => "",
+                };
+                let name = self.bt.devices.iter().find(|d| d.mac == mac).map_or_else(String::new, |d| d.name.clone());
+                self.bt_busy = Some(cmd.busy_text(&name));
+                self.bt_error = None;
+                if let bluetooth::Cmd::Power(on) = cmd {
+                    self.bt.powered = on;
+                    if let Some(q) = &mut self.bt_status {
+                        q.powered = on;
+                    }
+                    self.pane.bluetooth = Some(on);
+                }
+                return Task::perform(bluetooth::run(cmd), Message::BtDone);
+            }
+            Message::BtDone(r) => {
+                self.bt_busy = None;
+                self.bt_error = r.err();
+                let read = Task::perform(bluetooth::read(), Message::BtRead);
+                // just turned on with the list open: look for devices too
+                let bt_open = self.bluetooth_menu.is_some() || (self.switcher.is_some() && self.pane_open == Some(PaneSection::Bluetooth));
+                if self.bt_error.is_none() && bt_open && self.bt.powered && self.bt.devices.iter().all(|d| d.paired) && !self.bt_scanning {
+                    self.bt_scanning = true;
+                    return Task::batch([read, Task::perform(bluetooth::scan(), Message::BtScanned)]);
+                }
+                return read;
+            }
+            Message::Ipc(ipc::Command::SettingsOpen) => return self.update(Message::OpenSettings),
+            Message::Ipc(ipc::Command::PowerToggle) => return self.update(Message::TogglePower),
+            Message::Ipc(ipc::Command::PowerOpen) if self.power_menu.is_none() => return self.update(Message::TogglePower),
+            Message::Ipc(ipc::Command::PowerClose) => return self.update(Message::ClosePower),
+            Message::Ipc(ipc::Command::VolumeToggle) => return self.update(Message::ToggleVolume),
+            Message::Ipc(ipc::Command::VolumeOpen) if self.volume_menu.is_none() => return self.update(Message::ToggleVolume),
+            Message::Ipc(ipc::Command::VolumeClose) => return self.update(Message::CloseVolume),
+            Message::Ipc(ipc::Command::NetworkToggle) => return self.update(Message::ToggleNetwork),
+            Message::Ipc(ipc::Command::NetworkOpen) if self.network_menu.is_none() => return self.update(Message::ToggleNetwork),
+            Message::Ipc(ipc::Command::NetworkClose) => return self.update(Message::CloseNetwork),
+            Message::Ipc(ipc::Command::CalendarToggle) => return self.update(Message::ToggleCalendar),
+            Message::Ipc(ipc::Command::CalendarOpen) if self.calendar_menu.is_none() => return self.update(Message::ToggleCalendar),
+            Message::Ipc(ipc::Command::CalendarClose) => return self.update(Message::CloseCalendar),
+            Message::Ipc(ipc::Command::SessionToggle) => return self.update(Message::ToggleSession),
+            Message::Ipc(ipc::Command::SessionOpen) if self.session_menu.is_none() => return self.update(Message::ToggleSession),
+            Message::Ipc(ipc::Command::SessionClose) => return self.update(Message::CloseSession),
+            Message::TogglePin(id) => {
+                let pins = &mut self.config.search_pins;
+                match pins.iter().position(|p| *p == id) {
+                    Some(i) => {
+                        pins.remove(i);
+                    }
+                    None => pins.push(id),
+                }
+                self.config.save();
+            }
+            Message::PinPress(i) => {
+                self.pin_drag = Some((i, false));
+                self.pin_press_x = self.pin_x;
+            }
+            Message::PinMove(x) => {
+                self.pin_x = x;
+                if let Some((_, moved)) = &mut self.pin_drag {
+                    *moved |= (x - self.pin_press_x).abs() > 6.0;
+                }
+            }
+            Message::PinLeave => self.pin_drag = None,
+            Message::PinRelease => {
+                let Some((from, moved)) = self.pin_drag.take() else { return Task::none() };
+                let mut shown = self.shown_pins();
+                if from >= shown.len() {
+                    return Task::none();
+                }
+                if !moved {
+                    return self.update(Message::LaunchPin(shown[from].clone()));
+                }
+                let to = self.pin_slot(shown.len());
+                let id = shown.remove(from);
+                shown.insert(to, id);
+                // pins of apps no longer installed stay, after the rest
+                let rest: Vec<String> = self.config.search_pins.iter().filter(|p| !shown.contains(p)).cloned().collect();
+                self.config.search_pins = shown.into_iter().chain(rest).collect();
+                self.config.save();
+            }
+            Message::LaunchPin(id) => {
+                if let Some(a) = self.apps.iter().find(|a| a.id == id).cloned() {
+                    let close = self.update(Message::CloseSearch);
+                    self.run(&Action::Launch { cmd: a.cmd, terminal: a.terminal });
+                    return close;
+                }
+            }
+            Message::SearchPower => {
+                self.search_power = !self.search_power;
+                self.session_confirm = None;
+            }
+            Message::SearchSettings => {
+                let close = self.update(Message::CloseSearch);
+                spawn(&["tern-settings"]);
+                return close;
+            }
+            Message::OpenSettings => {
+                let close = self.update(Message::CloseSearch);
+                // tern-settings focuses its window instead if it is already open
+                spawn(&["tern-settings", "unibar"]);
+                return close;
+            }
+            Message::ConfigCheck => {
+                // the overview's wallpaper: ready again before the overview next opens
+                let lm = tern_common::wallpaper::Wallpaper::modified();
+                let due = self.sw_bg_ready.as_ref().and_then(|r| r.due).is_some_and(|t| std::time::SystemTime::now() >= t);
+                let mut wall = Task::none();
+                if lm != self.wallpaper_modified || due || (self.sw_bg_ready.is_none() && !self.sw_bg_loading) {
+                    self.wallpaper_modified = lm;
+                    wall = self.refresh_switcher_bg();
+                }
+                let wm = tern_common::weather::Settings::modified();
+                let mut weather = Task::none();
+                if wm != self.weather_cfg_modified {
+                    self.weather_cfg_modified = wm;
+                    self.weather_cfg = tern_common::weather::Settings::load();
+                    self.weather = None;
+                    self.weather_at = None;
+                    weather = self.weather_due();
+                }
+                let pm = tern_common::power::Power::modified();
+                if pm != self.power_cfg_modified {
+                    self.power_cfg_modified = pm;
+                    self.power_cfg = tern_common::power::Power::load();
+                    self.apply_idle();
+                }
+                let on_battery = tern_common::power::on_battery();
+                let mut tasks = vec![];
+                if on_battery != self.on_battery {
+                    self.on_battery = on_battery;
+                    self.saver_on = false;
+                    self.apply_idle();
+                    let p = if on_battery { &self.power_cfg.battery_profile } else { &self.power_cfg.ac_profile };
+                    if !p.is_empty() {
+                        tasks.push(Task::perform(power::set_profile(p.clone()), Message::ProfileSet));
+                    }
+                }
+                // low battery: the power saver, once
+                if self.on_battery && self.power_cfg.auto_power_saver && !self.saver_on {
+                    if self.status.battery.is_some_and(|(raw, _)| raw <= self.power_cfg.low_threshold) {
+                        self.saver_on = true;
+                        tasks.push(Task::perform(power::set_profile("power-saver".into()), Message::ProfileSet));
+                    }
+                }
+                tasks.push(weather);
+                tasks.push(wall);
+                tasks.push(self.update(Message::ConfigCheckBar));
+                return Task::batch(tasks);
+            }
+            Message::ConfigCheckBar => {
+                let m = config_modified();
+                if m == self.config_modified {
+                    return Task::none();
+                }
+                self.config_modified = m;
+                let before = (self.config.bar_height, self.config.bar_position);
+                self.config = config::Config::load();
+                theme::apply(&self.config);
+                let mut tasks = vec![];
+                if self.config.bar_position != before.1 {
+                    let anchor = self.config.bar_anchor();
+                    tasks.extend(self.bars.iter().map(|&id| Task::done(Message::AnchorChange { id, anchor })));
+                }
+                if self.config.bar_height != before.0 {
+                    let h = self.config.bar_height;
+                    tasks.extend(self.bars.iter().flat_map(|&id| {
+                        [Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id, zone_size: h as i32 })]
+                    }));
+                }
+                return Task::batch(tasks);
+            }
+            Message::Noop => {}
+            _ => {}
+        }
+        Task::none()
+    }
+
+    /// Read who you are for the top of the search (cheap; the photo's handle is kept unless the
+    /// picture changed, so it doesn't flicker).
+    fn refresh_me(&mut self) {
+        let Some(me) = tern_common::account::me() else { return };
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").map(|h| h.trim().to_string()).unwrap_or_default();
+        let bytes = me.avatar().and_then(|p| std::fs::read(p).ok());
+        let photo = match (bytes, self.me.take().and_then(|m| m.2)) {
+            (Some(b), Some(old)) if old.0 == b => Some(old),
+            (Some(b), _) => Some((b.clone(), image::Handle::from_bytes(b))),
+            (None, _) => None,
+        };
+        self.me = Some((me.display().to_string(), format!("{}@{host}", me.name), photo));
+    }
+
+    /// Pinned apps that are installed, in order (the ones the search shows).
+    fn shown_pins(&self) -> Vec<String> {
+        self.config.search_pins.iter().filter(|id| self.apps.iter().any(|a| a.id == **id)).cloned().collect()
+    }
+
+    /// Where a dragged pin would land, from the pointer's place over the pins.
+    fn pin_slot(&self, n: usize) -> usize {
+        ((self.pin_x / PIN_SLOT).floor().max(0.0) as usize).min(n.saturating_sub(1))
+    }
+
+    /// The top of the search: you on the left, pinned apps in the middle, power and settings on
+    /// the right.
+    fn search_header(&self) -> Element<'_, Message> {
+        const SIDE: f32 = 210.0;
+        let (name, login, photo) = match &self.me {
+            Some((n, l, p)) => (n.clone(), l.clone(), p.as_ref().map(|p| p.1.clone())),
+            None => (std::env::var("USER").unwrap_or_default(), String::new(), None),
+        };
+        // no photo: Tern's logo stands in
+        let avatar = image(photo.unwrap_or_else(|| TERN_LOGO.clone())).width(38).height(38).border_radius(19.0).content_fit(iced::ContentFit::Cover);
+        let me = row![
+            avatar,
+            column![text(truncate(&name, 22)).color(theme::TEXT), text(truncate(&login, 26)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(1),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(SIDE);
+
+        // pinned apps; while one is dragged, the row shows where it would land
+        let mut order: Vec<String> = self.shown_pins();
+        let any = !order.is_empty();
+        let dragging = self.pin_drag.filter(|(from, moved)| *moved && *from < order.len()).map(|(from, _)| from);
+        let mut shown_index: Vec<usize> = (0..order.len()).collect();
+        if let Some(from) = dragging {
+            let to = self.pin_slot(order.len());
+            let id = order.remove(from);
+            order.insert(to, id);
+            let i = shown_index.remove(from);
+            shown_index.insert(to, i);
+        }
+        let mut pins = row![].spacing(PIN_GAP).align_y(Alignment::Center);
+        for (id, &orig) in order.iter().zip(&shown_index) {
+            let Some(app) = self.apps.iter().find(|a| a.id == *id) else { continue };
+            let icon: Element<'_, Message> = match &app.icon {
+                Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(26).height(26).into(),
+                Some(p) => image(p).width(26).height(26).into(),
+                None => container(text(app.name.chars().next().unwrap_or('?').to_string()).color(theme::accent())).center(26).into(),
+            };
+            let lifted = dragging == Some(orig);
+            let tile = container(icon).padding(6).style(move |_| container::Style {
+                background: lifted.then(|| Color { a: 0.18, ..theme::accent() }.into()),
+                border: Border { color: if lifted { theme::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+                ..Default::default()
+            });
+            let tile = mouse_area(tile)
+                .on_press(Message::PinPress(orig))
+                .on_right_press(Message::TogglePin(id.clone()))
+                .interaction(if dragging.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Pointer });
+            let tip = container(text(format!("{}  ·  drag to move, right-click to unpin", app.name)).size(theme::SIZE - 1.0).color(theme::TEXT)).padding([4, 8]).style(|_| container::Style {
+                background: Some(theme::SURFACE2.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            });
+            pins = pins.push(tooltip(tile, tip, if dragging.is_some() { tooltip::Position::FollowCursor } else { tooltip::Position::Bottom }).gap(4));
+        }
+        // the pointer's place over the pins (for dragging), and letting go anywhere on them
+        let pins = mouse_area(pins).on_move(|p| Message::PinMove(p.x)).on_release(Message::PinRelease).on_exit(Message::PinLeave);
+        let middle: Element<'_, Message> = if any {
+            scrollable(pins).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))).into()
+        } else {
+            text("Press + on a running app below to pin it here").size(theme::SIZE - 1.0).color(theme::DIM).into()
+        };
+
+        let icon_btn = |icon: &'static [u8], m: Message, on: bool| {
+            button(svg(svg::Handle::from_memory(icon)).width(17).height(17).style(move |_, st| svg::Style {
+                color: Some(if on || matches!(st, svg::Status::Hovered) { theme::accent() } else { theme::DIM }),
+            }))
+            .padding(8)
+            .on_press(m)
+            .style(move |_, st| button::Style {
+                background: Some(
+                    if on {
+                        Color { a: 0.16, ..theme::accent() }
+                    } else if matches!(st, button::Status::Hovered) {
+                        theme::SURFACE2
+                    } else {
+                        theme::SURFACE
+                    }
+                    .into(),
+                ),
+                border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                ..Default::default()
+            })
+        };
+        let glyphs = icons::of(self.config.icons);
+        let right = row![Space::new().width(Length::Fill), icon_btn(GEAR_SVG, Message::SearchSettings, false), icon_btn(glyphs.power, Message::SearchPower, self.search_power)]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(SIDE);
+
+        row![me, container(middle).center_x(Length::Fill), right].spacing(10).align_y(Alignment::Center).padding([4, 6]).into()
+    }
+
+    /// Now Playing: cover art, the track, a progress bar to seek with, and round controls.
+    fn media_card(&self) -> Element<'_, Message> {
+        let glyphs = icons::of(self.config.icons);
+        let Some(m) = &self.pane.media else {
+            return container(
+                row![
+                    container(svg(svg::Handle::from_memory(glyphs.music)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::DIM) }))
+                        .center_x(44)
+                        .center_y(44)
+                        .style(|_| container::Style { background: Some(theme::SURFACE2.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }),
+                    column![text("Nothing playing").color(theme::TEXT), text("Music and videos show up here").size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
+            .into();
+        };
+        const ART: f32 = 76.0;
+        let art: Element<'_, Message> = match &self.art {
+            Some((url, h)) if *url == m.art_url => image(h.clone()).width(ART).height(ART).border_radius(10.0).content_fit(iced::ContentFit::Cover).into(),
+            _ => container(svg(svg::Handle::from_memory(glyphs.music)).width(30).height(30).style(|_, _| svg::Style { color: Some(theme::accent()) }))
+                .center_x(ART)
+                .center_y(ART)
+                .style(|_| container::Style { background: Some(theme::SURFACE2.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() })
+                .into(),
+        };
+        let mut sub = m.source();
+        if !m.album.is_empty() {
+            sub = format!("{} · {sub}", m.album);
+        }
+        let info = column![
+            text(truncate(&m.title, 60)).size(theme::SIZE + 3.0).color(theme::TEXT),
+            text(truncate(if m.artist.is_empty() { "Unknown artist" } else { &m.artist }, 60)).color(theme::accent()),
+            text(truncate(&sub, 60)).size(theme::SIZE - 2.0).color(theme::DIM),
+        ]
+        .spacing(4)
+        .width(Length::Fill);
+        // the controls are built below and go at the top right, beside the track
+        let mut body = column![].spacing(12);
+
+        // progress: where the player said it was, moved on by the time since (while playing)
+        if let Some(len) = m.length_us {
+            let at = m.position_us.unwrap_or(0) + if m.playing { self.media_at.map_or(0, |t| t.elapsed().as_micros() as u64) } else { 0 };
+            let pos = self.media_seek.map_or(at.min(len), |s| (s as f64 * 1e6) as u64);
+            let bar = slider(0.0..=(len as f64 / 1e6) as f32, (pos as f64 / 1e6) as f32, Message::MediaSeek).step(1.0_f32).on_release(Message::MediaSeekDone).style(|_, _| slider::Style {
+                rail: slider::Rail { backgrounds: (theme::accent().into(), theme::LINE.into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
+                handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 6.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::PANEL },
+            });
+            let small = |s: String| text(s).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM);
+            body = body.push(column![bar, row![small(pane::clock(pos)), Space::new().width(Length::Fill), small(pane::clock(len))]].spacing(2));
+        }
+
+        // controls: a big play/pause between smaller skip buttons
+        let round = |icon: &'static str, size: f32, main: bool, cmd: &'static str| {
+            button(
+                container(svg(svg::Handle::from_memory(icon.as_bytes())).width(size * 0.45).height(size * 0.45).style(move |_, _| svg::Style {
+                    color: Some(if main { theme::PANEL } else { theme::TEXT }),
+                }))
+                .center_x(size)
+                .center_y(size),
+            )
+            .padding(0)
+            .on_press(Message::MediaCmd(cmd))
+            .style(move |_, st| {
+                let hover = matches!(st, button::Status::Hovered);
+                button::Style {
+                    background: Some(
+                        if main {
+                            if hover { Color { a: 0.85, ..theme::accent() } } else { theme::accent() }
+                        } else if hover {
+                            theme::SURFACE2
+                        } else {
+                            Color::TRANSPARENT
+                        }
+                        .into(),
+                    ),
+                    border: Border { color: if main { Color::TRANSPARENT } else { theme::LINE }, width: 1.0, radius: (size / 2.0).into() },
+                    ..Default::default()
+                }
+            })
+        };
+        let controls = row![
+            round(MEDIA_PREV, 30.0, false, "previous"),
+            round(if m.playing { MEDIA_PAUSE } else { MEDIA_PLAY }, 38.0, true, "play-pause"),
+            round(MEDIA_NEXT, 30.0, false, "next"),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let top = row![row![art, info].spacing(14).align_y(Alignment::Center).width(Length::Fill), controls].spacing(10).align_y(Alignment::Start);
+        body = column![top].push(body).spacing(12);
+
+        let tint = Color { a: 0.16, ..theme::accent() };
+        container(body)
+            .padding(16)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(iced::gradient::Linear::new(iced::Radians(2.4)).add_stop(0.0, tint).add_stop(0.7, theme::SURFACE).into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() },
+                ..Default::default()
+            })
+            .into()
+    }
+
+    /// Toasts and the volume level for what changed between two status reads.
+    fn announce(&mut self, s: &status::Status) -> Vec<Task<Message>> {
+        let g = icons::of(self.config.icons);
+        let mut tasks = Vec::new();
+        // (volume: its level shows from the sound event, see VolumeNow)
+        // Wi-Fi
+        let was = self.status.wifi.connected.as_ref().map(|c| c.0.clone());
+        let now = s.wifi.connected.as_ref().map(|c| c.0.clone());
+        if was != now && self.config.notify_wifi {
+            match (&was, &now) {
+                (_, Some(n)) => tasks.push(self.tern_toast("Wi-Fi", format!("Connected to {n}"), g.wifi[3])),
+                (Some(o), None) => tasks.push(self.tern_toast("Wi-Fi", format!("Disconnected from {o}"), g.wifi_off)),
+                _ => {}
+            }
+        }
+        // power
+        if let (Some((before, was_plugged)), Some((pct, plugged))) = (self.status.battery, s.battery) {
+            if was_plugged != plugged && self.config.notify_power {
+                let t = if plugged { self.tern_toast("Charging", format!("Battery at {pct}%"), g.battery_charging) } else { self.tern_toast("On battery", format!("{pct}% left"), g.battery(pct, false)) };
+                tasks.push(t);
+            } else if !plugged && pct <= self.power_cfg.low_threshold && before > self.power_cfg.low_threshold {
+                let mut n = notify::Note::tern("Battery low", format!("{pct}% left: plug in soon"), g.battery_low);
+                n.urgency = 2;
+                tasks.push(self.push_note(n));
+            }
+        }
+        tasks
+    }
+
+    /// Ask Open-Meteo for the weather when it's time to (and there is a place to ask about).
+    fn weather_due(&mut self) -> Task<Message> {
+        let c = &self.weather_cfg;
+        if !c.enabled || c.place.is_none() {
+            return Task::none();
+        }
+        let every = Duration::from_secs(c.refresh_min.max(5) as u64 * 60);
+        // after a failure, try again sooner
+        let every = if matches!(self.weather, Some(Err(_))) { every.min(Duration::from_secs(300)) } else { every };
+        if self.weather_at.is_some_and(|t| t.elapsed() < every) {
+            return Task::none();
+        }
+        self.weather_at = Some(Instant::now());
+        let c = c.clone();
+        Task::perform(async move { tokio::task::spawn_blocking(move || tern_common::weather::fetch(&c)).await.unwrap_or_else(|e| Err(e.to_string())) }, Message::WeatherRead)
+    }
+
+    /// The current weather for the side panel: temperature, conditions, place, and the next days.
+    fn weather_card(&self) -> Option<Element<'_, Message>> {
+        use tern_common::weather::{describe, symbol};
+        let c = &self.weather_cfg;
+        if !c.enabled {
+            return None;
+        }
+        let place = c.place.as_ref()?;
+        let Some(Ok(w)) = &self.weather else {
+            let t = match &self.weather {
+                Some(Err(e)) => format!("No weather: {e}"),
+                _ => "Getting the weather…".into(),
+            };
+            return Some(container(text(t).size(theme::SIZE - 1.0).color(theme::DIM)).padding([10, 12]).width(Length::Fill).style(pane_card).into());
+        };
+        let open = self.weather_open;
+        // one line: symbol, temperature, conditions and place; click for the forecast
+        let head = button(
+            row![
+                text(symbol(w.code, w.is_day)).size(theme::SIZE + 6.0).color(theme::accent()),
+                text(format!("{:.0}{}", w.temperature, c.temp_symbol())).font(theme::mono()).size(theme::SIZE + 3.0).color(theme::TEXT),
+                text(format!("{} · {}", describe(w.code), place.name)).color(theme::DIM).width(Length::Fill),
+                text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .padding([10, 12])
+        .width(Length::Fill)
+        .on_press(Message::WeatherExpand(!open))
+        .style(move |_, st| button::Style {
+            background: Some(
+                if open {
+                    Color { a: 0.14, ..theme::accent() }
+                } else if matches!(st, button::Status::Hovered) {
+                    theme::SURFACE2
+                } else {
+                    theme::SURFACE
+                }
+                .into(),
+            ),
+            text_color: theme::TEXT,
+            border: Border { color: if open { Color { a: 0.5, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+            ..Default::default()
+        });
+        if !open {
+            return Some(head.into());
+        }
+        let mut info = format!("Feels like {:.0}° · wind {:.0} {}", w.feels_like, w.wind, c.wind.label());
+        if let Some(h) = w.humidity {
+            info.push_str(&format!(" · humidity {h}%"));
+        }
+        let more = container(column![text(info).size(theme::SIZE - 1.0).color(theme::DIM), self.forecast_row(5, true)].spacing(12)).padding([12, 12]).width(Length::Fill).style(pane_card);
+        Some(column![head, more].spacing(6).into())
+    }
+
+    /// The next days, each as a short column: day, symbol, high and low. `big` for the side
+    /// panel; the calendar menu is narrower.
+    fn forecast_row(&self, n: usize, big: bool) -> Element<'_, Message> {
+        use chrono::Datelike;
+        let Some(Ok(w)) = &self.weather else { return Space::new().into() };
+        let (small, sym, temp) = if big { (theme::SIZE - 1.0, 22.0, theme::SIZE) } else { (theme::SIZE - 2.0, 18.0, theme::SIZE - 2.0) };
+        let mut r = row![].spacing(6);
+        for (i, d) in w.days.iter().take(n).enumerate() {
+            let name = if i == 0 {
+                "Today".to_string()
+            } else {
+                chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map(|x| x.weekday().to_string()).unwrap_or_default()
+            };
+            let mut col = column![
+                text(name).size(small).color(theme::DIM),
+                text(tern_common::weather::symbol(d.code, true)).size(sym).color(theme::accent()),
+                text(format!("{:.0}° {:.0}°", d.max, d.min)).font(theme::mono()).size(temp).color(theme::TEXT),
+            ]
+            .spacing(if big { 6 } else { 3 })
+            .align_x(Alignment::Center);
+            if let Some(p) = d.precip_chance.filter(|p| *p >= 20) {
+                col = col.push(text(format!("☂ {p}%")).size(small - 1.0).color(theme::DIM));
+            }
+            r = r.push(container(col).width(Length::FillPortion(1)).center_x(Length::Fill));
+        }
+        r.width(Length::Fill).into()
+    }
+
+    /// Lock now (the lock screen starts unless it is up), and time turning the displays off after it.
+    fn lock_now(&self) {
+        spawn(&["sh", "-c", locker::LOCK]);
+        if let Some(h) = &self.idle {
+            h.rearm(idle::Kind::AfterLock, self.power_cfg.idle(self.on_battery).monitors_off_after_lock);
+        }
+    }
+
+    /// Set the idle timers for the power source in use.
+    fn apply_idle(&self) {
+        let Some(h) = &self.idle else { return };
+        let i = self.power_cfg.idle(self.on_battery);
+        h.set(vec![(idle::Kind::Lock, i.lock), (idle::Kind::MonitorsOff, i.monitors_off), (idle::Kind::Suspend, i.suspend)]);
+    }
+
+    /// The window list changed with the overview open: add windows that opened (first, and
+    /// selected), drop ones that closed, and keep titles current.
+    fn sync_switcher(&mut self) {
+        self.sw_closing.retain(|id| self.windows.iter().any(|w| w.id == *id));
+        let selected = self.sw_list.get(self.sw_sel).map(|w| w.id);
+        let before: Vec<u32> = self.sw_list.iter().map(|w| w.id).collect();
+        // closed elsewhere
+        self.sw_list.retain(|w| self.windows.iter().any(|n| n.id == w.id));
+        // titles and app ids change as apps start up
+        for w in self.sw_list.iter_mut() {
+            if let Some(n) = self.windows.iter().find(|n| n.id == w.id) {
+                w.title = n.title.clone();
+                w.app_id = n.app_id.clone();
+            }
+        }
+        let new: Vec<Window> =
+            self.windows.iter().filter(|n| !before.contains(&n.id) && !self.sw_closing.contains(&n.id) && !self.config.switcher_hidden_apps.contains(&n.app_id)).cloned().collect();
+        let opened = !new.is_empty();
+        for w in new.into_iter().rev() {
+            self.sw_list.insert(0, w);
+        }
+        self.sw_sel = if opened {
+            0
+        } else {
+            selected.and_then(|id| self.sw_list.iter().position(|w| w.id == id)).unwrap_or(self.sw_sel.min(self.sw_list.len().saturating_sub(1)))
+        };
+        if self.sw_from.is_some_and(|id| !self.sw_list.iter().any(|w| w.id == id)) {
+            self.sw_from = None;
+        }
+        if let Some(c) = &self.capture {
+            c.watch(self.sw_list.iter().map(|w| capture::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect());
+        }
+    }
+
+    /// Super+Tab (or Super+Shift+Tab) pressed: open, or step and note that this hold cycled.
+    fn switcher_press(&mut self, d: i32) -> Task<Message> {
+        if self.switcher.is_some() {
+            self.sw_cycled = true;
+            // (Super may have been let go and pressed again without the overview seeing it)
+            self.sw_super_down = true;
+            self.sw_hold_start.get_or_insert_with(Instant::now);
+        }
+        self.switcher_open_or_step(d)
+    }
+
+    /// Super+Tab: open the grid on the previous window, or move the selection if it is open.
+    fn switcher_open_or_step(&mut self, d: i32) -> Task<Message> {
+        // pressed again while it zooms out: finish that, and open afresh
+        let mut leave = Task::none();
+        if self.sw_leaving.is_some() {
+            leave = self.sw_finish_close();
+        }
+        if self.switcher.is_some() {
+            return self.update(Message::SwitcherStep(d));
+        }
+        if self.overlay.is_some() {
+            let _ = self.update(Message::CloseSearch);
+        }
+        self.sw_sticky = false;
+        self.sw_super_down = true;
+        self.sw_hold_start = Some(Instant::now());
+        self.sw_cycled = false;
+        self.sw_super_tap = self.config.overview_on_super && config::super_tap_bound();
+        self.sw_closing.clear();
+        self.sw_list = self.windows.iter().filter(|w| !self.config.switcher_hidden_apps.contains(&w.app_id)).cloned().collect();
+        self.sw_from = self.windows.iter().find(|w| w.activated).map(|w| w.id);
+        let n = self.sw_list.len();
+        self.sw_sel = match n {
+            0 | 1 => 0,
+            _ if d < 0 => n - 1,
+            _ => 1,
+        };
+        self.pointer_from = None;
+        self.hover_armed = false;
+        let (id, open) = Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, 0)),
+            layer: Layer::Overlay,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(0),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: Some("tern-switcher".into()),
+        });
+        self.switcher = Some(id);
+        self.sw_place.clear();
+        self.sw_opened = false;
+        self.sw_placed = false;
+        self.sw_anim_at = None;
+        self.sw_leaving = None;
+        self.sw_leave_activate = None;
+        self.sw_picked = None;
+        self.sw_open_at = self.sw_anim_on().then(Instant::now);
+        self.sw_spaces.clear();
+        self.sw_ws_hover = None;
+        self.sw_ws_slide.clear();
+        self.sw_drag = None;
+        let placed = Task::perform(niri::snapshot(), Message::SwitcherPlaced);
+        let bg = if self.config.switcher_wallpaper {
+            match &self.sw_bg_ready {
+                Some(r) => {
+                    self.sw_bg = r.bg.clone();
+                    // a slideshow that has moved on since: catch up (rare, as it's also
+                    // worked out again when it changes)
+                    if r.due.is_some_and(|t| std::time::SystemTime::now() >= t) { self.refresh_switcher_bg() } else { Task::none() }
+                }
+                // not worked out yet (just after start): an opaque panel until it is, so the
+                // windows don't flash through
+                None => {
+                    self.sw_bg = Some(SwitcherBg::Colour(Color { a: 1.0, ..theme::PANEL }));
+                    self.refresh_switcher_bg()
+                }
+            }
+        } else {
+            self.sw_bg = None;
+            Task::none()
+        };
+        if let Some(c) = &self.capture {
+            c.watch(self.sw_list.iter().map(|w| capture::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect());
+        }
+        self.pane_open = None;
+        self.bt_busy = None;
+        self.bt_error = None;
+        self.net_password_for = None;
+        self.net_password.clear();
+        Task::batch([leave, open, placed, bg, Task::perform(pane::read(), Message::Pane), Task::perform(status::read(), Message::Status), Task::perform(bluetooth::read(), Message::BtRead), Task::perform(power::read(), Message::PowerRead)])
+    }
+
+    fn sw_anim_on(&self) -> bool {
+        self.config.switcher_anim_ms > 0
+    }
+
+    fn sw_anim_len(&self) -> Duration {
+        Duration::from_millis(self.config.switcher_anim_ms.max(1) as u64)
+    }
+
+    /// The overview is opening or closing (or waiting to open), so frames are needed.
+    fn sw_animating(&self) -> bool {
+        self.switcher.is_some() && (self.sw_anim_at.is_some() || self.sw_leaving.is_some() || (self.sw_opened && self.sw_open_at.is_some()) || self.sw_sliding())
+    }
+
+    /// Where a workspace preview is going: out under the pointer, and all of them during a drag.
+    fn sw_slide_target(&self, ws: u64) -> f32 {
+        if self.sw_drag.is_some_and(|d| d.moved) || self.sw_ws_hover == Some(ws) { 1.0 } else { 0.0 }
+    }
+
+    fn sw_sliding(&self) -> bool {
+        self.sw_slots().iter().any(|s| (self.sw_ws_slide.get(&s.key()).copied().unwrap_or(0.0) - self.sw_slide_target(s.key())).abs() > 0.001)
+    }
+
+    /// Start opening once the surface is up and the windows' places are known.
+    fn sw_start_anim(&mut self) {
+        if self.sw_opened && self.sw_placed && self.sw_anim_at.is_none() && self.sw_open_at.is_some() && self.sw_leaving.is_none() {
+            self.sw_anim_at = Some(Instant::now());
+        }
+    }
+
+    /// How open the overview is, eased: 0 shows the windows where they are on the screen, 1
+    /// the grid.
+    fn sw_progress(&self) -> f32 {
+        let len = self.sw_anim_len().as_secs_f32();
+        if let Some(t) = self.sw_leaving {
+            // ease in and out on the way back
+            let t = 1.0 - (t.elapsed().as_secs_f32() / len).min(1.0);
+            return if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+        }
+        match self.sw_anim_at {
+            Some(t) => {
+                let t = (t.elapsed().as_secs_f32() / len).min(1.0);
+                1.0 - (1.0 - t).powi(3)
+            }
+            // waiting to start
+            None if self.sw_open_at.is_some() => 0.0,
+            None => 1.0,
+        }
+    }
+
+    /// Take the overview away (after it has zoomed out), bringing the picked window forward.
+    fn sw_finish_close(&mut self) -> Task<Message> {
+        if let (Some(w), Some(t)) = (self.sw_leave_activate.take(), &self.toplevels) {
+            t.activate(w);
+        }
+        self.sw_leaving = None;
+        self.sw_anim_at = None;
+        self.sw_open_at = None;
+        self.sw_opened = false;
+        if let Some(c) = &self.capture {
+            c.stop();
+        }
+        match self.switcher.take() {
+            Some(id) => Task::done(Message::RemoveWindow(id)),
+            None => Task::none(),
+        }
+    }
+
+    /// Work out the overview's wallpaper again, in the background, keeping the decoded picture
+    /// if it hasn't changed.
+    fn refresh_switcher_bg(&mut self) -> Task<Message> {
+        if self.sw_bg_loading || !self.config.switcher_wallpaper {
+            return Task::none();
+        }
+        self.sw_bg_loading = true;
+        let prev = self.sw_bg_ready.as_ref().and_then(|r| match (&r.key, &r.bg) {
+            (Some(k), Some(SwitcherBg::Image { handle, .. })) => Some((k.clone(), handle.clone())),
+            _ => None,
+        });
+        Task::perform(async move { tokio::task::spawn_blocking(move || switcher_bg(prev)).await.unwrap_or(BgReady { bg: None, key: None, due: None }) }, Message::SwitcherBg)
+    }
+
+    fn run(&self, action: &Action) {
+        match action {
+            Action::Launch { cmd, terminal } => {
+                if *terminal {
+                    let term = std::env::var("TERMINAL").unwrap_or_else(|_| "alacritty".into());
+                    spawn(&[term.as_str(), "-e", "sh", "-c", cmd]);
+                } else {
+                    spawn(&["sh", "-c", cmd]);
+                }
+            }
+            Action::Focus(id) => {
+                if let Some(t) = &self.toplevels {
+                    t.activate(*id);
+                }
+            }
+            Action::Open(p) => spawn(&["xdg-open", &p.to_string_lossy()]),
+            Action::Spawn(argv) => spawn(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+        }
+    }
+
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if let Some(v) = self.toast_view(id) {
+            v
+        } else if Some(id) == self.overlay {
+            self.view_search()
+        } else if Some(id) == self.switcher {
+            self.view_switcher()
+        } else if Some(id) == self.power_menu {
+            self.view_power()
+        } else if Some(id) == self.volume_menu {
+            self.view_volume()
+        } else if Some(id) == self.network_menu {
+            self.view_network()
+        } else if Some(id) == self.bluetooth_menu {
+            self.view_bluetooth()
+        } else if Some(id) == self.calendar_menu {
+            self.view_calendar()
+        } else if Some(id) == self.session_menu {
+            self.view_session()
+        } else {
+            self.view_bar()
+        }
+    }
+
+    fn view_bar(&self) -> Element<'_, Message> {
+        use config::BarItem;
+        let ts = theme::bar_text();
+        let is = theme::bar_icon();
+        let dim = |s: String| text(s).font(theme::mono()).size(ts).color(theme::DIM);
+        let icon = |bytes: &'static [u8], color: Color| -> Element<'static, Message> {
+            svg(svg::Handle::from_memory(bytes)).width(is).height(is).style(move |_, _| svg::Style { color: Some(color) }).into()
+        };
+        // every status item: an icon, then (if its text is on) a dimmed value, ICON_GAP apart
+        let status = |glyph: Element<'static, Message>, label: Option<Text<'static>>, on: Message| -> Element<'static, Message> {
+            let mut r = row![glyph].spacing(ICON_GAP).align_y(Alignment::Center);
+            if let Some(l) = label {
+                r = r.push(l);
+            }
+            mouse_area(r).on_press(on).interaction(iced::mouse::Interaction::Pointer).into()
+        };
+        let glyphs = icons::of(self.config.icons);
+        let items = self.config.items();
+        let fit = self.config.bar_width == config::BarWidth::Fit;
+
+        let mut bar = row![].spacing(ITEM_GAP).align_y(Alignment::Center).height(Length::Fill);
+        for it in &items {
+            let element: Option<Element<'_, Message>> = match it.item {
+                BarItem::Workspaces if it.show && !self.workspaces.is_empty() => {
+                    let mut dots = row![].spacing(6).align_y(Alignment::Center);
+                    for ws in &self.workspaces {
+                        let (w, color) = if ws.active { (18.0, theme::accent()) } else if ws.urgent { (8.0, theme::ACCENT2) } else { (8.0, theme::LINE) };
+                        dots = dots.push(
+                            mouse_area(container(Space::new()).width(w).height(8).style(move |_| container::Style {
+                                background: Some(color.into()),
+                                border: Border { radius: 4.0.into(), ..Default::default() },
+                                ..Default::default()
+                            }))
+                            .on_press(Message::FocusWorkspace(ws.key)),
+                        );
+                    }
+                    Some(dots.into())
+                }
+                BarItem::Search => {
+                    let hint: Element<'_, Message> = if it.show {
+                        let mut r = row![text("⌕").color(theme::accent()).size(ts + 2.0)].spacing(ICON_GAP).align_y(Alignment::Center);
+                        if it.text {
+                            r = r.push(text("Search apps, windows, files").size(ts).color(theme::DIM));
+                        }
+                        mouse_area(r).on_press(Message::OpenSearch(String::new())).interaction(iced::mouse::Interaction::Text).into()
+                    } else {
+                        Space::new().into()
+                    };
+                    // in a full-width bar the search fills the middle: items before it sit left, after it right
+                    Some(if fit { hint } else { container(hint).width(Length::Fill).into() })
+                }
+                BarItem::Network if it.show => {
+                    let w = &self.status.wifi;
+                    let connected = w.connected.as_ref();
+                    let label = if w.wired && connected.is_none() {
+                        Some("LAN".to_string())
+                    } else if it.text {
+                        Some(match connected {
+                            Some((ssid, _)) => truncate(ssid, 18),
+                            None if w.enabled => "Disconnected".into(),
+                            None => "Off".into(),
+                        })
+                    } else {
+                        None
+                    };
+                    let glyph = icon(glyphs.wifi(connected.map(|c| c.1), w.enabled), if connected.is_some() { theme::accent() } else { theme::DIM });
+                    Some(status(glyph, label.map(dim), Message::ToggleNetwork))
+                }
+                BarItem::Bluetooth if it.show => self.bt_status.as_ref().map(|q| {
+                    let connected = q.connected.as_ref();
+                    let glyph = icon(glyphs.bluetooth(q.powered, connected.is_some()), if connected.is_some() { theme::accent() } else { theme::DIM });
+                    let label = it.text.then(|| match connected {
+                        Some(name) => truncate(name, 18),
+                        None if q.powered => "On".into(),
+                        None => "Off".into(),
+                    });
+                    status(glyph, label.map(dim), Message::ToggleBluetoothMenu)
+                }),
+                BarItem::Weather if it.show && self.weather_cfg.enabled => match &self.weather {
+                    Some(Ok(w)) => {
+                        let glyph: Element<'static, Message> = text(tern_common::weather::symbol(w.code, w.is_day)).size(ts + 2.0).color(theme::accent()).into();
+                        Some(status(glyph, it.text.then(|| dim(format!("{:.0}°", w.temperature))), Message::ToggleCalendar))
+                    }
+                    _ => None,
+                },
+                BarItem::Volume if it.show => self.status.volume.map(|(v, muted)| {
+                    let glyph = icon(glyphs.volume(v, muted), if muted { theme::DIM } else { theme::accent() });
+                    status(glyph, (it.text && !muted).then(|| dim(v.to_string())), Message::ToggleVolume)
+                }),
+                BarItem::Battery if it.show => self.status.battery_shown(self.config.battery_scale_to_limit).map(|(b, plugged)| {
+                    // low is judged on the real charge, not the scaled figure
+                    let low = !plugged && self.status.battery.is_some_and(|(raw, _)| raw < self.power_cfg.low_threshold);
+                    let color = if low { theme::ERROR } else { theme::DIM };
+                    let glyph = icon(glyphs.battery(b, plugged), if low { theme::ERROR } else { theme::accent() });
+                    status(glyph, it.text.then(|| text(format!("{b}%")).font(theme::mono()).size(ts).color(color)), Message::TogglePower)
+                }),
+                BarItem::Power if it.show => Some(status(icon(glyphs.power, theme::accent()), None, Message::ToggleSession)),
+                BarItem::Clock if it.show => {
+                    let now = chrono::Local::now().format(self.config.clock_format()).to_string();
+                    Some(status(icon(glyphs.calendar, theme::accent()), it.text.then(|| dim(now)), Message::ToggleCalendar))
+                }
+                _ => None,
+            };
+            if let Some(e) = element {
+                bar = bar.push(e);
+            }
+        }
+
+        let top = self.config.bar_position == config::BarPosition::Top;
+        if fit {
+            // a centred panel, as wide as its content, with the corners away from the edge rounded
+            let r = 10.0;
+            let radius = if top { iced::border::Radius::default().bottom(r) } else { iced::border::Radius::default().top(r) };
+            let panel = container(bar.padding([0.0, BAR_PAD])).height(Length::Fill).style(move |_| container::Style {
+                background: Some(theme::bar_bg().into()),
+                border: Border { color: theme::LINE, width: 1.0, radius },
+                ..Default::default()
+            });
+            return container(sensor(panel).on_show(|s| Message::FitPanelWidth(s.width)).on_resize(|s| Message::FitPanelWidth(s.width)))
+                .center_x(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
+
+        let line = container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+        let body = container(bar.padding([0.0, BAR_PAD])).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::bar_bg()));
+        if top { column![body, line].into() } else { column![line, body].into() }
+    }
+
+    /// Where the search hint starts in a full-width bar, from the left edge, matching `view_bar`'s
+    /// layout. `None` when that can't be worked out (other items before it), to grow from the middle.
+    fn search_hint_x(&self) -> Option<f32> {
+        use config::BarItem;
+        let mut x = BAR_PAD;
+        for it in self.config.items() {
+            match it.item {
+                BarItem::Search => return Some(x),
+                BarItem::Workspaces if it.show && !self.workspaces.is_empty() => {
+                    let n = self.workspaces.len() as f32;
+                    x += self.workspaces.iter().map(|ws| if ws.active { 18.0 } else { 8.0 }).sum::<f32>() + 6.0 * (n - 1.0) + ITEM_GAP;
+                }
+                BarItem::Workspaces => {}
+                _ if !it.show => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Close whichever bar menu is open.
+    fn close_menus(&mut self) -> Task<Message> {
+        Task::batch([
+            self.update(Message::ClosePower),
+            self.update(Message::CloseVolume),
+            self.update(Message::CloseNetwork),
+            self.update(Message::CloseBluetoothMenu),
+            self.update(Message::CloseCalendar),
+            self.update(Message::CloseSession),
+        ])
+    }
+
+    /// Open a full-screen, transparent layer for a menu.
+    fn open_popup(namespace: &str) -> (window::Id, Task<Message>) {
+        Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, 0)),
+            layer: Layer::Overlay,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(-1),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::OnDemand,
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: Some(namespace.into()),
+        })
+    }
+
+    fn search_anim_len(&self) -> Duration {
+        Duration::from_millis(self.config.search_anim_ms.max(1) as u64)
+    }
+
+    fn view_search(&self) -> Element<'_, Message> {
+        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::SCRIM)))
+            .on_press(Message::CloseSearch);
+
+        // results
+        let first = if self.search_power { "POWER" } else { self.results.first().map(|r| r.group.label()).unwrap_or("NOTHING HERE YET") };
+        let mut list = column![
+            self.search_header(),
+            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)),
+            container(text(first).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)).padding(iced::Padding { top: 8.0, bottom: 2.0, left: 10.0, right: 0.0 }),
+        ]
+        .spacing(2);
+        let mut last_group = self.results.first().map(|r| r.group);
+        if self.search_power {
+            list = list.push(self.search_power_tiles());
+        }
+        for (i, item) in self.results.iter().enumerate().filter(|_| !self.search_power) {
+            if last_group != Some(item.group) {
+                last_group = Some(item.group);
+                list = list.push(
+                    container(text(item.group.label()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM))
+                        .padding(iced::Padding { top: if i == 0 { 2.0 } else { 10.0 }, bottom: 4.0, left: 10.0, right: 0.0 }),
+                );
+            }
+            let pinned = item.app_id.as_ref().is_some_and(|id| self.config.search_pins.contains(id));
+            list = list.push(result_row(i, item, i == self.selected, pinned));
+        }
+        let card = mouse_area(
+            container(list)
+                .padding(8)
+                .width(Length::Fixed(720.0))
+                .style(|_| container::Style {
+                    background: Some(theme::PANEL.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::Noop);
+
+        // A rounded, accent-bordered box over the bar. On opening it grows out of the bar's
+        // search hint to the full width, easing out.
+        let prefix = self.config.run_prefix();
+        let placeholder = format!("Search apps, windows, files and actions.   {prefix} runs a command");
+        let glyph = if self.query.trim_start().starts_with(prefix) { prefix.to_string() } else { "⌕".to_string() };
+        let t = self.search_anim.map_or(1.0, |at| (at.elapsed().as_secs_f32() / self.search_anim_len().as_secs_f32()).min(1.0));
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let bar_h = theme::bar_height() as f32;
+        let box_h = (bar_h - 8.0).max(20.0);
+        let fit = self.config.bar_width == config::BarWidth::Fit;
+        let top = self.config.bar_position == config::BarPosition::Top;
+        let hint_x = self.search_hint_x().map(|x| x - 12.0);
+        let query = self.query.clone();
+        let boxed = self.config.search_box;
+        let strip = responsive(move |size| {
+            const MARGIN: f32 = 8.0;
+            let full_w = (size.width - 2.0 * MARGIN).max(0.0);
+            let start_w = START_W.min(full_w);
+            // in Fit the bar is centred, so grow out from the middle
+            let start_x = match (fit, hint_x) {
+                (false, Some(x)) => x,
+                _ => (size.width - start_w) / 2.0,
+            };
+            let x = start_x + (MARGIN - start_x) * ease;
+            let w = start_w + (full_w - start_w) * ease;
+            let (x, w, h) = if boxed { (x, w, box_h) } else { (0.0, size.width, bar_h - 1.0) };
+            let input = text_input(&placeholder, &query)
+                .id(INPUT_ID)
+                .on_input(Message::Query)
+                .on_submit(Message::Submit)
+                .font(theme::font())
+                .size(theme::bar_text() + 1.0)
+                .padding(0)
+                .style(|_, _| text_input::Style {
+                    background: Color::TRANSPARENT.into(),
+                    border: Border::default(),
+                    icon: theme::DIM,
+                    placeholder: theme::DIM,
+                    value: theme::TEXT,
+                    selection: Color { a: 0.4, ..theme::accent() },
+                });
+            let field_box = container(row![text(glyph.clone()).color(theme::accent()).size(theme::bar_text() + 2.0), input].spacing(10).align_y(Alignment::Center))
+                .padding([0, if boxed { 12 } else { 14 }])
+                .center_y(Length::Fixed(h))
+                .width(w)
+                .style(move |_| container::Style {
+                    background: Some(theme::PANEL.into()),
+                    border: if boxed {
+                        Border { color: theme::accent(), width: 1.5, radius: (box_h / 2.0).min(10.0).into() }
+                    } else {
+                        Border::default()
+                    },
+                    ..Default::default()
+                });
+            if !boxed {
+                let line = container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::accent()));
+                return if top { column![field_box, line].into() } else { column![line, field_box].into() };
+            }
+            row![Space::new().width(x.max(0.0)), field_box].height(Length::Fill).align_y(Alignment::Center).into()
+        });
+        let field = mouse_area(
+            container(strip)
+                .width(Length::Fill)
+                .height(Length::Fixed(bar_h))
+                .style(|_| container::background(theme::PANEL)),
+        )
+        .on_press(Message::Noop);
+
+        let content = if top {
+            column![field, container(card).padding(iced::Padding { left: 14.0, bottom: 0.0, top: 8.0, right: 0.0 }), Space::new().height(Length::Fill)]
+        } else {
+            column![Space::new().height(Length::Fill), container(card).padding(iced::Padding { left: 14.0, bottom: 8.0, top: 0.0, right: 0.0 }), field]
+        };
+        stack![scrim, content].into()
+    }
+}
+
+impl Shell {
+    fn view_switcher(&self) -> Element<'_, Message> {
+        // waiting to zoom out of the windows: show nothing yet, so the first frame is them
+        if self.sw_open_at.is_some() && self.sw_anim_at.is_none() && self.sw_leaving.is_none() {
+            return Space::new().width(Length::Fill).height(Length::Fill).into();
+        }
+        // how open it is: the background fades in as the windows zoom into the grid
+        let p = self.sw_progress();
+        let fade = |c: Color| Color { a: c.a * p, ..c };
+        // over the wallpaper only a light dim is needed to read the cards
+        let dim = fade(if self.sw_bg.is_some() { Color { a: 0.3, ..theme::SCRIM } } else { theme::SCRIM });
+        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(dim)))
+            .on_press(Message::SwitcherClose);
+        let scrim: Element<'_, Message> = match &self.sw_bg {
+            None => scrim.into(),
+            Some(SwitcherBg::Image { handle, size, fit, colour, dim }) => {
+                let (handle, size, fit, colour, dim) = (handle.clone(), *size, *fit, *colour, *dim);
+                let top = self.config.bar_position == config::BarPosition::Top;
+                let pic = responsive(move |area| switcher_picture(&handle, size, fit, area, theme::bar_height() as f32, top, p));
+                let fill = |c: Color| container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(c));
+                stack![fill(fade(colour)), pic, fill(Color { a: dim * p, ..Color::BLACK }), scrim].into()
+            }
+            Some(SwitcherBg::Colour(c)) => {
+                let c = fade(*c);
+                stack![container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(c)), scrim].into()
+            }
+            Some(SwitcherBg::Gradient(g)) => {
+                let g = match *g {
+                    iced::Gradient::Linear(mut l) => {
+                        for s in l.stops.iter_mut().flatten() {
+                            s.color = fade(s.color);
+                        }
+                        iced::Gradient::Linear(l)
+                    }
+                };
+                stack![container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(g)), scrim].into()
+            }
+        };
+
+        // Left: the windows, as big as the space allows; the side panel has the rest
+        let grid = responsive(move |size| self.switcher_grid(size));
+        let heading = text(if self.sw_list.is_empty() { "No open windows".to_string() } else { format!("{} windows", self.sw_list.len()) })
+            .font(theme::mono())
+            .size(theme::SIZE - 1.0)
+            .color(fade(theme::DIM));
+        let left = container(column![heading, grid].spacing(SW_HEAD_GAP))
+            // room on the left for the half of each workspace preview that shows
+            .padding(iced::Padding { top: SW_TOP, left: if self.sw_spaces.is_empty() { 40.0 } else { WS_W / 2.0 + 28.0 }, right: 28.0, bottom: 24.0 })
+            .width(Length::FillPortion(100 - self.panel_width()))
+            .height(Length::Fill);
+
+        // the side panel slides in from the right
+        let panel = iced::widget::float(self.pane_view()).translate(move |b, _| iced::Vector::new(b.width * (1.0 - p), 0.0));
+        let strip = responsive(move |size| self.ws_strip(size, p));
+        mouse_area(stack![scrim, row![left, panel], strip, self.drag_ghost()]).on_move(Message::SwPointer).on_release(Message::SwRelease).into()
+    }
+
+    /// The workspace previews down the left edge, in order: niri's workspaces (at least two,
+    /// with niri's spare or a blank standing in), then a "+" to add one.
+    fn sw_slots(&self) -> Vec<Slot> {
+        if self.sw_spaces.is_empty() {
+            return Vec::new();
+        }
+        let spare = niri::spare(&self.sw_spaces).cloned();
+        let mut out: Vec<Slot> = self.sw_spaces.iter().filter(|w| Some(w.id) != spare.as_ref().map(|s| s.id)).cloned().map(Slot::Ws).collect();
+        let mut spare = spare;
+        while out.len() < 2 {
+            out.push(match spare.take() {
+                Some(w) => Slot::Ws(w),
+                None => Slot::Blank(out.len()),
+            });
+        }
+        out.push(Slot::Plus(out.len()));
+        out
+    }
+
+    /// The workspaces down the left edge, half hidden; one slides out under the pointer, and all
+    /// do while a window is dragged, to drop it on one.
+    fn ws_strip(&self, size: iced::Size, p: f32) -> Element<'_, Message> {
+        let slots = self.sw_slots();
+        if slots.is_empty() {
+            return Space::new().into();
+        }
+        let n = slots.len() - 1;
+        let (ow, oh) = self.sw_output.filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or((size.width, size.height));
+        const GAP: f32 = 12.0;
+        // the screen's shape (the "+" shorter), smaller if they wouldn't all fit top to bottom
+        let mut w = WS_W;
+        let mut h = w * oh / ow;
+        // level with the tops of the window pictures in the grid (laid out just before this)
+        let top = self.sw_grid_top.get().max(SW_TOP);
+        let room = size.height - top - 24.0;
+        let tall = (n as f32 + PLUS_H) * h + n as f32 * GAP;
+        if tall > room && room > 0.0 {
+            let k = (room - n as f32 * GAP) / ((n as f32 + PLUS_H) * h);
+            w *= k.max(0.3);
+            h *= k.max(0.3);
+        }
+        let dragging = self.sw_drag.is_some_and(|d| d.moved);
+        let mut layers = iced::widget::Stack::new().width(Length::Fill).height(Length::Fill);
+        let mut y = top;
+        for slot in &slots {
+            let key = slot.key();
+            let s = self.sw_ws_slide.get(&key).copied().unwrap_or(0.0);
+            let s = s * s * (3.0 - 2.0 * s);
+            // half hidden past the edge; slid out, a little in from it; and in from off the
+            // screen as the overview opens
+            let x = -w / 2.0 + (w / 2.0 + 16.0) * s - (w / 2.0 + 20.0) * (1.0 - p);
+            let drop = dragging && self.sw_ws_hover == Some(key);
+            let sh = if matches!(slot, Slot::Plus(_)) { h * PLUS_H } else { h };
+            // its hover area reaches back past the screen's edge whether it's in or out, so a
+            // pointer pressed against the edge doesn't slide it out from under itself and back
+            let lead = w / 2.0 + 20.0;
+            layers = layers.push(iced::widget::pin(self.ws_preview(slot, w, sh, lead, drop, p)).x(x - lead).y(y));
+            y += sh + GAP;
+        }
+        layers.into()
+    }
+
+    /// One workspace in miniature: its columns of windows as niri lays them out, scaled to fit;
+    /// or the "+" for a new one.
+    fn ws_preview(&self, slot: &Slot, w: f32, h: f32, lead: f32, drop: bool, p: f32) -> Element<'_, Message> {
+        let key = slot.key();
+        let ws = match slot {
+            Slot::Ws(ws) => Some(ws),
+            _ => None,
+        };
+        let ws_id = ws.map(|w| w.id);
+        let active = ws.is_some_and(|w| w.active);
+        let plus = matches!(slot, Slot::Plus(_));
+        let tiles: Element<'_, Message> = if plus {
+            // in the half that shows while it's tucked away
+            row![
+                Space::new().width(Length::FillPortion(1)),
+                container(text("+").size((h * 0.55).clamp(16.0, 30.0)).color(if drop { theme::accent() } else { theme::DIM })).center_x(Length::FillPortion(1)).center_y(Length::Fill),
+            ]
+            .into()
+        } else {
+            self.ws_tiles(ws_id, w, h)
+        };
+        // its number (or name) where it shows while half hidden: the top right; and a − to take
+        // away an extra empty one
+        let mut corner = row![].spacing(4).align_y(Alignment::Center);
+        if let Slot::Ws(ws) = slot {
+            if self.sw_slot_removable(slot) {
+                let minus = button(text("−").size(theme::SIZE).color(theme::TEXT).center().width(Length::Fill))
+                    .width(20)
+                    .padding(0)
+                    .on_press(Message::SwWsRemove(ws.id))
+                    .style(|_, st| button::Style {
+                        background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::ERROR } else { Color { a: 0.85, ..theme::PANEL } }.into()),
+                        border: Border { color: theme::LINE, width: 1.0, radius: 5.0.into() },
+                        ..Default::default()
+                    });
+                corner = corner.push(minus);
+            }
+        }
+        if !plus {
+            let label = match slot {
+                Slot::Ws(ws) => ws.label(),
+                Slot::Blank(i) | Slot::Plus(i) => (i + 1).to_string(),
+            };
+            corner = corner.push(container(text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(if active { theme::PANEL } else { theme::TEXT })).padding([1, 6]).style(move |_| container::Style {
+                background: Some(if active { theme::accent() } else { Color { a: 0.85, ..theme::PANEL } }.into()),
+                border: Border { radius: 5.0.into(), ..Default::default() },
+                ..Default::default()
+            }));
+        }
+        let card = container(stack![tiles, container(corner).align_top(Length::Fill).align_right(Length::Fill).padding(5)])
+            .width(w)
+            .height(h)
+            .clip(true)
+            .style(move |_| container::Style {
+                background: Some(if drop { Color { a: 0.22, ..theme::accent() } } else if plus { Color { a: 0.55 * p, ..theme::SURFACE } } else { Color { a: 0.92 * p, ..theme::SURFACE } }.into()),
+                border: Border {
+                    color: if drop || active { theme::accent() } else { theme::LINE },
+                    width: if drop { 2.0 } else { 1.0 },
+                    radius: 8.0.into(),
+                },
+                shadow: iced::Shadow { color: Color { a: if plus { 0.0 } else { 0.35 * p }, ..Color::BLACK }, offset: iced::Vector::new(0.0, 2.0), blur_radius: 10.0 },
+                ..Default::default()
+            });
+        mouse_area(row![Space::new().width(lead).height(h), card])
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_enter(Message::SwWsEnter(key))
+            .on_exit(Message::SwWsExit(key))
+            .on_press(Message::SwWsClick(key))
+            .into()
+    }
+
+    /// A workspace's windows in miniature, by column as niri lays them out.
+    fn ws_tiles(&self, ws_id: Option<u64>, w: f32, h: f32) -> Element<'_, Message> {
+        let (ow, oh) = self.sw_output.unwrap_or((w, h));
+        // its windows by column, top to bottom (untiled ones after)
+        let mut wins: Vec<(u32, &niri::Placed)> = self.sw_list.iter().filter_map(|t| self.sw_place.get(&t.id).filter(|pl| ws_id.is_some() && pl.workspace == ws_id).map(|pl| (t.id, pl))).collect();
+        wins.sort_by_key(|(_, pl)| pl.cell.unwrap_or((usize::MAX, 0)));
+        let mut cols: Vec<Vec<(u32, &niri::Placed)>> = Vec::new();
+        let mut last = None;
+        for (id, pl) in wins {
+            let c = pl.cell.map(|c| c.0);
+            if c.is_none() || c != last {
+                cols.push(Vec::new());
+            }
+            last = c;
+            cols.last_mut().unwrap().push((id, pl));
+        }
+        const PAD: f32 = 6.0;
+        const COL_GAP: f32 = 16.0;
+        let (iw, ih) = (w - 2.0 * PAD, h - 2.0 * PAD);
+        let col_w = |c: &Vec<(u32, &niri::Placed)>| c.iter().map(|(_, pl)| pl.tile.0).fold(0.0, f32::max);
+        let strip_w: f32 = cols.iter().map(col_w).sum::<f32>() + COL_GAP * cols.len().saturating_sub(1) as f32;
+        let k = (ih / oh).min(if strip_w > 0.0 { iw / strip_w } else { f32::MAX }).min(iw / ow);
+        let mut tiles = iced::widget::Stack::new().width(Length::Fill).height(Length::Fill);
+        let mut x = PAD + (iw - strip_w * k).max(0.0) / 2.0;
+        for c in &cols {
+            let cw = col_w(c);
+            let ch: f32 = c.iter().map(|(_, pl)| pl.tile.1).sum::<f32>() + COL_GAP * (c.len() - 1) as f32;
+            let mut y = PAD + (ih - ch * k).max(0.0) / 2.0;
+            for (id, pl) in c {
+                let (tw, th) = ((pl.tile.0 * k).max(4.0), (pl.tile.1 * k).max(4.0));
+                let inner: Element<'_, Message> = match self.thumbs.get(id) {
+                    Some(t) => image(t.handle.clone()).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill).into(),
+                    None => {
+                        let px = (tw.min(th) * 0.55).clamp(8.0, 28.0);
+                        let app = self.sw_list.iter().find(|w| w.id == *id).map(|w| w.app_id.as_str()).unwrap_or("");
+                        container(app_icon(&self.apps, app, px)).center(Length::Fill).into()
+                    }
+                };
+                let tile = container(inner).width(tw).height(th).clip(true).style(|_| container::Style {
+                    background: Some(theme::SURFACE2.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 3.0.into() },
+                    ..Default::default()
+                });
+                tiles = tiles.push(iced::widget::pin(tile).x(x).y(y));
+                y += th + COL_GAP * k;
+            }
+            x += cw * k + COL_GAP * k;
+        }
+        if cols.is_empty() {
+            tiles = tiles.push(container(text("Empty").size(theme::SIZE - 2.0).color(theme::DIM)).center(Length::Fill));
+        }
+        tiles.into()
+    }
+
+    /// An extra workspace that is empty can be taken away (the first two always stay).
+    fn sw_slot_removable(&self, slot: &Slot) -> bool {
+        match slot {
+            Slot::Ws(ws) => ws.empty && Some(ws.id) != niri::spare(&self.sw_spaces).map(|s| s.id) && self.sw_slots().iter().position(|s| s.key() == ws.id).is_some_and(|i| i >= 2),
+            _ => false,
+        }
+    }
+
+    /// The window being dragged, small, under the pointer.
+    fn drag_ghost(&self) -> Element<'_, Message> {
+        let Some(d) = self.sw_drag.filter(|d| d.moved) else { return Space::new().into() };
+        let Some(w) = self.sw_list.iter().find(|w| w.id == d.win) else { return Space::new().into() };
+        let (gw, gh) = (180.0, 112.0);
+        let inner: Element<'_, Message> = match self.thumbs.get(&w.id) {
+            Some(t) => image(t.handle.clone()).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(Length::Fill).into(),
+            None => container(app_icon(&self.apps, &w.app_id, 40.0)).center(Length::Fill).into(),
+        };
+        let ghost = container(inner).width(gw).height(gh).clip(true).style(|_| container::Style {
+            background: Some(theme::SURFACE2.into()),
+            border: Border { color: theme::accent(), width: 1.5, radius: 8.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.5, ..Color::BLACK }, offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
+            ..Default::default()
+        });
+        iced::widget::pin(ghost).x(self.sw_cursor.x - gw / 2.0).y(self.sw_cursor.y - gh / 2.0).into()
+    }
+
+    fn switcher_grid(&self, size: iced::Size) -> Element<'_, Message> {
+        let n = self.sw_list.len();
+        if n == 0 {
+            return Space::new().into();
+        }
+        // the windows' own shape when there are pictures of them, else a typical one
+        let shapes: Vec<f32> = self.sw_list.iter().filter_map(|w| self.thumbs.get(&w.id)).map(|t| t.width as f32 / t.height.max(1) as f32).collect();
+        let aspect = if shapes.is_empty() { 16.0 / 10.0 } else { (shapes.iter().sum::<f32>() / shapes.len() as f32).clamp(1.0, 2.4) };
+        let (cols, pw, ph) = switcher_layout(n, size.width, size.height, aspect);
+        // pictures at the cards' size (a little over, to stay sharp on scaled screens)
+        if let Some(c) = &self.capture {
+            c.fit(pw * 1.5, ph * 1.5);
+        }
+        let p = self.sw_progress();
+        self.sw_cols.set(cols);
+        let mut grid = column![].spacing(SW_GAP).align_x(Alignment::Center).width(Length::Fill);
+        for (r, chunk) in self.sw_list.chunks(cols).enumerate() {
+            let mut line = row![].spacing(SW_GAP);
+            for (c, w) in chunk.iter().enumerate() {
+                line = line.push(self.window_card(r * cols + c, w, pw, ph, p));
+            }
+            grid = grid.push(line);
+        }
+        let rows = n.div_ceil(cols) as f32;
+        let used = rows * (ph + SW_CARD_Y) + (rows - 1.0) * SW_GAP;
+        // the grid's area starts under the top padding and the heading (its line, then the
+        // gap); then the centring, then the card's own padding
+        let area_top = SW_TOP + theme::SIZE - 1.0 + (theme::SIZE - 1.0) * 0.3 + SW_HEAD_GAP;
+        self.sw_grid_top.set(area_top + ((size.height - used) / 2.0).max(0.0) + SW_CARD_PAD);
+        if used > size.height + 1.0 {
+            scrollable(grid).height(Length::Fill).into()
+        } else {
+            // centred in the space, top to bottom
+            container(grid).center_y(Length::Fill).width(Length::Fill).into()
+        }
+    }
+
+    /// A window's picture in the grid, moved and scaled toward where the window is on the screen
+    /// as `p` goes from 1 (in the grid) to 0. Windows out of view grow in where they are; the
+    /// picked one, if niri is bringing it into view, zooms to the middle at its size.
+    fn card_zoom<'a>(&self, w: &Window, preview: Element<'a, Message>, pw: f32, ph: f32, p: f32) -> Element<'a, Message> {
+        if p >= 1.0 {
+            return preview;
+        }
+        let place = self.sw_place.get(&w.id);
+        // the screen's layer starts under UniBar when the bar is at the top
+        let off = if self.config.bar_position == config::BarPosition::Top { theme::bar_height() as f32 } else { 0.0 };
+        let picked = self.sw_leaving.is_some() && self.sw_picked == Some(w.id);
+        let target = match place {
+            Some(pl) if pl.pos.is_some() => pl.pos.map(|(x, y)| (Some((x, y - off)), pl.size)),
+            Some(pl) if picked => Some((None, pl.size)),
+            _ => None,
+        };
+        let Some((pos, (tw, th))) = target.filter(|(_, (tw, th))| *tw > 0.0 && *th > 0.0) else {
+            // not on the screen: grow in from a little smaller, rising into place
+            let s = 0.88 + 0.12 * p;
+            return iced::widget::float(preview).scale(s).translate(move |_, _| iced::Vector::new(0.0, 24.0 * (1.0 - p))).into();
+        };
+        // the picture inside the card keeps its shape: scale that to the window's width
+        let a = self.thumbs.get(&w.id).map(|t| t.width as f32 / t.height.max(1) as f32).unwrap_or(tw / th);
+        let shown_w = pw.min(ph * a).max(1.0);
+        let s0 = tw / shown_w;
+        let s = s0 + (1.0 - s0) * p;
+        iced::widget::float(preview)
+            .scale(s)
+            .translate(move |b, vp| {
+                let (cx, cy) = match pos {
+                    Some((x, y)) => (x + tw / 2.0, y + th / 2.0),
+                    None => (vp.x + vp.width / 2.0, vp.y + vp.height / 2.0),
+                };
+                let c = b.center();
+                iced::Vector::new((cx - c.x) * (1.0 - p), (cy - c.y) * (1.0 - p))
+            })
+            .into()
+    }
+
+    fn window_card(&self, i: usize, w: &Window, pw: f32, ph: f32, p: f32) -> Element<'_, Message> {
+        let selected = i == self.sw_sel;
+        let focused = Some(w.id) == self.sw_from && self.sw_list.len() > 1;
+        let icon_path = search::window_icon(&self.apps, &w.app_id);
+        let icon = |px: f32| -> Element<'_, Message> {
+            match &icon_path {
+                Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(px).height(px).into(),
+                Some(p) => image(p).width(px).height(px).into(),
+                None => text("▣").size(px * 0.75).color(theme::ACCENT2).into(),
+            }
+        };
+        let preview: Element<'_, Message> = match self.thumbs.get(&w.id) {
+            // the window itself, with its app's icon in the corner
+            Some(t) => stack![
+                container(image(t.handle.clone()).content_fit(iced::ContentFit::Contain).width(Length::Fill).height(Length::Fill)).center(Length::Fill),
+                container(container(icon(24.0)).padding(4).style(|_| container::Style {
+                    background: Some(Color { a: 0.85, ..theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                }))
+                .align_bottom(Length::Fill)
+                .align_left(Length::Fill)
+                .padding(6),
+            ]
+            .into(),
+            None => container(icon((ph * 0.4).clamp(32.0, 96.0))).center(Length::Fill).into(),
+        };
+        let preview = container(preview).width(pw).height(ph).clip(true).style(move |_| container::Style {
+            background: Some(theme::SURFACE.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            ..Default::default()
+        });
+        // close button: an X in an accented box, top right
+        let x = svg(svg::Handle::from_memory(CLOSE_SVG)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::PANEL) });
+        let close = button(container(x).center(Length::Fixed(24.0))).padding(0).on_press(Message::SwitcherCloseWindow(i)).style(|_, st| button::Style {
+            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::TEXT } else { theme::accent() }.into()),
+            border: Border { color: Color { a: 0.4, ..theme::PANEL }, width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
+            ..Default::default()
+        });
+        // beside it, a cog: this app's window rules in Tern Settings
+        let cog = svg(svg::Handle::from_memory(icons::of(self.config.icons).settings)).width(14).height(14).style(|_, st| svg::Style {
+            color: Some(if matches!(st, svg::Status::Hovered) { theme::PANEL } else { theme::TEXT }),
+        });
+        let rules = button(container(cog).center(Length::Fixed(24.0))).padding(0).on_press(Message::SwitcherRules(i)).style(|_, st| button::Style {
+            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::accent() } else { Color { a: 0.9, ..theme::PANEL } }.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
+            ..Default::default()
+        });
+        let mut preview = stack![preview, container(row![rules, close].spacing(6)).align_top(ph).align_right(pw).padding(6)];
+        // the workspace it's on: its number in an accent circle, top left
+        let ws_num = self.sw_place.get(&w.id).and_then(|pl| pl.workspace).and_then(|id| self.sw_spaces.iter().find(|s| s.id == id)).map(|s| s.idx);
+        if let Some(n) = ws_num {
+            const D: f32 = 22.0;
+            let badge = container(text(n.to_string()).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::PANEL).center()).center(Length::Fixed(D)).style(|_| container::Style {
+                background: Some(theme::accent().into()),
+                border: Border { color: Color { a: 0.4, ..theme::PANEL }, width: 1.0, radius: (D / 2.0).into() },
+                shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
+                ..Default::default()
+            });
+            preview = preview.push(container(badge).align_top(ph).align_left(pw).padding(7));
+        }
+        let preview = self.card_zoom(w, preview.into(), pw, ph, p);
+        let fade = move |c: Color| Color { a: c.a * p, ..c };
+        let name = if w.app_id.is_empty() { w.title.clone() } else { search::app_name(&self.apps, &w.app_id) };
+        // about 7 px a character at these sizes
+        let chars = ((pw / 7.5) as usize).max(12);
+        let card = column![
+            preview,
+            text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(if selected { theme::accent() } else { theme::TEXT })),
+            text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::DIM)),
+        ]
+        .spacing(6);
+        mouse_area(container(card).padding(SW_CARD_PAD).width(pw + SW_CARD_X).style(move |_| container::Style {
+            background: match (selected, focused) {
+                (true, true) => Some(Color { a: 0.22 * p, ..theme::ACCENT2 }.into()),
+                (false, true) => Some(Color { a: 0.12 * p, ..theme::ACCENT2 }.into()),
+                (true, false) => Some(Color { a: 0.08 * p, ..theme::accent() }.into()),
+                (false, false) => None,
+            },
+            border: Border { color: if selected { fade(theme::accent()) } else { Color::TRANSPARENT }, width: 1.5, radius: 10.0.into() },
+            ..Default::default()
+        }))
+        .on_press(Message::SwDragStart(i))
+        .on_enter(Message::SwitcherHover(i))
+        .into()
+    }
+
+    /// The Wi-Fi list under the side panel's tile.
+    fn pane_wifi(&self) -> Element<'_, Message> {
+        let mut col = column![].spacing(8);
+        if !self.status.wifi.enabled && !self.net.wifi.enabled {
+            col = col.push(text("Wi-Fi is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::DIM));
+        } else {
+            if let Some((ssid, signal)) = &self.net.wifi.connected {
+                let mut info = format!("{signal}%");
+                if let Some(ip) = &self.net.ip {
+                    info.push_str(&format!(" · {ip}"));
+                }
+                col = col.push(
+                    row![
+                        column![text(truncate(ssid, 28)).color(theme::accent()), text(format!("Connected · {info}")).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        pane_btn("Disconnect", self.net.device.clone().map(|dev| Message::NetCmd(network::Cmd::Disconnect(dev)))),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            col = col.push(self.wifi_networks());
+        }
+        if let Some(b) = &self.net_busy {
+            col = col.push(text(b.clone()).size(theme::SIZE - 1.0).color(theme::accent()));
+        }
+        if let Some(e) = &self.net_error {
+            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::ERROR));
+        }
+        col = col.push(row![Space::new().width(Length::Fill), pane_btn("Network settings", Some(Message::NetSettings))]);
+        col.into()
+    }
+
+    /// The Bluetooth devices under the side panel's tile.
+    fn pane_bluetooth(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let b = &self.bt;
+        let mut col = column![].spacing(8);
+        if !b.available {
+            col = col.push(text("No Bluetooth adapter found (or bluetoothctl isn't installed).").size(theme::SIZE - 1.0).color(theme::DIM));
+            return col.into();
+        }
+        if !b.powered {
+            col = col.push(text("Bluetooth is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::DIM));
+        }
+        let busy = self.bt_busy.is_some();
+        let device = |d: &bluetooth::Device| -> Element<'_, Message> {
+            let mut note = if d.connected { "Connected".to_string() } else if d.paired { "Paired".to_string() } else { "Not paired".to_string() };
+            if !d.icon.is_empty() {
+                note = format!("{} · {note}", d.kind());
+            }
+            if let Some(p) = d.battery {
+                note.push_str(&format!(" · {p}%"));
+            }
+            let mac = d.mac.clone();
+            let mut buttons = row![].spacing(6);
+            if b.powered {
+                buttons = buttons.push(if d.connected {
+                    pane_btn("Disconnect", (!busy).then(|| Message::BtCmd(bluetooth::Cmd::Disconnect(mac.clone()))))
+                } else if d.paired {
+                    pane_btn("Connect", (!busy).then(|| Message::BtCmd(bluetooth::Cmd::Connect(mac.clone()))))
+                } else {
+                    pane_btn("Pair", (!busy).then(|| Message::BtCmd(bluetooth::Cmd::Pair(mac.clone()))))
+                });
+            }
+            if d.paired {
+                buttons = buttons.push(pane_btn("Forget", (!busy).then(|| Message::BtCmd(bluetooth::Cmd::Forget(mac.clone())))));
+            }
+            row![
+                column![
+                    text(truncate(&d.name, 26)).color(if d.connected { theme::accent() } else { theme::TEXT }),
+                    text(note).font(theme::mono()).size(small).color(theme::DIM),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                buttons,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        let paired: Vec<&bluetooth::Device> = b.devices.iter().filter(|d| d.paired).collect();
+        let nearby: Vec<&bluetooth::Device> = b.devices.iter().filter(|d| !d.paired).take(10).collect();
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        if !paired.is_empty() {
+            col = col.push(label("MY DEVICES"));
+            for d in paired {
+                col = col.push(device(d));
+            }
+        }
+        if b.powered {
+            col = col.push(
+                row![label("NEARBY").width(Length::Fill), pane_btn(if self.bt_scanning { "Scanning…" } else { "Scan" }, (!self.bt_scanning).then_some(Message::BtScan))]
+                    .align_y(Alignment::Center),
+            );
+            if nearby.is_empty() {
+                col = col.push(
+                    text(if self.bt_scanning { "Looking for devices… put yours in pairing mode" } else { "Nothing new found. Put the device in pairing mode and scan" })
+                        .size(theme::SIZE - 1.0)
+                        .color(theme::DIM),
+                );
+            }
+            for d in nearby {
+                col = col.push(device(d));
+            }
+        }
+        if let Some(t) = &self.bt_busy {
+            col = col.push(text(t.clone()).size(theme::SIZE - 1.0).color(theme::accent()));
+        }
+        if let Some(e) = &self.bt_error {
+            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::ERROR));
+        }
+        if which("blueman-manager") {
+            col = col.push(row![Space::new().width(Length::Fill), pane_btn("Bluetooth settings", Some(Message::BtSettings))]);
+        }
+        col.into()
+    }
+
+    /// The side panel's share of the overview's width, in percent.
+    fn panel_width(&self) -> u16 {
+        self.config.switcher_panel_width.clamp(30, 50) as u16
+    }
+
+    fn pane_view(&self) -> Element<'_, Message> {
+        let h = |s: &'static str| text(s).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM);
+        // a heading with its icon
+        let hi = |icon: &'static [u8], s: &'static str| {
+            row![svg(svg::Handle::from_memory(icon)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::DIM) }), h(s)].spacing(7).align_y(Alignment::Center)
+        };
+        let card_style = |_: &iced::Theme| container::Style {
+            background: Some(theme::SURFACE.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
+            ..Default::default()
+        };
+
+        let notes = self.notes_panel();
+        let small_btn = |t: &'static str, on: bool, m: Message| {
+            button(text(t).size(theme::SIZE - 2.0).color(if on { theme::accent() } else { theme::DIM })).padding([2, 8]).on_press(m).style(move |_, st| button::Style {
+                background: Some(if on { Color { a: 0.14, ..theme::accent() } } else if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { Color::TRANSPARENT }.into()),
+                border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            })
+        };
+        let mut notes_head = row![hi(icons::of(self.config.icons).bell, "NOTIFICATIONS"), Space::new().width(Length::Fill), small_btn("Do not disturb", self.config.notify_dnd, Message::ToggleDnd)].spacing(6).align_y(Alignment::Center);
+        if !self.notes.is_empty() {
+            notes_head = notes_head.push(small_btn("Clear all", false, Message::NotesClear));
+        }
+
+        // Media
+        let media = self.media_card();
+
+        // Sliders
+        let glyphs = icons::of(self.config.icons);
+        let slider_row = |icon: &'static [u8], value: Option<u8>, msg: fn(f32) -> Message| {
+            let v = value.unwrap_or(0) as f32;
+            container(
+                row![
+                    container(svg(svg::Handle::from_memory(icon)).width(18).height(18).style(|_, _| svg::Style { color: Some(theme::DIM) })).width(32),
+                    slider(0.0..=100.0, v, msg).step(1.0_f32).style(|_, _| slider::Style {
+                        rail: slider::Rail {
+                            backgrounds: (theme::accent().into(), theme::LINE.into()),
+                            width: 4.0,
+                            border: Border { radius: 2.0.into(), ..Default::default() },
+                        },
+                        handle: slider::Handle {
+                            shape: slider::HandleShape::Circle { radius: 7.0 },
+                            background: theme::accent().into(),
+                            border_width: 2.0,
+                            border_color: theme::PANEL,
+                        },
+                    }),
+                    text(value.map(|v| v.to_string()).unwrap_or_else(|| "–".into())).font(theme::mono()).color(theme::TEXT).width(32),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .style(card_style)
+        };
+        let (v, muted) = self.status.volume.unwrap_or((0, false));
+        let vol = slider_row(glyphs.volume(v, muted), self.status.volume.map(|(v, m)| if m { 0 } else { v }), Message::SetVolume);
+        let bri = slider_row(glyphs.brightness, self.pane.brightness, Message::SetBrightness);
+
+        // Toggles
+        let w = &self.status.wifi;
+        let wifi_on = w.enabled;
+        let wifi_sub = match (&w.connected, wifi_on) {
+            (Some((ssid, _)), _) => truncate(ssid, 22),
+            (None, true) => "Not connected".into(),
+            (None, false) => "Off".into(),
+        };
+        let bt_on = if self.bt.available { Some(self.bt.powered) } else { self.pane.bluetooth };
+        let bt_sub = match (self.bt.devices.iter().find(|d| d.connected), bt_on) {
+            (Some(d), _) => truncate(&d.name, 22),
+            (None, Some(true)) => "No device connected".into(),
+            (None, Some(false)) => "Off".into(),
+            (None, None) => "Not available".into(),
+        };
+        let open = self.pane_open;
+        let toggles = row![
+            tile("Wi-Fi", wifi_sub, Some(wifi_on), open == Some(PaneSection::Wifi), PaneSection::Wifi, Message::NetCmd(network::Cmd::Radio(!wifi_on))),
+            tile("Bluetooth", bt_sub, bt_on, open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false)))),
+        ]
+        .spacing(10);
+        let section: Option<Element<'_, Message>> = match open {
+            Some(PaneSection::Wifi) => Some(self.pane_wifi()),
+            Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
+            None => None,
+        };
+        let section = section.map(|s| container(s).padding([12, 14]).width(Length::Fill).style(card_style));
+
+        let mut content = column![notes_head, notes, hi(glyphs.music, "NOW PLAYING"), media].spacing(10);
+        if let Some(w) = self.weather_card() {
+            let sym = match &self.weather {
+                Some(Ok(x)) => tern_common::weather::symbol(x.code, x.is_day),
+                _ => "☁",
+            };
+            content = content.push(row![text(sym).size(14).color(theme::DIM), h("WEATHER")].spacing(7).align_y(Alignment::Center)).push(w);
+        }
+        if let Some(b) = &self.power.battery {
+            let plugged = b.state != "discharging";
+            let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
+            let low = !plugged && b.percent < self.power_cfg.low_threshold as f32;
+            let (state, when) = battery_state(b);
+            let card = column![
+                row![
+                    text(format!("{shown:.0}%")).font(theme::mono()).size(24).color(if low { theme::ERROR } else { theme::accent() }),
+                    column![text(state).color(theme::TEXT), text(when.unwrap_or_default()).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+                iced::widget::progress_bar(0.0..=100.0, shown).girth(5).style(move |_| iced::widget::progress_bar::Style {
+                    background: theme::LINE.into(),
+                    bar: if low { theme::ERROR } else { theme::accent() }.into(),
+                    border: Border { radius: 3.0.into(), ..Default::default() },
+                }),
+                self.profile_buttons(),
+            ]
+            .spacing(10);
+            content = content
+                .push(hi(glyphs.battery(shown.round() as u8, plugged), "BATTERY"))
+                .push(container(card).padding([12, 14]).width(Length::Fill).style(card_style));
+        }
+        content = content.push(hi(glyphs.settings, "SETTINGS")).push(toggles);
+        if let Some(s) = section {
+            content = content.push(s);
+        }
+        let content = content.push(vol).push(bri).push(hi(glyphs.activity, "SYSTEM")).push(self.sys_cards());
+        let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::PANEL };
+        mouse_area(
+            container(scrollable(content))
+                .padding(iced::Padding { top: 28.0, left: 28.0, right: 28.0, bottom: 24.0 })
+                .width(Length::FillPortion(self.panel_width()))
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(panel.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 0.0.into() },
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::Noop)
+        .into()
+    }
+}
+
+impl Shell {
+    /// CPU and memory: the use now, a line under it, and a graph of the last five minutes, as
+    /// two cards side by side.
+    fn sys_cards(&self) -> Element<'_, Message> {
+        let m = &self.sysmon;
+        let card = |label: &'static str, now: Option<f32>, sub: String, data, cache, color: Color| -> Element<'_, Message> {
+            let head = row![
+                column![
+                    text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
+                    text(sub).size(theme::SIZE - 2.0).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+                ]
+                .spacing(1)
+                .width(Length::Fill),
+                text(now.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(20).color(color),
+            ]
+            .align_y(Alignment::Center);
+            let graph = iced::widget::canvas(sysmon::Graph { data, color, guide: Color { a: 0.5, ..theme::LINE }, cache }).width(Length::Fill).height(38);
+            container(column![head, graph].spacing(8))
+                .padding(iced::Padding { top: 10.0, right: 12.0, bottom: 8.0, left: 12.0 })
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(theme::SURFACE.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let avg = if m.cpu.is_empty() { "5 min".to_string() } else { format!("avg {:.0}% · 5 min", m.cpu.iter().sum::<f32>() / m.cpu.len() as f32) };
+        let gib = |kib: u64| kib as f64 / 1024.0 / 1024.0;
+        let mem_sub = if m.mem_total > 0 { format!("{:.1} of {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { String::new() };
+        row![
+            card("CPU", m.cpu.back().copied(), avg, &m.cpu, &m.cpu_cache, theme::accent()),
+            card("MEMORY", m.mem.back().copied(), mem_sub, &m.mem, &m.mem_cache, theme::ACCENT2),
+        ]
+        .spacing(10)
+        .into()
+    }
+
+    /// The battery menu: a card next to the battery in the bar, over a click-anywhere-to-close layer.
+    /// The power profiles as a row of buttons, the active one marked (battery menu and side panel).
+    fn profile_buttons(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        match &self.power.profiles {
+            None => return text("No power profile service (power-profiles-daemon or tuned-ppd)").size(small).color(theme::DIM).into(),
+            Some(p) => {
+                let mut buttons = row![].spacing(6);
+                for name in &p.available {
+                    let chosen = *name == p.active;
+                    buttons = buttons.push(
+                        button(
+                            text(power::profile_label(name))
+                                .size(small + 1.0)
+                                .color(if chosen { theme::TEXT } else { theme::DIM })
+                                .wrapping(iced::widget::text::Wrapping::None)
+                                .center()
+                                .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([8, 2])
+                            .on_press(Message::SetProfile(name.clone()))
+                            .style(move |_, st| button::Style {
+                                background: Some(
+                                    if chosen {
+                                        Color { a: 0.16, ..theme::accent() }
+                                    } else if matches!(st, button::Status::Hovered) {
+                                        theme::SURFACE2
+                                    } else {
+                                        theme::SURFACE
+                                    }
+                                    .into(),
+                                ),
+                                border: Border { color: if chosen { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                                ..Default::default()
+                            }),
+                    );
+                }
+                buttons.into()
+            }
+        }
+    }
+
+    fn view_power(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let detail = |name: &'static str, value: String| -> Element<'static, Message> {
+            row![text(name).color(theme::DIM).width(Length::Fill), text(value).font(theme::mono()).color(theme::TEXT)].align_y(Alignment::Center).into()
+        };
+
+        let mut body = column![].spacing(12);
+        match &self.power.battery {
+            None => body = body.push(text("No battery found").color(theme::DIM)),
+            Some(b) => {
+                let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
+                let (state, when) = battery_state(b);
+                body = body.push(
+                    row![
+                        text(format!("{shown:.0}%")).font(theme::mono()).size(30).color(theme::accent()),
+                        column![
+                            text(state).color(theme::TEXT),
+                            text(when.unwrap_or_else(|| if b.state == "discharging" { "Working out time left…".into() } else { String::new() }))
+                                .size(small)
+                                .color(theme::DIM),
+                        ]
+                        .spacing(2),
+                    ]
+                    .spacing(14)
+                    .align_y(Alignment::Center),
+                );
+                let low = b.state == "discharging" && b.percent < self.power_cfg.low_threshold as f32;
+                body = body.push(iced::widget::progress_bar(0.0..=100.0, shown).girth(6).style(move |_| iced::widget::progress_bar::Style {
+                    background: theme::LINE.into(),
+                    bar: if low { theme::ERROR } else { theme::accent() }.into(),
+                    border: Border { radius: 3.0.into(), ..Default::default() },
+                }));
+
+                let mut details = column![].spacing(7);
+                details = details.push(detail(
+                    "Charge",
+                    match b.charge_limit {
+                        Some(l) => format!("{:.0}% · limit {l}%", b.percent),
+                        None => format!("{:.0}%", b.percent),
+                    },
+                ));
+                if let Some(r) = b.rate.filter(|r| *r > 0.05) {
+                    details = details.push(detail(if b.state == "charging" { "Charging at" } else { "Power draw" }, format!("{r:.1} W")));
+                }
+                if let Some(h) = b.health {
+                    details = details.push(detail("Health", format!("{h:.0}%")));
+                }
+                match (b.energy, b.energy_full, b.energy_full_design) {
+                    (_, Some(full), Some(design)) => details = details.push(detail("Capacity", format!("{full:.1} of {design:.1} Wh"))),
+                    (_, Some(full), None) => details = details.push(detail("Capacity", format!("{full:.1} Wh"))),
+                    _ => {}
+                }
+                if let Some(t) = b.temperature {
+                    details = details.push(detail("Temperature", format!("{t:.1} °C")));
+                }
+                body = body.push(details);
+            }
+        }
+
+        body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)));
+        body = body.push(label("POWER PROFILE"));
+        body = body.push(self.profile_buttons());
+        if let Some(e) = &self.power_error {
+            body = body.push(text(e.clone()).size(small).color(theme::ERROR));
+        }
+
+        self.popup(body.into(), 380.0, Message::ClosePower)
+    }
+
+    /// The power menu: lock, suspend, hibernate, log out, restart, shut down.
+    /// Lock, suspend, (hibernate,) log out, restart, shut down.
+    fn session_actions(&self) -> Vec<SessionAction> {
+        let mut actions = vec![SessionAction::Lock, SessionAction::Suspend];
+        if self.can_hibernate {
+            actions.push(SessionAction::Hibernate);
+        }
+        actions.extend([SessionAction::Logout, SessionAction::Reboot, SessionAction::Shutdown]);
+        actions
+    }
+
+    /// The session actions as a row of tiles inside the search (its power button).
+    fn search_power_tiles(&self) -> Element<'_, Message> {
+        let glyphs = icons::of(self.config.icons);
+        let mut tiles = row![].spacing(8);
+        for a in self.session_actions() {
+            let asking = self.session_confirm == Some(a);
+            let colour = if asking { theme::ERROR } else { theme::TEXT };
+            tiles = tiles.push(
+                button(
+                    column![
+                        svg(svg::Handle::from_memory(a.icon(glyphs))).width(24).height(24).style(move |_, _| svg::Style { color: Some(colour) }),
+                        text(if asking { format!("{}?", a.label()) } else { a.label().to_string() }).color(colour).center(),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::FillPortion(1))
+                .padding([14, 6])
+                .on_press(Message::Session(a))
+                .style(move |_, st| button::Style {
+                    background: Some(
+                        if asking {
+                            Color { a: 0.12, ..theme::ERROR }
+                        } else if matches!(st, button::Status::Hovered) {
+                            theme::SURFACE2
+                        } else {
+                            theme::SURFACE
+                        }
+                        .into(),
+                    ),
+                    border: Border { color: if asking { theme::ERROR } else { theme::LINE }, width: 1.0, radius: 10.0.into() },
+                    ..Default::default()
+                }),
+            );
+        }
+        let hint = if self.session_confirm.is_some() { "Click again to confirm · type to go back" } else { "Log out, restart and shut down ask you to click twice · type to go back" };
+        column![tiles, text(hint).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(8).padding([6, 4]).into()
+    }
+
+    fn view_session(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let actions = self.session_actions();
+        let glyphs = icons::of(self.config.icons);
+        let mut body = column![].spacing(2);
+        for (i, a) in actions.into_iter().enumerate() {
+            if i > 0 && a == SessionAction::Logout {
+                body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)));
+            }
+            let asking = self.session_confirm == Some(a);
+            let (title, sub) = if asking { (format!("{}?", a.label()), "Click again to confirm, Esc to cancel") } else { (a.label().to_string(), a.hint()) };
+            body = body.push(
+                button(
+                    row![
+                        svg(svg::Handle::from_memory(a.icon(glyphs)))
+                            .width(18)
+                            .height(18)
+                            .style(move |_, _| svg::Style { color: Some(if asking { theme::ERROR } else { theme::TEXT }) }),
+                        column![
+                            text(title).color(if asking { theme::ERROR } else { theme::TEXT }),
+                            text(sub).size(small).color(theme::DIM),
+                        ]
+                        .spacing(2),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([8, 10])
+                .on_press(Message::Session(a))
+                .style(move |_, st| button::Style {
+                    background: Some(
+                        if asking {
+                            Color { a: 0.12, ..theme::ERROR }
+                        } else if matches!(st, button::Status::Hovered) {
+                            theme::SURFACE2
+                        } else {
+                            Color::TRANSPARENT
+                        }
+                        .into(),
+                    ),
+                    border: Border { color: if asking { theme::ERROR } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                }),
+            );
+        }
+        self.popup(body.into(), 300.0, Message::CloseSession)
+    }
+
+    /// The calendar: the time and date, and a month grid (weeks from Monday) to page through.
+    fn view_calendar(&self) -> Element<'_, Message> {
+        use chrono::Datelike;
+        let small = theme::SIZE - 2.0;
+        let now = chrono::Local::now();
+        let today = now.date_naive();
+        let first = self.cal_month.unwrap_or_else(|| today.with_day(1).unwrap());
+        let this_month = first.year() == today.year() && first.month() == today.month();
+
+        let nav = |t: &'static str, m: Message| -> Element<'static, Message> {
+            button(text(t).size(theme::SIZE + 2.0).color(theme::TEXT).center().width(Length::Fill))
+                .width(30)
+                .padding([2, 0])
+                .on_press(m)
+                .style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let mut header = row![text(first.format("%B %Y").to_string()).color(theme::TEXT).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+        if !this_month {
+            header = header.push(
+                button(text("Today").size(small + 1.0).color(theme::TEXT)).padding([3, 10]).on_press(Message::CalShift(0)).style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                }),
+            );
+        }
+        header = header.push(nav("‹", Message::CalShift(-1))).push(nav("›", Message::CalShift(1)));
+
+        const CELL: f32 = 38.0;
+        const WEEK_COL: f32 = 30.0;
+        let week_start = self.config.week_start.weekday();
+        let weeks = self.config.week_numbers;
+        let mut head = row![];
+        if weeks {
+            head = head.push(text("Wk").font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::DIM }).center().width(WEEK_COL));
+        }
+        for i in 0..7 {
+            let wd = (0..i).fold(week_start, |d, _| d.succ());
+            let name = &wd.to_string()[..2];
+            head = head.push(text(name.to_string()).font(theme::mono()).size(small).color(theme::DIM).center().width(CELL));
+        }
+        let mut grid = column![head].spacing(2);
+        let back = (first.weekday().num_days_from_monday() as i64 - week_start.num_days_from_monday() as i64).rem_euclid(7);
+        let start = first - chrono::Duration::days(back);
+        for week in 0..6 {
+            let mut r = row![];
+            if weeks {
+                // ISO weeks run Monday to Sunday; the row's middle day decides its number
+                let n = (start + chrono::Duration::days(week * 7 + 3)).iso_week().week();
+                r = r.push(
+                    container(text(n.to_string()).font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::DIM }))
+                        .center_x(WEEK_COL)
+                        .center_y(32),
+                );
+            }
+            for d in 0..7 {
+                let day = start + chrono::Duration::days(week * 7 + d);
+                let in_month = day.month() == first.month();
+                let is_today = day == today;
+                let weekend = matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+                let color = if is_today {
+                    theme::PANEL
+                } else if !in_month {
+                    Color { a: 0.35, ..theme::DIM }
+                } else if weekend {
+                    theme::DIM
+                } else {
+                    theme::TEXT
+                };
+                r = r.push(
+                    container(text(day.day().to_string()).font(theme::mono()).size(small + 1.0).color(color))
+                        .center(CELL)
+                        .height(32)
+                        .style(move |_| container::Style {
+                            background: is_today.then(|| theme::accent().into()),
+                            border: Border { radius: 16.0.into(), ..Default::default() },
+                            ..Default::default()
+                        }),
+                );
+            }
+            grid = grid.push(r);
+        }
+
+        let body = column![
+            column![
+                text(now.format(self.config.time_format()).to_string()).font(theme::mono()).size(30).color(theme::accent()),
+                text(now.format("%A %-d %B %Y").to_string()).color(theme::DIM),
+            ]
+            .spacing(2),
+            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)),
+            header,
+            grid,
+        ]
+        .spacing(12);
+        let body = match (&self.weather, self.weather_cfg.enabled) {
+            (Some(Ok(_)), true) => body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE))).push(self.forecast_row(5, false)),
+            _ => body,
+        };
+        self.popup(body.into(), CELL * 7.0 + if weeks { WEEK_COL } else { 0.0 } + 32.0, Message::CloseCalendar)
+    }
+
+    /// The network menu: Wi-Fi on or off, the network in use, and the others nearby to join.
+    /// The Wi-Fi networks to pick from, with a password field for the one being joined
+    /// (the bar's network menu and the overview's side panel).
+    fn wifi_networks(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let glyphs = icons::of(self.config.icons);
+        let glyph = move |bytes: &'static [u8], color: Color| -> Element<'static, Message> {
+            svg(svg::Handle::from_memory(bytes)).width(16).height(16).style(move |_, _| svg::Style { color: Some(color) }).into()
+        };
+        let small_btn = |t: &'static str, on: Option<Message>| -> Element<'static, Message> {
+            let b = button(text(t).size(small + 1.0).color(theme::TEXT)).padding([5, 10]).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            });
+            match on {
+                Some(m) => b.on_press(m).into(),
+                None => b.into(),
+            }
+        };
+        let d = &self.net;
+        let mut body = column![].spacing(10);
+        body = body.push(
+            row![
+                label("NETWORKS").width(Length::Fill),
+                small_btn(if self.net_scanning { "Scanning…" } else { "Scan" }, (!self.net_scanning).then_some(Message::NetScan)),
+            ]
+            .align_y(Alignment::Center),
+        );
+        let others: Vec<&network::Network> = d.networks.iter().filter(|n| !n.in_use).take(8).collect();
+        if others.is_empty() {
+            body = body.push(text(if self.net_scanning { "Looking for networks…" } else { "No other networks found" }).size(small + 1.0).color(theme::DIM));
+        }
+        let mut list = column![].spacing(2);
+        for n in others {
+            let note = if n.saved {
+                "Saved"
+            } else if n.secure {
+                "Secured"
+            } else {
+                "Open"
+            };
+            list = list.push(
+                button(
+                    row![
+                        glyph(glyphs.wifi(Some(n.signal), true), theme::DIM),
+                        text(truncate(&n.ssid, 30)).color(theme::TEXT).width(Length::Fill),
+                        text(note).size(small).color(theme::DIM),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 8])
+                .on_press(Message::NetPick(n.clone()))
+                .style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+            );
+            if self.net_password_for.as_deref() == Some(n.ssid.as_str()) {
+                let ssid = n.ssid.clone();
+                let pw = self.net_password.clone();
+                let connect = (!pw.is_empty()).then(|| Message::NetCmd(network::Cmd::Connect { ssid: ssid.clone(), password: Some(pw.clone()) }));
+                let mut input = text_input("Password", &self.net_password)
+                    .id(WIFI_PW_ID)
+                    .secure(true)
+                    .on_input(Message::NetPassword)
+                    .font(theme::font())
+                    .padding([6, 8])
+                    .style(|_, st| text_input::Style {
+                        background: theme::SURFACE.into(),
+                        border: Border {
+                            color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::LINE },
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                        icon: theme::DIM,
+                        placeholder: theme::DIM,
+                        value: theme::TEXT,
+                        selection: Color { a: 0.4, ..theme::accent() },
+                    });
+                if let Some(m) = connect.clone() {
+                    input = input.on_submit(m);
+                }
+                list = list.push(
+                    row![input, small_btn("Connect", connect), small_btn("Cancel", Some(Message::NetCancel))]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .padding(iced::Padding { left: 34.0, right: 0.0, top: 2.0, bottom: 6.0 }),
+                );
+            }
+        }
+        body = body.push(list);
+        body.into()
+    }
+
+    fn view_network(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let glyphs = icons::of(self.config.icons);
+        let glyph = move |bytes: &'static [u8], color: Color| -> Element<'static, Message> {
+            svg(svg::Handle::from_memory(bytes)).width(16).height(16).style(move |_, _| svg::Style { color: Some(color) }).into()
+        };
+        let small_btn = |t: &'static str, on: Option<Message>| -> Element<'static, Message> {
+            let b = button(text(t).size(small + 1.0).color(theme::TEXT)).padding([5, 10]).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            });
+            match on {
+                Some(m) => b.on_press(m).into(),
+                None => b.into(),
+            }
+        };
+        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+        let d = &self.net;
+        let on = d.wifi.enabled;
+
+        let mut body = column![
+            row![
+                text("Wi-Fi").size(theme::SIZE + 2.0).color(theme::TEXT).width(Length::Fill),
+                toggler(on).on_toggle(|b| Message::NetCmd(network::Cmd::Radio(b))).size(20.0).style(|_, st| {
+                    let on = matches!(st, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
+                    toggler::Style {
+                        background: if on { theme::accent() } else { theme::LINE }.into(),
+                        background_border_width: 0.0,
+                        background_border_color: Color::TRANSPARENT,
+                        foreground: if on { theme::PANEL } else { theme::DIM }.into(),
+                        foreground_border_width: 0.0,
+                        foreground_border_color: Color::TRANSPARENT,
+                        text_color: None,
+                        border_radius: None,
+                        padding_ratio: 0.1,
+                    }
+                }),
+            ]
+            .align_y(Alignment::Center)
+        ]
+        .spacing(10);
+
+        if d.wifi.wired {
+            body = body.push(text("Ethernet connected").size(small + 1.0).color(theme::DIM));
+        }
+        if let Some((ssid, signal)) = &d.wifi.connected {
+            let mut info = format!("Connected · {signal}%");
+            if let Some(ip) = &d.ip {
+                info.push_str(&format!(" · {ip}"));
+            }
+            body = body.push(
+                row![
+                    glyph(glyphs.wifi(Some(*signal), true), theme::accent()),
+                    column![text(truncate(ssid, 30)).color(theme::TEXT), text(info).font(theme::mono()).size(small).color(theme::DIM)]
+                        .spacing(2)
+                        .width(Length::Fill),
+                    small_btn("Disconnect", d.device.clone().map(|dev| Message::NetCmd(network::Cmd::Disconnect(dev)))),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        } else if on {
+            body = body.push(text("Not connected").size(small + 1.0).color(theme::DIM));
+        }
+
+        if on {
+            body = body.push(divider());
+            body = body.push(self.wifi_networks());
+        }
+        if let Some(b) = &self.net_busy {
+            body = body.push(text(b.clone()).size(small + 1.0).color(theme::accent()));
+        }
+        if let Some(e) = &self.net_error {
+            body = body.push(text(e.clone()).size(small + 1.0).color(theme::ERROR));
+        }
+        body = body.push(divider());
+        body = body.push(row![Space::new().width(Length::Fill), small_btn("Network settings", Some(Message::NetSettings))]);
+        self.popup(body.into(), 380.0, Message::CloseNetwork)
+    }
+
+    /// The Bluetooth menu: on and off, then the same device list as the overview's side panel.
+    fn view_bluetooth(&self) -> Element<'_, Message> {
+        let on = self.bt.powered;
+        let header = row![
+            text("Bluetooth").size(theme::SIZE + 2.0).color(theme::TEXT).width(Length::Fill),
+            toggler(on).on_toggle(|b| Message::BtCmd(bluetooth::Cmd::Power(b))).size(20.0).style(|_, st| {
+                let on = matches!(st, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
+                toggler::Style {
+                    background: if on { theme::accent() } else { theme::LINE }.into(),
+                    background_border_width: 0.0,
+                    background_border_color: Color::TRANSPARENT,
+                    foreground: if on { theme::PANEL } else { theme::DIM }.into(),
+                    foreground_border_width: 0.0,
+                    foreground_border_color: Color::TRANSPARENT,
+                    text_color: None,
+                    border_radius: None,
+                    padding_ratio: 0.1,
+                }
+            }),
+        ]
+        .align_y(Alignment::Center);
+        let list = scrollable(self.pane_bluetooth()).height(Length::Shrink);
+        self.popup(column![header, list].spacing(12).into(), 380.0, Message::CloseBluetoothMenu)
+    }
+
+    /// The volume menu: output and input device, volume and mute, and each app's volume.
+    fn view_volume(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let glyphs = icons::of(self.config.icons);
+        let vol_slider = |v: u8, muted: bool, f: Box<dyn Fn(u8) -> audio::Cmd>| -> Element<'static, Message> {
+            row![
+                slider(0.0..=100.0, v as f32, move |x| Message::Audio(f(x.round() as u8), false))
+                    .step(1.0_f32)
+                    .on_release(Message::AudioSettled)
+                    .width(Length::Fill)
+                    .style(move |_, _| slider::Style {
+                        rail: slider::Rail {
+                            backgrounds: (if muted { theme::DIM } else { theme::accent() }.into(), theme::LINE.into()),
+                            width: 4.0,
+                            border: Border { radius: 2.0.into(), ..Default::default() },
+                        },
+                        handle: slider::Handle {
+                            shape: slider::HandleShape::Circle { radius: 7.0 },
+                            background: if muted { theme::DIM } else { theme::accent() }.into(),
+                            border_width: 2.0,
+                            border_color: theme::PANEL,
+                        },
+                    }),
+                text(format!("{v}")).font(theme::mono()).size(small + 1.0).color(if muted { theme::DIM } else { theme::TEXT }).width(30).align_x(iced::alignment::Horizontal::Right),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into()
+        };
+        // mute button: the bar's volume icon for outputs and apps, a label for the microphone
+        let mute_btn = |content: Element<'static, Message>, on: Message| -> Element<'static, Message> {
+            button(container(content).center_x(Length::Fill))
+                .width(40)
+                .padding([5, 0])
+                .on_press(on)
+                .style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let speaker = move |v: u8, muted: bool| -> Element<'static, Message> {
+            svg(svg::Handle::from_memory(glyphs.volume(v, muted)))
+                .width(16)
+                .height(16)
+                .style(move |_, _| svg::Style { color: Some(if muted { theme::DIM } else { theme::accent() }) })
+                .into()
+        };
+        let picker = |devices: &[audio::Device], current: &str, f: fn(String) -> audio::Cmd| -> Element<'static, Message> {
+            let chosen = devices.iter().find(|d| d.name == current).or(devices.first());
+            if devices.len() < 2 {
+                return text(chosen.map(|d| d.description.clone()).unwrap_or_else(|| "None".into())).color(theme::TEXT).into();
+            }
+            let pairs: Vec<(String, String)> = devices.iter().map(|d| (d.description.clone(), d.name.clone())).collect();
+            let options: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
+            pick_list(options, chosen.map(|d| d.description.clone()), move |desc| {
+                let name = pairs.iter().find(|p| p.0 == desc).map(|p| p.1.clone()).unwrap_or_default();
+                Message::Audio(f(name), true)
+            })
+            .font(theme::font())
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(|_, st| pick_list::Style {
+                text_color: theme::TEXT,
+                placeholder_color: theme::DIM,
+                handle_color: theme::DIM,
+                background: theme::SURFACE.into(),
+                border: Border {
+                    color: if matches!(st, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { theme::accent() } else { theme::LINE },
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+            })
+            .menu_style(|_| iced::overlay::menu::Style {
+                background: theme::SURFACE.into(),
+                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                text_color: theme::TEXT,
+                selected_text_color: theme::PANEL,
+                selected_background: theme::accent().into(),
+                shadow: Default::default(),
+            })
+            .into()
+        };
+        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+
+        let a = &self.audio;
+        let mut body = column![label("OUTPUT")].spacing(10);
+        match a.sink() {
+            None => body = body.push(text("No output device").color(theme::DIM)),
+            Some(d) => {
+                let (name, v, m) = (d.name.clone(), d.volume, d.muted);
+                body = body.push(picker(&a.sinks, &a.default_sink, audio::Cmd::DefaultSink));
+                let n2 = name.clone();
+                body = body.push(
+                    row![
+                        mute_btn(speaker(v, m), Message::Audio(audio::Cmd::SinkMute(name, !m), true)),
+                        vol_slider(v, m, Box::new(move |x| audio::Cmd::SinkVolume(n2.clone(), x)))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        body = body.push(divider()).push(label("INPUT"));
+        match a.source() {
+            None => body = body.push(text("No microphone").color(theme::DIM)),
+            Some(d) => {
+                let (name, v, m) = (d.name.clone(), d.volume, d.muted);
+                body = body.push(picker(&a.sources, &a.default_source, audio::Cmd::DefaultSource));
+                let n2 = name.clone();
+                let mic = text(if m { "OFF" } else { "MIC" }).font(theme::mono()).size(small).color(if m { theme::ERROR } else { theme::accent() });
+                body = body.push(
+                    row![
+                        mute_btn(mic.into(), Message::Audio(audio::Cmd::SourceMute(name, !m), true)),
+                        vol_slider(v, m, Box::new(move |x| audio::Cmd::SourceVolume(n2.clone(), x)))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        if !a.streams.is_empty() {
+            body = body.push(divider()).push(label("APPS"));
+            for st in &a.streams {
+                let (i, v, m) = (st.index, st.volume, st.muted);
+                body = body.push(text(truncate(&st.app, 40)).size(small + 1.0).color(theme::TEXT));
+                body = body.push(
+                    row![
+                        mute_btn(speaker(v, m), Message::Audio(audio::Cmd::StreamMute(i, !m), true)),
+                        vol_slider(v, m, Box::new(move |x| audio::Cmd::StreamVolume(i, x)))
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        self.popup(body.into(), 360.0, Message::CloseVolume)
+    }
+
+    /// A menu card next to the bar's right end (its status icons), over a transparent layer
+    /// that closes it when clicked.
+    fn popup<'a>(&self, body: Element<'a, Message>, width: f32, close: Message) -> Element<'a, Message> {
+        let catcher = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(close);
+        let card = mouse_area(container(body).padding(16).width(width).style(|_| container::Style {
+            background: Some(theme::PANEL.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() },
+            ..Default::default()
+        }))
+        .on_press(Message::Noop);
+        let top = self.config.bar_position == config::BarPosition::Top;
+        let gap = theme::bar_height() as f32 + 8.0;
+        // in Fit, a box as wide as the centred bar panel with the card at its right end
+        let line: Element<'a, Message> = if self.config.bar_width == config::BarWidth::Fit && self.fit_panel_w > 0.0 {
+            container(container(card).align_right(Length::Fixed(self.fit_panel_w))).center_x(Length::Fill).into()
+        } else {
+            container(card).align_right(Length::Fill).padding(iced::Padding { right: 8.0, ..Default::default() }).into()
+        };
+        let placed = if top {
+            column![Space::new().height(gap), line, Space::new().height(Length::Fill)]
+        } else {
+            column![Space::new().height(Length::Fill), line, Space::new().height(gap)]
+        };
+        stack![catcher, placed].into()
+    }
+}
+
+fn result_row(i: usize, item: &Item, selected: bool, pinned: bool) -> Element<'_, Message> {
+    let icon: Element<'_, Message> = match &item.icon {
+        Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(24).height(24).into(),
+        Some(p) => image(p).width(24).height(24).into(),
+        None => container(text(item.glyph).font(theme::mono()).color(theme::ACCENT2))
+            .center(24)
+            .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() })
+            .into(),
+    };
+    let row = row![
+        icon,
+        container(text(truncate(&item.name, 70)).color(if selected { theme::accent() } else { theme::TEXT }).size(theme::SIZE + 1.0)).width(Length::Fill),
+        text(truncate_middle(&item.sub, 48)).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::DIM),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    // apps get a button to pin them to the top of the search (a tick when pinned: click to unpin)
+    let row = match &item.app_id {
+        Some(id) => row.push(
+            button(text(if pinned { "✓" } else { "+" }).size(theme::SIZE + 2.0).color(if pinned { theme::PANEL } else { theme::DIM }).center())
+                .width(26)
+                .height(26)
+                .padding(0)
+                .on_press(Message::TogglePin(id.clone()))
+                .style(move |_, st| {
+                    let hover = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: Some(
+                            if pinned {
+                                theme::accent()
+                            } else if hover {
+                                Color { a: 0.18, ..theme::accent() }
+                            } else {
+                                Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        border: Border { color: if pinned || hover { theme::accent() } else { theme::LINE }, width: 1.0, radius: 13.0.into() },
+                        ..Default::default()
+                    }
+                }),
+        ),
+        None => row,
+    };
+    let area = mouse_area(
+        container(row)
+            .padding([0, 10])
+            .height(38)
+            .center_y(38)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                // The focused window gets a teal tint; the selected row is drawn on top of that.
+                background: match (selected, item.focused) {
+                    (true, true) => Some(Color { a: 0.28, ..theme::ACCENT2 }.into()),
+                    (false, true) => Some(Color { a: 0.14, ..theme::ACCENT2 }.into()),
+                    (true, false) => Some(theme::SURFACE2.into()),
+                    (false, false) => None,
+                },
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            }),
+    )
+    .on_press(Message::Activate(i))
+    .on_enter(Message::Hover(i));
+    area.into()
+}
+
+/// A pinned app's width (26 px icon, 6 px padding each side) and the gap between pins.
+const PIN_GAP: f32 = 6.0;
+const PIN_SLOT: f32 = 38.0 + PIN_GAP;
+
+/// Tern's logo, made once (a new handle each frame flickers): it stands in for a missing photo.
+static TERN_LOGO: std::sync::LazyLock<image::Handle> = std::sync::LazyLock::new(|| image::Handle::from_bytes(&include_bytes!("../../../assets/logo/tern-128.png")[..]));
+
+/// Media controls, drawn for Tern (filled, so they read at small sizes).
+const MEDIA_PLAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.4 0-1.8l-10-6.4C8.9 4.3 8 4.8 8 5.6z"/></svg>"#;
+const MEDIA_PAUSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>"#;
+const MEDIA_PREV: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="5" width="2.6" height="14" rx="1"/><path d="M19 6.2v11.6c0 .8-.9 1.3-1.6.8L9.2 12.8c-.6-.4-.6-1.2 0-1.6l8.2-5.8c.7-.5 1.6 0 1.6.8z"/></svg>"#;
+const MEDIA_NEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="16.4" y="5" width="2.6" height="14" rx="1"/><path d="M5 6.2v11.6c0 .8.9 1.3 1.6.8l8.2-5.8c.6-.4.6-1.2 0-1.6L6.6 5.4C5.9 4.9 5 5.4 5 6.2z"/></svg>"#;
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).collect::<String>() + "…" }
+}
+
+fn truncate_middle(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        return s.to_string();
+    }
+    let half = (max - 1) / 2;
+    let head: String = s.chars().take(half).collect();
+    let tail: String = s.chars().skip(n - half).collect();
+    format!("{head}…{tail}")
+}
+
+/// Start a program detached from the shell, reaping it in the background.
+///
+/// The program runs in its own systemd scope (`app-tern-<name>-<n>.scope`), so it is not in
+/// tern-shell.service's cgroup and survives `systemctl --user restart tern-shell`. Without
+/// systemd-run it falls back to a plain child process.
+fn spawn(argv: &[&str]) {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+
+    let Some((prog, args)) = argv.split_first() else { return };
+    let name: String = std::path::Path::new(prog)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' })
+        .collect();
+    let unit = format!("app-tern-{name}-{}-{}.scope", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+
+    let scoped = std::process::Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), "--"])
+        .args(argv)
+        .process_group(0)
+        .spawn();
+    let child = match scoped {
+        Ok(c) => Ok(c),
+        Err(_) => std::process::Command::new(prog).args(args).process_group(0).spawn(),
+    };
+    match child {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(e) => eprintln!("tern-shell: could not start {prog}: {e}"),
+    }
+}
+
+/// Change backlight brightness in percent ("+5", "-5" or "40") through logind, no root needed.
+fn brightness(arg: &str) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let Some(dev) = std::fs::read_dir("/sys/class/backlight").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()) else {
+        eprintln!("no backlight device");
+        return ExitCode::FAILURE;
+    };
+    let read = |f: &str| std::fs::read_to_string(dev.path().join(f)).ok().and_then(|s| s.trim().parse::<i64>().ok());
+    let (Some(cur), Some(max)) = (read("brightness"), read("max_brightness")) else { return ExitCode::FAILURE };
+    let pct = |p: i64| p * max / 100;
+    let target = match arg.as_bytes().first() {
+        Some(b'+') => cur + pct(arg[1..].parse().unwrap_or(5)),
+        Some(b'-') => cur - pct(arg[1..].parse().unwrap_or(5)),
+        _ => match arg.parse::<i64>() {
+            Ok(p) => pct(p),
+            Err(_) => {
+                println!("{}%", cur * 100 / max.max(1));
+                return ExitCode::SUCCESS;
+            }
+        },
+    }
+    .clamp(max / 100, max);
+    let name = dev.file_name().to_string_lossy().into_owned();
+    let ok = std::process::Command::new("busctl")
+        .args(["call", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto", "org.freedesktop.login1.Session", "SetBrightness", "ssu", "backlight", &name, &target.to_string()])
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+#[cfg(test)]
+mod switcher_tests {
+    use super::*;
+
+    fn ws(id: u64, idx: u8, name: Option<&str>, empty: bool) -> niri::Workspace {
+        niri::Workspace { id, idx, name: name.map(Into::into), active: idx == 1, empty }
+    }
+
+    fn keys(sh: &Shell) -> Vec<String> {
+        sh.sw_slots()
+            .iter()
+            .map(|s| match s {
+                Slot::Ws(w) => format!("w{}", w.id),
+                Slot::Blank(i) => format!("blank{i}"),
+                Slot::Plus(i) => format!("plus{i}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn always_two_workspaces_then_plus() {
+        let mut sh = Shell::default();
+        assert!(sh.sw_slots().is_empty(), "no niri, no previews");
+        // one in use and niri's spare: the spare stands in as the second
+        sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, None, true)];
+        assert_eq!(keys(&sh), ["w1", "w2", "plus2"]);
+        // only the spare: it's the first, and a blank the second
+        sh.sw_spaces = vec![ws(1, 1, None, true)];
+        assert_eq!(keys(&sh), ["w1", "blank1", "plus2"]);
+        // three in use: the spare hides behind the +
+        sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, None, false), ws(3, 3, None, false), ws(4, 4, None, true)];
+        assert_eq!(keys(&sh), ["w1", "w2", "w3", "plus3"]);
+    }
+
+    #[test]
+    fn only_extra_empty_workspaces_have_a_minus() {
+        let mut sh = Shell::default();
+        sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, Some("tern-2"), true), ws(3, 3, Some("tern-3"), true), ws(4, 4, Some("tern-4"), false), ws(5, 5, None, true)];
+        let slots = sh.sw_slots();
+        let removable: Vec<u64> = slots.iter().filter(|s| sh.sw_slot_removable(s)).map(|s| s.key()).collect();
+        // 2 is empty but one of the first two; 4 has windows; 5 is niri's spare (behind the +)
+        assert_eq!(removable, [3]);
+        assert_eq!(slots[1].clone().key(), 2);
+        if let Slot::Ws(w) = &slots[1] {
+            assert_eq!(w.label(), "2", "Tern's names show as numbers");
+        }
+    }
+
+    #[test]
+    fn niri_windows_pair_by_app_and_title() {
+        let win = |id, app: &str, title: &str| Window { id, app_id: app.into(), title: title.into(), activated: false };
+        let placed = |app: &str, title: &str, x: f32| niri::Placed { app_id: app.into(), title: title.into(), pos: Some((x, 0.0)), size: (100.0, 50.0), ..Default::default() };
+        let list = [win(1, "term", "a"), win(2, "term", "b"), win(3, "web", "old title"), win(4, "mail", "x")];
+        let m = match_placed(&list, vec![placed("term", "b", 20.0), placed("term", "a", 10.0), placed("web", "new title", 30.0)]);
+        assert_eq!(m[&1].pos, Some((10.0, 0.0)));
+        assert_eq!(m[&2].pos, Some((20.0, 0.0)));
+        // the only window of its app, though its title changed
+        assert_eq!(m[&3].pos, Some((30.0, 0.0)));
+        assert!(!m.contains_key(&4));
+    }
+
+    #[test]
+    fn grid_uses_the_space() {
+        let a = 16.0 / 10.0;
+        // one window: one big picture
+        let (c, pw, _) = switcher_layout(1, 1100.0, 900.0, a);
+        assert_eq!(c, 1);
+        assert!(pw > 1000.0);
+        // two: side by side in a wide area, stacked in a tall one (whichever is bigger)
+        assert_eq!(switcher_layout(2, 1600.0, 600.0, a).0, 2);
+        assert_eq!(switcher_layout(2, 1100.0, 900.0, a).0, 1);
+        // four make two rows of two, each bigger than in a row of four
+        let (c4, pw4, _) = switcher_layout(4, 1100.0, 900.0, a);
+        assert_eq!(c4, 2);
+        assert!(pw4 > 400.0);
+        // many: they shrink, then stop at the minimum and scroll
+        let (c, _, ph) = switcher_layout(60, 1100.0, 900.0, a);
+        assert_eq!(ph, SW_MIN_PREVIEW_H);
+        assert!(c >= 5);
+    }
+    fn win(id: u32, title: &str) -> Window {
+        Window { id, title: title.into(), app_id: "app".into(), activated: false }
+    }
+
+    #[test]
+    fn overview_follows_windows_opening_and_closing() {
+        let mut sh = Shell::default();
+        sh.sw_list = vec![win(1, "a"), win(2, "b"), win(3, "c")];
+        sh.sw_sel = 1;
+        // an app opens: first in the list, and selected
+        sh.windows = vec![win(4, "new"), win(1, "a"), win(2, "b"), win(3, "c")];
+        sh.sync_switcher();
+        assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [4, 1, 2, 3]);
+        assert_eq!(sh.sw_sel, 0);
+        // one closes elsewhere and a title changes: the selection stays on its window
+        sh.sw_sel = 3;
+        sh.windows = vec![win(4, "new — loaded"), win(1, "a"), win(3, "c")];
+        sh.sync_switcher();
+        assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [4, 1, 3]);
+        assert_eq!(sh.sw_list[sh.sw_sel].id, 3);
+        assert_eq!(sh.sw_list[0].title, "new — loaded");
+        // closed from the overview but still listed while it closes: not added back
+        sh.sw_list.retain(|w| w.id != 1);
+        sh.sw_closing.insert(1);
+        sh.sync_switcher();
+        assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [4, 3]);
+    }
+
+    #[test]
+    fn hidden_apps_stay_out_of_the_overview() {
+        let mut sh = Shell::default();
+        sh.config.switcher_hidden_apps = vec!["secret".into()];
+        let mut hidden = win(9, "terminal");
+        hidden.app_id = "secret".into();
+        sh.sw_list = vec![win(1, "a")];
+        // its title changes while the overview is open: still not added
+        sh.windows = vec![hidden.clone(), win(1, "a")];
+        sh.sync_switcher();
+        assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [1]);
+    }
+}

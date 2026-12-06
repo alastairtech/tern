@@ -1,0 +1,42 @@
+//! Settings and helpers shared by Tern's programs (tern-settings, tern-wallpaper, tern-lock).
+
+pub mod wallpaper;
+
+use std::path::PathBuf;
+
+/// `$XDG_CONFIG_HOME/tern`.
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"))
+        .join("tern")
+}
+
+/// `$XDG_CACHE_HOME/tern`.
+pub fn cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("tern")
+}
+
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+/// Parse a hex colour: `#rrggbb`, `rrggbb`, `#rgb` or `rgb`.
+pub fn parse_hex(s: &str) -> Option<u32> {
+    let h = s.trim().trim_start_matches('#');
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match h.len() {
+        6 => u32::from_str_radix(h, 16).ok(),
+        3 => {
+            let v = u32::from_str_radix(h, 16).ok()?;
+            let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+            Some((r * 0x11) << 16 | (g * 0x11) << 8 | b * 0x11)
+        }
+        _ => None,
+    }
+}
+pub mod power;
+pub mod weather;
+pub mod account;

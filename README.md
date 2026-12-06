@@ -1,0 +1,179 @@
+<p align="center">
+  <img src="assets/logo/tern-256.png" width="128" alt="Tern logo">
+</p>
+
+<h1 align="center">Tern Desktop</h1>
+
+<p align="center">
+  A Linux desktop for the <a href="https://github.com/YaLTeR/niri">niri</a> compositor, written in Rust.
+</p>
+
+<p align="center">
+  <img src="assets/screenshots/overview.jpg" alt="The Tern overview: live window previews, workspaces on the left, and a side panel with notifications, media, weather, battery, quick settings and system graphs">
+</p>
+
+## What is Tern?
+
+niri is a Wayland compositor that tiles windows in a row you scroll through. It arranges windows and not much
+else. Tern adds the rest of a desktop around it:
+
+- **The overview** (`Super+Tab`) shows your open windows as live previews. Click one to switch to it, or drag it
+  onto one of the workspaces down the left edge to move it there. The panel on the right has notifications, media
+  controls, weather, battery, Wi-Fi, Bluetooth, volume, brightness, and CPU and memory graphs for the last five
+  minutes.
+- **UniBar** is the bar, at the top or bottom of the screen. Most items open a menu when clicked: Wi-Fi networks,
+  sound devices and per-app volume, battery details, the calendar, and the power menu.
+- **Search** (`Super+Space`) finds apps, open windows, files and actions. Type `>` then a command to run it.
+- **Tern Settings** (`Super+,`) covers displays, wallpaper, the bar, window borders and gaps, per-app window rules,
+  notifications, power and sleep, time and weather, users and fingerprints, shortcuts and default apps. You
+  shouldn't need to edit a config file.
+- Tern also has its own lock screen, wallpaper and notification service.
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/search.png" alt="Search showing apps matching 'text'"></td>
+    <td width="50%"><img src="assets/screenshots/calendar.png" alt="The calendar with a five-day forecast"></td>
+  </tr>
+  <tr>
+    <td>Search</td>
+    <td>Click the clock for the calendar and forecast</td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/screenshots/settings.png" width="640" alt="Tern Settings on its UniBar page">
+  <br><em>Tern Settings</em>
+</p>
+
+## How it works
+
+Tern shows up as another choice on your login screen. Your current desktop stays installed and works as before.
+
+The pieces:
+
+- **niri** draws and arranges the windows. Tern starts it with your own niri settings and Tern's key bindings.
+- **tern-shell** runs the bar, overview, search, menus and notifications. It uses NetworkManager for Wi-Fi,
+  PipeWire for sound, BlueZ for Bluetooth and UPower for the battery.
+- **tern-settings**, **tern-lock** and **tern-wallpaper** are the settings app, the lock screen and the background.
+
+It's all Rust, using [iced](https://iced.rs) for the interface. Tern installs into your home folder (`~/.local`)
+and keeps its settings in `~/.config/tern`.
+
+## What you need
+
+- **Linux with systemd.** Tern is developed on Arch Linux. Arch-based distributions such as EndeavourOS or
+  CachyOS should work the same way. On other distributions you'll need to install the packages yourself, and
+  it hasn't been tested there.
+- **niri 26.04 or newer.** On Arch the installer can install it for you.
+- **A few gigabytes of free space and some patience.** Tern is built from source, and the first build takes
+  several minutes.
+
+The installer also offers to install what the bar and menus rely on: PipeWire for sound, NetworkManager for
+Wi-Fi, BlueZ for Bluetooth, UPower for the battery, `playerctl` for media controls and `fd` for file search. If you
+skip one, the matching menu is empty but everything else works.
+
+### Optional: the COSMIC apps
+
+The installer asks whether you want System76's COSMIC apps: Files, Text Editor, Terminal, Media Player, Image
+Viewer, System Monitor and Store. It installs only the apps, not the COSMIC desktop, and can make them your
+default apps.
+
+## Install
+
+Open a terminal and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/alastairtech/tern/main/install.sh | bash
+```
+
+The installer:
+
+1. checks for what Tern needs and offers to install anything missing (it asks before using `sudo`),
+2. asks whether you want the COSMIC apps,
+3. downloads Tern and builds it,
+4. adds Tern to your login screen, which needs your password.
+
+Then **log out, choose "Tern" on the login screen, and log in.**
+
+If you'd rather read the code before running it, clone the repository and run the installer from there:
+
+```bash
+git clone https://github.com/alastairtech/tern.git
+cd tern
+./install.sh
+```
+
+### Getting started
+
+| Keys | What it does |
+| --- | --- |
+| `Super+Tab` | Overview (keep holding Super and press Tab to step through windows) |
+| `Super+Space` | Search |
+| `Super+,` | Tern Settings |
+| `Super+T` | Terminal |
+| `Super+Q` | Close the window |
+| `Super+Alt+L` | Lock the screen |
+| `Super+Shift+/` | Every shortcut |
+
+You can change any of these in Tern Settings → Shortcuts.
+
+### Updating
+
+```bash
+tern update
+```
+
+`tern update` rebuilds the code you already have; it doesn't download anything. To get the latest version, run
+the install command again, or run `git pull` in `~/.local/share/tern/src` before `tern update`.
+
+### Removing Tern
+
+Choose your old desktop at the login screen, then:
+
+```bash
+rm -f ~/.local/bin/tern ~/.local/bin/tern-* ~/.local/bin/niri-tern
+rm -f ~/.config/systemd/user/tern*.service ~/.local/share/applications/tern-settings.desktop
+rm -f ~/.local/share/icons/hicolor/*/apps/tern.png
+rm -rf ~/.local/share/tern
+sudo rm -f /usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
+```
+
+This leaves your settings in `~/.config/tern`. Delete that folder as well if you don't plan to come back.
+
+## For developers
+
+| Path | What |
+| --- | --- |
+| `crates/tern-shell` | UniBar, overview, search, menus, notifications |
+| `crates/tern-settings` | Tern Settings |
+| `crates/tern-lock` | lock screen (ext-session-lock-v1, PAM) |
+| `crates/tern-wallpaper` | desktop background |
+| `crates/tern-common` | settings and image code shared by the above |
+| `crates/tern-comp` | an experimental compositor of Tern's own (Smithay), nested only for now |
+| `session/` | the login session: `tern.desktop`, `tern-session`, systemd units, key bindings |
+| `bin/tern` | the dev command |
+
+```bash
+tern update            # build, install, restart the shell
+tern update --no-build # reinstall session files and restart
+tern restart           # restart the shell
+tern logs              # follow the shell's log
+tern nested            # a Tern session in a window, for testing
+tern status
+```
+
+`~/.config/tern/niri.kdl` is generated by `tern update` from your `~/.config/niri/config.kdl` (or niri's defaults),
+with Tern's key bindings (`session/binds.kdl`) in place of your own, then the files Tern Settings writes.
+
+The shell drives itself from a terminal too: `tern-shell msg switcher show`, `tern-shell msg search query TEXT`,
+`tern-shell msg calendar toggle`, and so on.
+
+**Live window previews** need a compositor that can capture single windows (ext-image-copy-capture). niri 26.04
+can't yet; niri's main branch can. `tern niri` builds niri from `~/Projects/niri` for the Tern session only, and
+`tern niri-remove` goes back. Without it the overview shows app icons instead.
+
+## Licence
+
+Tern is released under the [GNU General Public License v3.0 or later](LICENSE). `tern-comp` is based on
+Smithay's `smallvil` example (MIT). Tern Settings → About lists the projects and crates Tern uses, with
+their licences.

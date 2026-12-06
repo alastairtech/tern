@@ -1,0 +1,22 @@
+[package]
+name = "tern-shell"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+chrono = "0.4.45"
+freedesktop-desktop-entry = "0.8"
+freedesktop-icons = "0.4.0"
+iced = { version = "0.14", features = ["canvas", "image", "svg", "tokio"] }
+iced_layershell = "0.19.1"
+iced_runtime = "0.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+tern-common = { path = "../tern-common" }
+tokio = { version = "1.54.1", features = ["net", "io-util", "process", "time", "fs", "rt", "macros", "sync"] }
+toml = "1.2.3"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

@@ -1,0 +1,16 @@
+# Tern session compositor. For now this is niri with Tern's own config;
+# DMS is only pulled in by niri.service, so it does not start here.
+[Unit]
+Description=Tern session (niri compositor)
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Wants=xdg-desktop-autostart.target
+Before=xdg-desktop-autostart.target
+
+[Service]
+Slice=session.slice
+Type=notify
+# niri built by 'tern niri' (~/.local/bin/niri-tern) when there is one, else the system's
+ExecStart=/bin/sh -c 'n=%h/.local/bin/niri-tern; [ -x "$n" ] || n=/usr/bin/niri; exec "$n" --session --config %h/.config/tern/niri.kdl'

@@ -1,0 +1,138 @@
+//! Control socket at $XDG_RUNTIME_DIR/tern-shell.sock.
+//!
+//! One line per connection, e.g. `search toggle` or `search query fire`.
+//! The same binary is the client: `tern-shell msg search toggle`.
+
+use std::path::PathBuf;
+
+use iced::futures::SinkExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    SearchToggle,
+    SearchOpen(String),
+    SearchClose,
+    SwitcherNext,
+    SwitcherPrev,
+    SwitcherClose,
+    SettingsOpen,
+    /// Open and stay open (no Alt release needed).
+    SwitcherShow,
+    /// Close the window selected in the overview, or the focused one when it isn't open.
+    WindowClose,
+    PowerToggle,
+    PowerOpen,
+    PowerClose,
+    VolumeToggle,
+    VolumeOpen,
+    VolumeClose,
+    NetworkToggle,
+    NetworkOpen,
+    NetworkClose,
+    BluetoothToggle,
+    BluetoothOpen,
+    BluetoothClose,
+    CalendarToggle,
+    CalendarOpen,
+    CalendarClose,
+    SessionToggle,
+    SessionOpen,
+    SessionClose,
+}
+
+pub fn socket_path() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    dir.join(format!("tern-shell-{display}.sock"))
+}
+
+fn parse(line: &str) -> Option<Command> {
+    let mut parts = line.trim().splitn(3, ' ');
+    match (parts.next()?, parts.next()?) {
+        ("search", "toggle") => Some(Command::SearchToggle),
+        ("search", "open") => Some(Command::SearchOpen(String::new())),
+        ("search", "close") => Some(Command::SearchClose),
+        ("switcher", "next") => Some(Command::SwitcherNext),
+        ("switcher", "prev") => Some(Command::SwitcherPrev),
+        ("switcher", "close") => Some(Command::SwitcherClose),
+        ("settings", "open") => Some(Command::SettingsOpen),
+        ("switcher", "show") => Some(Command::SwitcherShow),
+        ("window", "close") => Some(Command::WindowClose),
+        ("power", "toggle") => Some(Command::PowerToggle),
+        ("power", "open") => Some(Command::PowerOpen),
+        ("power", "close") => Some(Command::PowerClose),
+        ("volume", "toggle") => Some(Command::VolumeToggle),
+        ("volume", "open") => Some(Command::VolumeOpen),
+        ("volume", "close") => Some(Command::VolumeClose),
+        ("network", "toggle") => Some(Command::NetworkToggle),
+        ("network", "open") => Some(Command::NetworkOpen),
+        ("network", "close") => Some(Command::NetworkClose),
+        ("bluetooth", "toggle") => Some(Command::BluetoothToggle),
+        ("bluetooth", "open") => Some(Command::BluetoothOpen),
+        ("bluetooth", "close") => Some(Command::BluetoothClose),
+        ("calendar", "toggle") => Some(Command::CalendarToggle),
+        ("calendar", "open") => Some(Command::CalendarOpen),
+        ("calendar", "close") => Some(Command::CalendarClose),
+        ("session", "toggle") => Some(Command::SessionToggle),
+        ("session", "open") => Some(Command::SessionOpen),
+        ("session", "close") => Some(Command::SessionClose),
+        ("search", "query") => Some(Command::SearchOpen(parts.next().unwrap_or("").to_string())),
+        _ => None,
+    }
+}
+
+pub fn listen() -> impl iced::futures::Stream<Item = Command> {
+    iced::stream::channel(8, async |mut out| {
+        let path = socket_path();
+        let _ = std::fs::remove_file(&path);
+        let listener = match tokio::net::UnixListener::bind(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("tern-shell: cannot listen on {}: {e}", path.display());
+                return;
+            }
+        };
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(r).read_line(&mut line).await.is_err() {
+                continue;
+            }
+            match parse(&line) {
+                Some(cmd) => {
+                    let _ = w.write_all(b"ok\n").await;
+                    if out.send(cmd).await.is_err() {
+                        break;
+                    }
+                }
+                None => {
+                    let _ = w.write_all(b"unknown command\n").await;
+                }
+            }
+        }
+    })
+}
+
+/// Client side: send one command and print the reply.
+pub fn send(args: &[String]) -> std::process::ExitCode {
+    use std::io::{BufRead, Write};
+    let path = socket_path();
+    let mut stream = match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tern-shell is not running ({}: {e})", path.display());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let _ = writeln!(stream, "{}", args.join(" "));
+    let mut reply = String::new();
+    let _ = std::io::BufReader::new(stream).read_line(&mut reply);
+    if reply.trim() == "ok" {
+        std::process::ExitCode::SUCCESS
+    } else {
+        eprintln!("{}", reply.trim());
+        std::process::ExitCode::FAILURE
+    }
+}

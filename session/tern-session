@@ -1,0 +1,27 @@
+#!/bin/sh
+# Start the Tern session from a display manager (adapted from niri-session).
+
+# Run through a login shell once so PATH and friends are set.
+if [ -n "$SHELL" ] && grep -q "$SHELL" /etc/shells && ! (echo "$SHELL" | grep -qE "false|nologin"); then
+    if [ "$1" != '-l' ]; then
+        exec bash -c "exec -l '$SHELL' -c '$0 -l $*'"
+    else
+        shift
+    fi
+fi
+
+if systemctl --user -q is-active tern.service || systemctl --user -q is-active niri.service; then
+    echo 'A niri or Tern session is already running.'
+    exit 1
+fi
+
+systemctl --user reset-failed
+systemctl --user import-environment
+if hash dbus-update-activation-environment 2>/dev/null; then
+    dbus-update-activation-environment --all
+fi
+
+systemctl --user --wait start tern.service
+
+systemctl --user start --job-mode=replace-irreversibly niri-shutdown.target
+systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP NIRI_SOCKET

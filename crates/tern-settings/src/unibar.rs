@@ -1,0 +1,438 @@
+//! The UniBar page: the bar's settings (~/.config/tern/unibar.toml). UniBar notices the file
+//! change and applies it straight away.
+
+use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
+use iced::{Alignment, Border, Color, Length};
+
+use crate::config::{self, Accent, BarItem, BarPosition, BarWidth, IconSet, WeekStart};
+use crate::ui::{self, El};
+use crate::{Message, icons};
+
+const DEFAULT_FONT: &str = "Default";
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    BarHeight(f32),
+    Accent(Accent),
+    CustomAccent(String),
+    Icons(IconSet),
+    SearchBox(bool),
+    BarPosition(BarPosition),
+    BarWidth(BarWidth),
+    BarOpacity(f32),
+    Font(String),
+    MonoFont(String),
+    ScaleWithBar(bool),
+    TextSize(f32),
+    IconSize(f32),
+    SearchAnim(f32),
+    ItemShow(BarItem, bool),
+    ItemText(BarItem, bool),
+    DragStart(BarItem),
+    DragOver(usize),
+    DragEnd,
+    BatteryScale(bool),
+    Clock24(bool),
+    ShowDate(bool),
+    WeekStart(WeekStart),
+    WeekNumbers(bool),
+    SearchFiles(bool),
+    RunningLimit(f32),
+    RunPrefix(String),
+    Reset,
+}
+
+pub struct UniBar {
+    pub cfg: config::Config,
+    custom_hex: String,
+    drag: Option<BarItem>,
+    /// Installed (text, mono) font families.
+    fonts: (Vec<String>, Vec<String>),
+}
+
+fn m(msg: Msg) -> Message {
+    Message::Bar(msg)
+}
+
+impl UniBar {
+    pub fn new() -> UniBar {
+        let cfg = config::Config::load();
+        UniBar { custom_hex: cfg.custom_accent.clone(), cfg, drag: None, fonts: crate::fonts::installed() }
+    }
+
+    /// Pick up edits made elsewhere (the file by hand), unless we are mid-drag.
+    pub fn reload(&mut self) {
+        if self.drag.is_none() {
+            self.cfg = config::Config::load();
+        }
+    }
+
+    pub fn update(&mut self, msg: Msg) {
+        let c = &mut self.cfg;
+        match msg {
+            Msg::DragStart(item) => {
+                self.drag = Some(item);
+                return;
+            }
+            Msg::DragOver(i) => {
+                if let Some(item) = self.drag {
+                    let mut v = c.items();
+                    if let Some(from) = v.iter().position(|x| x.item == item) {
+                        if from == i {
+                            return;
+                        }
+                        let it = v.remove(from);
+                        v.insert(i.min(v.len()), it);
+                    }
+                    c.bar_items = v;
+                } else {
+                    return;
+                }
+            }
+            Msg::DragEnd => {
+                self.drag = None;
+                return;
+            }
+            Msg::BarHeight(v) => c.bar_height = v.round() as u32,
+            Msg::Accent(a) => c.accent = a,
+            // only a complete colour is applied and saved; the field keeps what was typed
+            Msg::CustomAccent(t) => {
+                self.custom_hex = t.clone();
+                match config::parse_hex(&t) {
+                    Some(rgb) => {
+                        c.custom_accent = config::hex(rgb);
+                        c.accent = Accent::Custom;
+                    }
+                    None => return,
+                }
+            }
+            Msg::Icons(i) => c.icons = i,
+            Msg::SearchBox(b) => c.search_box = b,
+            Msg::BarPosition(p) => c.bar_position = p,
+            Msg::BarWidth(w) => c.bar_width = w,
+            Msg::BarOpacity(v) => c.bar_opacity = v.round() as u32,
+            Msg::Font(f) => c.font = if f == DEFAULT_FONT { String::new() } else { f },
+            Msg::MonoFont(f) => c.mono_font = if f == DEFAULT_FONT { String::new() } else { f },
+            Msg::ScaleWithBar(b) => c.scale_with_bar = b,
+            Msg::TextSize(v) => c.text_size = v.round() as u32,
+            Msg::IconSize(v) => c.icon_size = v.round() as u32,
+            Msg::SearchAnim(v) => c.search_anim_ms = (v / 20.0).round() as u32 * 20,
+            Msg::ItemShow(item, b) => {
+                let mut v = c.items();
+                v.iter_mut().filter(|x| x.item == item).for_each(|x| x.show = b);
+                c.bar_items = v;
+            }
+            Msg::ItemText(item, b) => {
+                let mut v = c.items();
+                v.iter_mut().filter(|x| x.item == item).for_each(|x| x.text = b);
+                c.bar_items = v;
+            }
+            Msg::BatteryScale(b) => c.battery_scale_to_limit = b,
+            Msg::Clock24(b) => c.clock_24h = b,
+            Msg::ShowDate(b) => c.show_date = b,
+            Msg::WeekStart(w) => c.week_start = w,
+            Msg::WeekNumbers(b) => c.week_numbers = b,
+            Msg::SearchFiles(b) => c.search_files = b,
+            Msg::RunningLimit(v) => c.running_limit = v.round() as u32,
+            // keep the newest non-space character typed; an emptied field keeps the old one
+            Msg::RunPrefix(t) => {
+                if let Some(ch) = t.chars().rev().find(|c| !c.is_whitespace()) {
+                    c.run_prefix = ch.to_string();
+                }
+            }
+            Msg::Reset => {
+                // the Overview and Notifications pages' settings share the file; their own Resets
+                // handle them
+                let d = config::Config::default();
+                let old = std::mem::replace(c, d);
+                *c = config::Config {
+                    switcher_sticky: old.switcher_sticky,
+                    switcher_hold_ms: old.switcher_hold_ms,
+                    switcher_cycle_switches: old.switcher_cycle_switches,
+                    overview_on_super: old.overview_on_super,
+                    switcher_super_q: old.switcher_super_q,
+                    switcher_wallpaper: old.switcher_wallpaper,
+                    switcher_panel_opacity: old.switcher_panel_opacity,
+                    switcher_panel_width: old.switcher_panel_width,
+                    switcher_anim_ms: old.switcher_anim_ms,
+                    switcher_hidden_apps: old.switcher_hidden_apps.clone(),
+                    notify_position: old.notify_position,
+                    notify_seconds: old.notify_seconds,
+                    notify_max: old.notify_max,
+                    notify_dnd: old.notify_dnd,
+                    notify_history: old.notify_history,
+                    notify_muted_apps: old.notify_muted_apps,
+                    notify_wifi: old.notify_wifi,
+                    notify_bluetooth: old.notify_bluetooth,
+                    notify_power: old.notify_power,
+                    osd: old.osd,
+                    osd_position: old.osd_position,
+                    search_pins: old.search_pins,
+                    ..config::Config::default()
+                };
+                self.custom_hex = c.custom_accent.clone();
+            }
+        }
+        ui::apply(&self.cfg);
+        self.cfg.save();
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn font_row(&self, title: &str, hint: &str, mono: bool) -> El {
+        let (list, current, f): (&[String], &str, fn(String) -> Message) =
+            if mono { (&self.fonts.1, &self.cfg.mono_font, |v| m(Msg::MonoFont(v))) } else { (&self.fonts.0, &self.cfg.font, |v| m(Msg::Font(v))) };
+        let options: Vec<String> = std::iter::once(DEFAULT_FONT.to_string()).chain(list.iter().cloned()).collect();
+        let selected = if current.is_empty() { DEFAULT_FONT.to_string() } else { current.to_string() };
+        ui::row_with(title, hint, ui::pick(options, Some(selected), f, 220.0, if mono { ui::mono() } else { ui::font() }))
+    }
+
+    pub fn view(&self) -> El {
+        let c = &self.cfg;
+        let slider = |title: &str, v: u32, r: std::ops::RangeInclusive<f32>, unit: &str, f: fn(f32) -> Msg| ui::slider_row(title, v, r, unit, move |x| m(f(x)), Message::Noop);
+
+        // bar
+        let charge_limit = std::fs::read_dir("/sys/class/power_supply").ok().into_iter().flatten().flatten().any(|e| {
+            std::fs::read_to_string(e.path().join("charge_control_end_threshold")).is_ok_and(|t| t.trim().parse::<u32>().is_ok_and(|v| v < 100))
+        });
+        let bar = ui::card(column![
+            ui::choice(
+                "Position",
+                "Screen edge for the bar",
+                vec![
+                    ("Top", c.bar_position == BarPosition::Top, m(Msg::BarPosition(BarPosition::Top))),
+                    ("Bottom", c.bar_position == BarPosition::Bottom, m(Msg::BarPosition(BarPosition::Bottom))),
+                ]
+            ),
+            ui::divider(),
+            ui::choice(
+                "Width",
+                "Across the screen, or just around its content",
+                vec![
+                    ("Full", c.bar_width == BarWidth::Full, m(Msg::BarWidth(BarWidth::Full))),
+                    ("Fit", c.bar_width == BarWidth::Fit, m(Msg::BarWidth(BarWidth::Fit))),
+                ]
+            ),
+            ui::divider(),
+            slider("Background opacity", c.bar_opacity, 0.0..=100.0, " %", Msg::BarOpacity),
+            ui::divider(),
+            slider("Height", c.bar_height, 24.0..=44.0, " px", Msg::BarHeight),
+            ui::divider(),
+            ui::toggle_row(
+                "Scale to charge limit",
+                if charge_limit { "Show 100% when charged to the battery's limit, like DMS" } else { "Show 100% at the charge limit (this battery has none set)" },
+                c.battery_scale_to_limit,
+                |b| m(Msg::BatteryScale(b))
+            ),
+        ]);
+
+        // items, dragged into order
+        let mut item_rows = column![
+            text("Drag to reorder. Search splits a full-width bar: items above it sit on the left, items below it on the right.")
+                .size(ui::SIZE - 2.0)
+                .color(ui::DIM)
+        ]
+        .padding(iced::Padding { top: 10.0, bottom: 6.0, ..Default::default() });
+        for (i, it) in c.items().into_iter().enumerate() {
+            let item = it.item;
+            let held = self.drag == Some(item);
+            let pill = |label: &'static str, on: bool, msg: Message| -> El {
+                button(text(label).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }))
+                    .padding([3, 10])
+                    .on_press(msg)
+                    .style(move |_, st| button::Style {
+                        background: Some(
+                            if on {
+                                Color { a: 0.14, ..ui::accent() }
+                            } else if matches!(st, button::Status::Hovered) {
+                                ui::SURFACE2
+                            } else {
+                                ui::PANEL
+                            }
+                            .into(),
+                        ),
+                        border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
+                        ..Default::default()
+                    })
+                    .into()
+            };
+            let text_switch: El = match item.text_hint() {
+                Some(_) => pill("Text", it.text, m(Msg::ItemText(item, !it.text))),
+                None => Space::new().width(52).into(),
+            };
+            let line = row![
+                text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::DIM }).width(18),
+                column![
+                    text(item.name()).color(if it.show { ui::TEXT } else { ui::DIM }),
+                    text(item.text_hint().map(|h| format!("Text: {h}")).unwrap_or_else(|| item.about().into())).size(ui::SIZE - 2.0).color(ui::DIM),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                text_switch,
+                pill(if it.show { "Shown" } else { "Hidden" }, it.show, m(Msg::ItemShow(item, !it.show))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .padding([8, 8]);
+            let line = container(line).width(Length::Fill).style(move |_| container::Style {
+                background: held.then(|| ui::SURFACE2.into()),
+                border: Border { color: if held { ui::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+                ..Default::default()
+            });
+            item_rows = item_rows.push(
+                mouse_area(line)
+                    .on_press(m(Msg::DragStart(item)))
+                    .on_enter(m(Msg::DragOver(i)))
+                    .on_release(m(Msg::DragEnd))
+                    .interaction(if self.drag.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Grab }),
+            );
+        }
+
+        let clock = ui::card(column![
+            ui::toggle_row("24-hour time", if c.clock_24h { "21:45" } else { "9:45 PM" }, c.clock_24h, |b| m(Msg::Clock24(b))),
+            ui::divider(),
+            ui::toggle_row("Show date", "Weekday, day and month before the time", c.show_date, |b| m(Msg::ShowDate(b))),
+            ui::divider(),
+            ui::choice(
+                "Week starts on",
+                "First column of the calendar",
+                vec![
+                    ("Mon", c.week_start == WeekStart::Monday, m(Msg::WeekStart(WeekStart::Monday))),
+                    ("Sun", c.week_start == WeekStart::Sunday, m(Msg::WeekStart(WeekStart::Sunday))),
+                    ("Sat", c.week_start == WeekStart::Saturday, m(Msg::WeekStart(WeekStart::Saturday))),
+                ]
+            ),
+            ui::divider(),
+            ui::toggle_row("Week numbers", "ISO week numbers beside the calendar", c.week_numbers, |b| m(Msg::WeekNumbers(b))),
+        ]);
+
+        // accent: 11 presets and Custom
+        let swatch = |a: Accent| -> El {
+            let rgb = a.preset_rgb().or_else(|| config::parse_hex(&c.custom_accent)).unwrap_or(0xf0a64a);
+            let col = Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+            let chosen = c.accent == a;
+            button(
+                container(if a == Accent::Custom { text("+").size(ui::SIZE + 1.0).color(ui::PANEL) } else { text("") }).center(26).style(move |_| container::Style {
+                    background: Some(col.into()),
+                    border: Border { color: if chosen { ui::TEXT } else { Color::TRANSPARENT }, width: 2.0, radius: 13.0.into() },
+                    ..Default::default()
+                }),
+            )
+            .width(Length::Fill)
+            .padding(4)
+            .on_press(m(Msg::Accent(a)))
+            .style(|_, _| button::Style::default())
+            .into()
+        };
+        let swatches = iced::widget::Row::from_vec(Accent::PRESETS.into_iter().chain([Accent::Custom]).map(swatch).collect()).spacing(2);
+        let hex_ok = config::parse_hex(&self.custom_hex).is_some();
+        let custom = ui::row_with(
+            "Custom colour",
+            if hex_ok { "Hex, like #b48cf0 or #f80. Picks Custom as you type" } else { "Not a colour yet: use #rrggbb or #rgb" },
+            text_input("#b48cf0", &self.custom_hex)
+                .on_input(|t| m(Msg::CustomAccent(t)))
+                .font(ui::mono())
+                .size(ui::SIZE + 1.0)
+                .width(96)
+                .padding([6, 8])
+                .style(ui::input_style(!hex_ok)),
+        );
+
+        let mut icon_sets = row![].spacing(10);
+        for set in IconSet::ALL {
+            let chosen = c.icons == set;
+            let g = icons::of(set);
+            let glyph = move |bytes: &'static [u8]| {
+                svg(svg::Handle::from_memory(bytes)).width(18).height(18).style(move |_, _| svg::Style { color: Some(if chosen { ui::TEXT } else { ui::DIM }) })
+            };
+            icon_sets = icon_sets.push(
+                button(
+                    column![
+                        row![glyph(g.volume[2]), glyph(g.battery_medium), glyph(g.wifi[3])].spacing(8),
+                        text(set.name()).size(ui::SIZE - 2.0).color(if chosen { ui::TEXT } else { ui::DIM }),
+                    ]
+                    .spacing(8)
+                    .align_x(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([12, 6])
+                .on_press(m(Msg::Icons(set)))
+                .style(move |_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { ui::SURFACE2 } else { ui::PANEL }.into()),
+                    border: Border { color: if chosen { ui::accent() } else { ui::LINE }, width: if chosen { 2.0 } else { 1.0 }, radius: 8.0.into() },
+                    ..Default::default()
+                }),
+            );
+        }
+
+        let mut fonts = column![
+            self.font_row("Text", "Bar, search and Tern Settings", false),
+            ui::divider(),
+            self.font_row("Numbers", "Clock, battery, volume and labels", true),
+            ui::divider(),
+            ui::toggle_row("Scale with bar", "Text and icons grow and shrink with the bar height", c.scale_with_bar, |b| m(Msg::ScaleWithBar(b))),
+        ];
+        if c.scale_with_bar {
+            fonts = fonts.push(ui::divider()).push(
+                container(text(format!("Now {} px text, {} px icons at a {} px bar", c.bar_text_size(), c.bar_icon_size(), c.bar_height)).size(ui::SIZE - 2.0).color(ui::DIM))
+                    .padding([10, 0]),
+            );
+        } else {
+            fonts = fonts
+                .push(ui::divider())
+                .push(slider("Text size", c.text_size, 10.0..=24.0, " px", Msg::TextSize))
+                .push(ui::divider())
+                .push(slider("Icon size", c.icon_size, 12.0..=32.0, " px", Msg::IconSize));
+        }
+
+        let search = ui::card(column![
+            ui::toggle_row("Rounded box", "An accent-bordered box instead of a flat strip", c.search_box, |b| m(Msg::SearchBox(b))),
+            ui::divider(),
+            slider("Open animation", c.search_anim_ms, 0.0..=600.0, " ms", Msg::SearchAnim),
+            ui::divider(),
+            ui::toggle_row("Search files", "Look through file names in your home folder (3+ letters)", c.search_files, |b| m(Msg::SearchFiles(b))),
+            ui::divider(),
+            slider("Running apps listed", c.running_limit, 3.0..=12.0, "", Msg::RunningLimit),
+            ui::divider(),
+            ui::row_with(
+                "Run command prefix",
+                &format!("Start the search with {} to run the rest in a shell", c.run_prefix()),
+                text_input(">", &c.run_prefix)
+                    .on_input(|t| m(Msg::RunPrefix(t)))
+                    .font(ui::mono())
+                    .size(ui::SIZE + 3.0)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .width(44)
+                    .padding([6, 4])
+                    .style(ui::input_style(false)),
+            ),
+        ]);
+
+        column![
+            ui::section("BAR"),
+            bar,
+            ui::section("ITEMS"),
+            ui::card(item_rows),
+            ui::section("CLOCK"),
+            clock,
+            ui::section("ACCENT COLOUR"),
+            ui::card(column![container(swatches).padding([10, 0]), ui::divider(), custom]),
+            ui::section("ICONS"),
+            ui::card(container(icon_sets).padding([12, 0])),
+            ui::section("FONTS AND SIZES"),
+            ui::card(fonts),
+            ui::section("SEARCH"),
+            search,
+            row![
+                text(config::path().display().to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                ui::action("Reset UniBar to defaults", Some(m(Msg::Reset))),
+            ]
+            .align_y(Alignment::Center)
+            .padding([8, 0]),
+        ]
+        .spacing(12)
+        .into()
+    }
+}

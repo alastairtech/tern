@@ -1,0 +1,19 @@
+#!/bin/sh
+# Start the terminal chosen in Tern Settings (Default apps), saved in xdg-terminals.list;
+# Alacritty if none is chosen. Extra arguments are passed to it.
+list="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-terminals.list"
+id=$(grep -v -e '^#' -e '^[[:space:]]*$' "$list" 2>/dev/null | head -1 | sed 's/^[+-]//')
+if [ -n "$id" ]; then
+    IFS=:
+    for dir in "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS:-/usr/local/share:/usr/share} \
+        "$HOME/.local/share/flatpak/exports/share" /var/lib/flatpak/exports/share; do
+        f="$dir/applications/$id"
+        [ -f "$f" ] || continue
+        # the main entry's Exec line, without %f, %U and friends
+        cmd=$(sed -n '/^\[Desktop Entry\]/,/^\[/{s/^Exec=//p}' "$f" | head -1 | sed 's/ *%[fFuUdDnNickvm]//g')
+        unset IFS
+        [ -n "$cmd" ] && exec sh -c "exec $cmd \"\$@\"" tern-terminal "$@"
+    done
+    unset IFS
+fi
+exec alacritty "$@"
