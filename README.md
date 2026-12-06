@@ -22,12 +22,14 @@ else. Tern adds the rest of a desktop around it:
   controls, weather, battery, Wi-Fi, Bluetooth, volume, brightness, and CPU and memory graphs for the last five
   minutes.
 - **UniBar** is the bar, at the top or bottom of the screen. Most items open a menu when clicked: Wi-Fi networks,
-  sound devices and per-app volume, battery details, the calendar, and the power menu.
+  sound devices and per-app volume, battery details, the calendar, and the power menu. Apps that put an icon in
+  the tray (chat apps, Steam, Nextcloud, VPN clients) show up there too; right-click one for its menu.
 - **Search** (`Super+Space`) finds apps, open windows, files and actions. Type `>` then a command to run it.
 - **Tern Settings** (`Super+,`) covers displays, wallpaper, the bar, window borders and gaps, per-app window rules,
   notifications, power and sleep, time and weather, users and fingerprints, shortcuts and default apps. You
   shouldn't need to edit a config file.
-- Tern also has its own lock screen, wallpaper and notification service.
+- Tern also has its own lock screen, wallpaper and notification service, and asks for your password (or
+  fingerprint) when an app needs administrator rights.
 
 <table>
   <tr>

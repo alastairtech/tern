@@ -27,6 +27,8 @@ mod search;
 mod status;
 mod sysmon;
 mod toplevels;
+mod tray;
+mod polkit;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -113,6 +115,7 @@ fn text<'a>(fragment: impl iced::widget::text::IntoFragment<'a>) -> iced::widget
 const START_W: f32 = 260.0;
 const INPUT_ID: &str = "tern-search-input";
 const WIFI_PW_ID: &str = "tern-wifi-password";
+const PK_INPUT_ID: &str = "tern-polkit-password";
 /// Space between bar items, between an item's icon and its text, and at the bar's ends.
 const ITEM_GAP: f32 = 16.0;
 const ICON_GAP: f32 = 6.0;
@@ -325,6 +328,38 @@ struct Shell {
     /// Width of the bar panel in Fit mode, to line the battery menu up with it.
     fit_panel_w: f32,
     bars: Vec<window::Id>,
+    /// The tray: the connection to its items, the items (in the order they came), and the menu
+    /// open for one (its key, menu path and entries, `None` while loading) with its open submenus.
+    tray: Option<tray::Tray>,
+    tray_items: Vec<tray::Item>,
+    tray_menu: Option<window::Id>,
+    tray_menu_data: Option<(String, String, Option<Vec<tray::MenuEntry>>)>,
+    tray_menu_open: Vec<i32>,
+    /// polkit: the agent, the requests waiting (the first one is showing), its dialog and state.
+    pk_agent: Option<polkit::Agent>,
+    pk_queue: Vec<polkit::Request>,
+    pk_window: Option<window::Id>,
+    pk: PkState,
+}
+
+/// The password dialog for the request showing.
+#[derive(Default)]
+struct PkState {
+    /// Which of the request's users is authenticating.
+    user: usize,
+    /// The check under way, and which one it is (steps from an older one are ignored).
+    session: Option<polkit::Session>,
+    generation: u64,
+    /// The helper's question waiting for an answer: (text, show what's typed).
+    prompt: Option<(String, bool)>,
+    info: Option<String>,
+    error: Option<String>,
+    input: String,
+    /// An answer typed before the helper asked (it waits on the fingerprint reader first).
+    queued: Option<String>,
+    /// An answer was sent in this check (so a failure means it was wrong).
+    answered: bool,
+    busy: bool,
 }
 
 /// What the power menu can do.
@@ -404,6 +439,8 @@ const SW_GAP: f32 = 14.0;
 /// The overview's top padding, the gap under its "N windows" heading, and a card's padding.
 const SW_TOP: f32 = 28.0;
 const SW_HEAD_GAP: f32 = 16.0;
+/// The "N windows" pill: its padding top and bottom (plus its 1 px border).
+const SW_PILL_Y: f32 = 4.0;
 const SW_CARD_PAD: f32 = 10.0;
 const SW_CARD_X: f32 = 20.0;
 const SW_CARD_Y: f32 = 20.0 + 6.0 + 20.0 + 6.0 + 16.0;
@@ -838,6 +875,22 @@ enum Message {
     /// Sound, power or the network just changed.
     Changed(events::Event),
     Notify(notify::Event),
+    Tray(tray::Event),
+    TrayClick(String),
+    TrayActivated(String, bool),
+    TrayMenu(String),
+    TraySecondary(String),
+    TrayScroll(String, i32, bool),
+    TrayMenuRead(String, Option<Vec<tray::MenuEntry>>),
+    TrayMenuPick(i32),
+    TraySubmenu(i32),
+    CloseTrayMenu,
+    Polkit(polkit::Event),
+    PkStep(u64, polkit::Step),
+    PkInput(String),
+    PkSubmit,
+    PkCancel,
+    PkUser,
     /// Click a toast (its default action) or one in the panel.
     ToastClick(u32),
     ToastAction(u32, String),
@@ -924,6 +977,8 @@ impl Shell {
             Subscription::run(idle::stream).map(Message::Idle),
             Subscription::run(events::stream).map(Message::Changed),
             Subscription::run(notify::stream).map(Message::Notify),
+            Subscription::run(tray::stream).map(Message::Tray),
+            Subscription::run(polkit::stream).map(Message::Polkit),
             if self.switcher.is_some() && self.pane.media.is_some() {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::MediaTick)
             } else {
@@ -1296,6 +1351,178 @@ impl Shell {
                 let close = self.update(Message::SwitcherClose);
                 return Task::batch([close, self.update(Message::CloseNetwork)]);
             }
+            Message::Tray(e) => match e {
+                tray::Event::Ready(t) => self.tray = Some(t),
+                tray::Event::Update(it) => match self.tray_items.iter_mut().find(|x| x.key == it.key) {
+                    Some(x) => *x = it,
+                    None => self.tray_items.push(it),
+                },
+                tray::Event::Remove(key) => {
+                    self.tray_items.retain(|x| x.key != key);
+                    if self.tray_menu_data.as_ref().is_some_and(|d| d.0 == key) {
+                        return self.update(Message::CloseTrayMenu);
+                    }
+                }
+                tray::Event::Unavailable(e) => eprintln!("tern-shell: no tray: {e}"),
+            },
+            Message::TrayClick(key) => {
+                let Some(it) = self.tray_items.iter().find(|x| x.key == key) else { return Task::none() };
+                if it.is_menu && it.menu.is_some() {
+                    return self.update(Message::TrayMenu(key));
+                }
+                let Some(t) = self.tray.clone() else { return Task::none() };
+                return Task::perform(t.activate(key.clone()), move |ok| Message::TrayActivated(key.clone(), ok));
+            }
+            // apps that can't be activated (many only have a menu): show the menu
+            Message::TrayActivated(key, false) => return self.update(Message::TrayMenu(key)),
+            Message::TrayActivated(..) => {}
+            Message::TrayMenu(key) => {
+                if self.tray_menu_data.as_ref().is_some_and(|d| d.0 == key) {
+                    return self.update(Message::CloseTrayMenu);
+                }
+                let (Some(t), Some(it)) = (self.tray.clone(), self.tray_items.iter().find(|x| x.key == key)) else { return Task::none() };
+                let Some(menu) = it.menu.clone() else {
+                    // no menu Tern can draw: ask the app to show its own
+                    return Task::perform(t.context_menu(key), |_| Message::Noop);
+                };
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-tray");
+                self.tray_menu = Some(id);
+                self.tray_menu_data = Some((key.clone(), menu.clone(), None));
+                self.tray_menu_open.clear();
+                let read = Task::perform(t.menu(key.clone(), menu, 0), move |m| Message::TrayMenuRead(key.clone(), m));
+                return Task::batch([close, open, read]);
+            }
+            Message::TrayMenuRead(key, entries) => {
+                if let Some(d) = self.tray_menu_data.as_mut().filter(|d| d.0 == key) {
+                    d.2 = Some(entries.unwrap_or_default());
+                    self.redraw_until = Some(Instant::now() + Duration::from_millis(200));
+                }
+            }
+            Message::TraySubmenu(id) => {
+                if let Some(i) = self.tray_menu_open.iter().position(|x| *x == id) {
+                    self.tray_menu_open.remove(i);
+                    return Task::none();
+                }
+                self.tray_menu_open.push(id);
+                // let the app fill the submenu, then read the menu again
+                if let (Some(t), Some((key, menu, _))) = (self.tray.clone(), self.tray_menu_data.clone()) {
+                    return Task::perform(t.menu(key.clone(), menu, id), move |m| Message::TrayMenuRead(key.clone(), m));
+                }
+            }
+            Message::TrayMenuPick(id) => {
+                let picked = match (self.tray.clone(), self.tray_menu_data.clone()) {
+                    (Some(t), Some((key, menu, _))) => Task::perform(t.menu_clicked(key, menu, id), |_| Message::Noop),
+                    _ => Task::none(),
+                };
+                return Task::batch([picked, self.update(Message::CloseTrayMenu)]);
+            }
+            Message::CloseTrayMenu => {
+                self.tray_menu_data = None;
+                if let Some(id) = self.tray_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::TraySecondary(key) => {
+                if let Some(t) = self.tray.clone() {
+                    return Task::perform(t.secondary(key), |_| Message::Noop);
+                }
+            }
+            Message::TrayScroll(key, delta, vertical) => {
+                if let Some(t) = self.tray.clone() {
+                    return Task::perform(t.scroll(key, delta, vertical), |_| Message::Noop);
+                }
+            }
+            Message::Polkit(e) => match e {
+                polkit::Event::Ready(a) => self.pk_agent = Some(a),
+                polkit::Event::Unavailable(e) => eprintln!("tern-shell: no password prompts for apps: {e}"),
+                polkit::Event::Begin(r) => {
+                    self.pk_queue.push(r);
+                    if self.pk_queue.len() == 1 {
+                        self.pk = PkState::default();
+                        return self.pk_start();
+                    }
+                }
+                polkit::Event::Cancel(cookie) => {
+                    let showing = self.pk_queue.first().is_some_and(|r| r.cookie == cookie);
+                    self.pk_queue.retain(|r| r.cookie != cookie);
+                    if showing {
+                        self.pk = PkState::default();
+                        return self.pk_start();
+                    }
+                }
+            },
+            Message::PkStep(generation, step) if generation == self.pk.generation => match step {
+                polkit::Step::Prompt { text, echo } => {
+                    self.pk.busy = false;
+                    match self.pk.queued.take() {
+                        Some(answer) => self.pk_answer(answer),
+                        None => self.pk.prompt = Some((text, echo)),
+                    }
+                    return iced_runtime::widget::operation::focus(PK_INPUT_ID);
+                }
+                polkit::Step::Info(t) => self.pk.info = Some(t),
+                polkit::Step::Error(t) => self.pk.error = Some(t),
+                polkit::Step::Done(true) => {
+                    if let (Some(a), Some(r)) = (&self.pk_agent, self.pk_queue.first()) {
+                        a.finish(&r.cookie, true);
+                    }
+                    if !self.pk_queue.is_empty() {
+                        self.pk_queue.remove(0);
+                    }
+                    self.pk = PkState::default();
+                    return self.pk_start();
+                }
+                polkit::Step::Done(false) => {
+                    self.pk.session = None;
+                    self.pk.prompt = None;
+                    self.pk.busy = false;
+                    if self.pk.answered {
+                        // a wrong password: ask again
+                        let user = self.pk.user;
+                        self.pk = PkState { user, error: Some("That didn't work. Try again.".into()), ..PkState::default() };
+                        return self.pk_start();
+                    }
+                    if self.pk.error.is_none() {
+                        self.pk.error = Some("Couldn't check the password. Try again.".into());
+                    }
+                }
+            },
+            Message::PkStep(..) => {}
+            Message::PkInput(t) => self.pk.input = t,
+            Message::PkSubmit => {
+                if self.pk.busy || self.pk.input.is_empty() {
+                    return Task::none();
+                }
+                let answer = std::mem::take(&mut self.pk.input);
+                if self.pk.session.is_none() {
+                    // the last check ended without asking: start again, with this answer ready
+                    self.pk.queued = Some(answer);
+                    return self.pk_start();
+                }
+                if self.pk.prompt.is_some() {
+                    self.pk_answer(answer);
+                } else {
+                    self.pk.queued = Some(answer);
+                    self.pk.busy = true;
+                }
+            }
+            Message::PkCancel => {
+                if let (Some(a), Some(r)) = (&self.pk_agent, self.pk_queue.first()) {
+                    a.finish(&r.cookie, false);
+                }
+                if !self.pk_queue.is_empty() {
+                    self.pk_queue.remove(0);
+                }
+                self.pk = PkState::default();
+                return self.pk_start();
+            }
+            Message::PkUser => {
+                let n = self.pk_queue.first().map_or(1, |r| r.users.len().max(1));
+                let user = (self.pk.user + 1) % n;
+                self.pk = PkState { user, ..PkState::default() };
+                return self.pk_start();
+            }
             Message::ToggleVolume => {
                 if self.volume_menu.is_some() {
                     return self.update(Message::CloseVolume);
@@ -1366,11 +1593,15 @@ impl Shell {
                 }
             }
             Message::WindowOpened(id) => {
-                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu].contains(&Some(id));
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu].contains(&Some(id));
                 if menu {
                     // iced_layershell can skip a new surface's first frame when the data it shows
                     // arrived before the surface was configured; keep redrawing briefly so it appears
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
+                }
+                if self.pk_window == Some(id) {
+                    self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
+                    return iced_runtime::widget::operation::focus(PK_INPUT_ID);
                 }
                 if self.overlay != Some(id) && self.switcher != Some(id) && !menu && !self.bars.contains(&id) {
                     self.bars.push(id);
@@ -1434,6 +1665,13 @@ impl Shell {
                     self.session_menu = None;
                     self.session_confirm = None;
                 }
+                if self.tray_menu == Some(id) {
+                    self.tray_menu = None;
+                    self.tray_menu_data = None;
+                }
+                if self.pk_window == Some(id) {
+                    self.pk_window = None;
+                }
                 self.bars.retain(|b| *b != id);
             }
             Message::Query(q) => {
@@ -1482,6 +1720,12 @@ impl Shell {
                 use keyboard::key::Named;
                 if Some(id) == self.power_menu && named == Named::Escape {
                     return self.update(Message::ClosePower);
+                }
+                if Some(id) == self.tray_menu && named == Named::Escape {
+                    return self.update(Message::CloseTrayMenu);
+                }
+                if Some(id) == self.pk_window && named == Named::Escape {
+                    return self.update(Message::PkCancel);
                 }
                 if Some(id) == self.volume_menu && named == Named::Escape {
                     return self.update(Message::CloseVolume);
@@ -2791,6 +3035,10 @@ impl Shell {
             self.view_calendar()
         } else if Some(id) == self.session_menu {
             self.view_session()
+        } else if Some(id) == self.tray_menu {
+            self.view_tray_menu()
+        } else if Some(id) == self.pk_window {
+            self.view_polkit()
         } else {
             self.view_bar()
         }
@@ -2893,6 +3141,7 @@ impl Shell {
                     status(glyph, it.text.then(|| text(format!("{b}%")).font(theme::mono()).size(ts).color(color)), Message::TogglePower)
                 }),
                 BarItem::Power if it.show => Some(status(icon(glyphs.power, theme::accent()), None, Message::ToggleSession)),
+                BarItem::Tray if it.show => self.tray_icons(is),
                 BarItem::Clock if it.show => {
                     let now = chrono::Local::now().format(self.config.clock_format()).to_string();
                     Some(status(icon(glyphs.calendar, theme::accent()), it.text.then(|| dim(now)), Message::ToggleCalendar))
@@ -2954,6 +3203,7 @@ impl Shell {
             self.update(Message::CloseBluetoothMenu),
             self.update(Message::CloseCalendar),
             self.update(Message::CloseSession),
+            self.update(Message::CloseTrayMenu),
         ])
     }
 
@@ -3133,10 +3383,29 @@ impl Shell {
 
         // Left: the windows, as big as the space allows; the side panel has the rest
         let grid = responsive(move |size| self.switcher_grid(size));
-        let heading = text(if self.sw_list.is_empty() { "No open windows".to_string() } else { format!("{} windows", self.sw_list.len()) })
-            .font(theme::mono())
-            .size(theme::SIZE - 1.0)
-            .color(fade(theme::DIM));
+        let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let windows = match self.sw_list.len() {
+            0 => "No Open Windows".to_string(),
+            n => plural(n, "Window", "Windows"),
+        };
+        // the workspaces numbered down the left edge (not the + for a new one)
+        let spaces = self.sw_slots().iter().filter(|s| !matches!(s, Slot::Plus(_))).count();
+        let label = |t: String, c: Color| text(t).font(theme::mono()).size(theme::SIZE - 1.0).color(fade(c));
+        let mut counts = row![].spacing(10).align_y(Alignment::Center);
+        if spaces > 0 {
+            counts = counts.push(label(plural(spaces, "Workspace", "Workspaces"), theme::TEXT)).push(label("|".into(), theme::DIM));
+        }
+        counts = counts.push(label(windows, theme::TEXT));
+        // a pill, so it reads on any wallpaper
+        let pill_bg = fade(Color { a: 0.82, ..theme::PANEL });
+        let pill_line = fade(theme::LINE);
+        let heading = container(counts)
+            .padding([SW_PILL_Y, 12.0])
+            .style(move |_| container::Style {
+                background: Some(pill_bg.into()),
+                border: Border { color: pill_line, width: 1.0, radius: 999.0.into() },
+                ..Default::default()
+            });
         let left = container(column![heading, grid].spacing(SW_HEAD_GAP))
             // room on the left for the half of each workspace preview that shows
             .padding(iced::Padding { top: SW_TOP, left: if self.sw_spaces.is_empty() { 40.0 } else { WS_W / 2.0 + 28.0 }, right: 28.0, bottom: 24.0 })
@@ -3389,7 +3658,7 @@ impl Shell {
         let used = rows * (ph + SW_CARD_Y) + (rows - 1.0) * SW_GAP;
         // the grid's area starts under the top padding and the heading (its line, then the
         // gap); then the centring, then the card's own padding
-        let area_top = SW_TOP + theme::SIZE - 1.0 + (theme::SIZE - 1.0) * 0.3 + SW_HEAD_GAP;
+        let area_top = SW_TOP + (theme::SIZE - 1.0) * 1.3 + 2.0 * (SW_PILL_Y + 1.0) + SW_HEAD_GAP;
         self.sw_grid_top.set(area_top + ((size.height - used) / 2.0).max(0.0) + SW_CARD_PAD);
         if used > size.height + 1.0 {
             scrollable(grid).height(Length::Fill).into()
@@ -4498,6 +4767,297 @@ impl Shell {
 
     /// A menu card next to the bar's right end (its status icons), over a transparent layer
     /// that closes it when clicked.
+    /// Show the first waiting polkit request and start checking for it (the dialog opens if it
+    /// isn't open), or close the dialog when none are left.
+    fn pk_start(&mut self) -> Task<Message> {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let Some(r) = self.pk_queue.first() else {
+            self.pk = PkState::default();
+            return match self.pk_window.take() {
+                Some(id) => Task::done(Message::RemoveWindow(id)),
+                None => Task::none(),
+            };
+        };
+        let user = r.users.get(self.pk.user).or(r.users.first()).map(|u| u.name.clone()).unwrap_or_default();
+        let (session, steps) = polkit::authenticate(user, r.cookie.clone());
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.pk.generation = generation;
+        self.pk.session = Some(session);
+        self.pk.prompt = None;
+        self.pk.info = None;
+        self.pk.answered = false;
+        self.pk.busy = self.pk.queued.is_some();
+        let run = Task::run(steps, move |s| Message::PkStep(generation, s));
+        if self.pk_window.is_some() {
+            return Task::batch([run, iced_runtime::widget::operation::focus(PK_INPUT_ID)]);
+        }
+        let (id, open) = Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, 0)),
+            layer: Layer::Overlay,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(-1),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: Some("tern-polkit".into()),
+        });
+        self.pk_window = Some(id);
+        Task::batch([open, run])
+    }
+
+    /// Answer the helper's question.
+    fn pk_answer(&mut self, answer: String) {
+        if let Some(s) = &self.pk.session {
+            s.answer(answer);
+            self.pk.prompt = None;
+            self.pk.answered = true;
+            self.pk.busy = true;
+            self.pk.error = None;
+        }
+    }
+
+    /// The tray's icons for the bar (none: nothing).
+    fn tray_icons(&self, size: f32) -> Option<Element<'_, Message>> {
+        let shown: Vec<&tray::Item> = self.tray_items.iter().filter(|t| t.status != tray::Status::Passive).collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let px = size + 2.0;
+        let mut r = row![].spacing(10).align_y(Alignment::Center);
+        for t in shown {
+            let pic: Element<'_, Message> = match &t.icon {
+                Some(tray::Icon::File(p)) if p.extension().is_some_and(|e| e == "svg") => {
+                    // one-colour icons are drawn for light panels: give them the bar's text colour
+                    let tint = t.symbolic.then_some(theme::TEXT);
+                    svg(svg::Handle::from_path(p)).width(px).height(px).style(move |_, _| svg::Style { color: tint }).into()
+                }
+                Some(tray::Icon::File(p)) => image(p.clone()).width(px).height(px).into(),
+                Some(tray::Icon::Pixels(h)) => image(h.clone()).width(px).height(px).into(),
+                None => {
+                    let letter = t.title.chars().next().unwrap_or('?').to_uppercase().to_string();
+                    container(text(letter).size(px * 0.6).color(theme::PANEL))
+                        .center(px)
+                        .style(move |_| container::Style {
+                            background: Some(theme::DIM.into()),
+                            border: Border { radius: (px / 2.0).into(), ..Default::default() },
+                            ..Default::default()
+                        })
+                        .into()
+                }
+            };
+            let attention = t.status == tray::Status::NeedsAttention;
+            let pic: Element<'_, Message> = if attention {
+                container(pic)
+                    .padding(1)
+                    .style(|_| container::Style { border: Border { color: theme::accent(), width: 1.0, radius: 4.0.into() }, ..Default::default() })
+                    .into()
+            } else {
+                pic
+            };
+            let key = t.key.clone();
+            let scroll_key = t.key.clone();
+            r = r.push(
+                mouse_area(pic)
+                    .on_press(Message::TrayClick(key.clone()))
+                    .on_right_press(Message::TrayMenu(key.clone()))
+                    .on_middle_press(Message::TraySecondary(key))
+                    .on_scroll(move |d| {
+                        let (x, y) = match d {
+                            iced::mouse::ScrollDelta::Lines { x, y } => (x * 120.0, y * 120.0),
+                            iced::mouse::ScrollDelta::Pixels { x, y } => (x, y),
+                        };
+                        let vertical = y.abs() >= x.abs();
+                        Message::TrayScroll(scroll_key.clone(), (if vertical { y } else { x }) as i32, vertical)
+                    })
+                    .interaction(iced::mouse::Interaction::Pointer),
+            );
+        }
+        Some(r.into())
+    }
+
+    fn view_tray_menu(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let Some((key, _, entries)) = &self.tray_menu_data else {
+            return self.popup(Space::new().into(), 300.0, Message::CloseTrayMenu);
+        };
+        let title = self.tray_items.iter().find(|t| &t.key == key).map(|t| t.title.clone()).unwrap_or_default();
+        let mut body = column![
+            container(text(title.to_uppercase()).font(theme::mono()).size(small).color(theme::DIM)).padding(iced::Padding { left: 8.0, bottom: 4.0, ..Default::default() })
+        ]
+        .spacing(1);
+        let note = |t: &'static str| container(text(t).size(small + 1.0).color(theme::DIM)).padding([4, 8]);
+        match entries {
+            None => body = body.push(note("Loading…")),
+            Some(v) if v.iter().all(|e| e.separator) => body = body.push(note("This app's menu is empty")),
+            Some(v) => {
+                let mut rows = Vec::new();
+                self.tray_rows(v, 0, &mut rows);
+                for r in rows {
+                    body = body.push(r);
+                }
+            }
+        }
+        let list = scrollable(body).height(Length::Shrink);
+        self.popup(container(list).max_height(640).into(), 300.0, Message::CloseTrayMenu)
+    }
+
+    /// A tray menu's entries as rows, open submenus' entries indented under them.
+    fn tray_rows<'a>(&'a self, entries: &'a [tray::MenuEntry], depth: u16, out: &mut Vec<Element<'a, Message>>) {
+        let small = theme::SIZE - 2.0;
+        for e in entries {
+            if e.separator {
+                out.push(container(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE))).padding([4, 8]).into());
+                continue;
+            }
+            let open = self.tray_menu_open.contains(&e.id);
+            let color = if e.enabled { theme::TEXT } else { theme::DIM };
+            let lead: Element<'a, Message> = match (&e.toggle, &e.icon) {
+                (Some((radio, on)), _) => {
+                    let mark = match (radio, on) {
+                        (true, true) => "●",
+                        (true, false) => "○",
+                        (false, true) => "✓",
+                        (false, false) => "",
+                    };
+                    container(text(mark).size(small + 1.0).color(theme::accent())).center(16).into()
+                }
+                (None, Some(tray::Icon::File(p))) if p.extension().is_some_and(|x| x == "svg") => svg(svg::Handle::from_path(p)).width(16).height(16).into(),
+                (None, Some(tray::Icon::File(p))) => image(p.clone()).width(16).height(16).into(),
+                (None, Some(tray::Icon::Pixels(h))) => image(h.clone()).width(16).height(16).into(),
+                (None, None) => Space::new().width(16).into(),
+            };
+            let mut line = row![lead, text(e.label.clone()).size(theme::SIZE).color(color).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            if !e.children.is_empty() {
+                line = line.push(text(if open { "⌄" } else { "›" }).size(theme::SIZE).color(theme::DIM));
+            }
+            let msg = if e.children.is_empty() { Message::TrayMenuPick(e.id) } else { Message::TraySubmenu(e.id) };
+            let b = button(line)
+                .width(Length::Fill)
+                .padding(iced::Padding { top: 6.0, bottom: 6.0, left: 8.0 + 16.0 * depth as f32, right: 8.0 })
+                .style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                });
+            out.push(if e.enabled { b.on_press(msg).into() } else { b.into() });
+            if open && !e.children.is_empty() {
+                self.tray_rows(&e.children, depth + 1, out);
+            }
+        }
+    }
+
+    /// The password dialog for an app asking for administrator rights.
+    fn view_polkit(&self) -> Element<'_, Message> {
+        let Some(r) = self.pk_queue.first() else { return Space::new().into() };
+        let small = theme::SIZE - 2.0;
+        let glyphs = icons::of(self.config.icons);
+        let lock = svg(svg::Handle::from_memory(glyphs.lock)).width(26).height(26).style(|_, _| svg::Style { color: Some(theme::accent()) });
+        let head = row![
+            container(lock).center(44).style(|_| container::Style {
+                background: Some(Color { a: 0.14, ..theme::accent() }.into()),
+                border: Border { radius: 22.0.into(), ..Default::default() },
+                ..Default::default()
+            }),
+            column![
+                text("Authentication required").size(theme::SIZE + 5.0).color(theme::TEXT),
+                text(r.message.clone()).size(theme::SIZE).color(theme::DIM),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+        ]
+        .spacing(14)
+        .align_y(Alignment::Center);
+
+        let btn = |t: &'static str, primary: bool, on: Option<Message>| -> Element<'static, Message> {
+            let b = button(text(t).size(theme::SIZE).color(if primary { theme::PANEL } else { theme::TEXT })).padding([8, 16]).style(move |_, st| {
+                let hover = matches!(st, button::Status::Hovered);
+                let disabled = matches!(st, button::Status::Disabled);
+                button::Style {
+                    background: Some(match (primary, hover) {
+                        (true, _) if disabled => Color { a: 0.35, ..theme::accent() },
+                        (true, false) => theme::accent(),
+                        (true, true) => Color { a: 0.85, ..theme::accent() },
+                        (false, true) => theme::SURFACE2,
+                        (false, false) => theme::SURFACE,
+                    }
+                    .into()),
+                    border: Border { color: if primary { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                }
+            });
+            match on {
+                Some(m) => b.on_press(m).into(),
+                None => b.into(),
+            }
+        };
+
+        let user = r.users.get(self.pk.user).or(r.users.first());
+        let mut who = row![
+            text("As").size(small + 1.0).color(theme::DIM),
+            text(user.map(|u| u.label()).unwrap_or_default()).size(small + 1.0).color(theme::TEXT).width(Length::Fill)
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if r.users.len() > 1 {
+            who = who.push(
+                button(text("Someone else").size(small).color(theme::accent())).padding([2, 6]).on_press(Message::PkUser).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+            );
+        }
+
+        let (placeholder, echo) = match &self.pk.prompt {
+            Some((t, echo)) => (t.trim().trim_end_matches(':').to_string(), *echo),
+            None => ("Password".to_string(), false),
+        };
+        let input = text_input(&placeholder, &self.pk.input)
+            .id(PK_INPUT_ID)
+            .secure(!echo)
+            .on_input(Message::PkInput)
+            .on_submit(Message::PkSubmit)
+            .font(theme::font())
+            .size(theme::SIZE + 1.0)
+            .padding([10, 12])
+            .style(|_, st| text_input::Style {
+                background: theme::SURFACE.into(),
+                border: Border { color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                icon: theme::DIM,
+                placeholder: theme::DIM,
+                value: theme::TEXT,
+                selection: Color { a: 0.4, ..theme::accent() },
+            });
+
+        let mut body = column![head, who, input].spacing(16);
+        // what the helper says: a fingerprint prompt, a problem, or that it's checking
+        if let Some(e) = &self.pk.error {
+            body = body.push(text(e.clone()).size(small + 1.0).color(theme::ERROR));
+        } else if self.pk.busy {
+            let t = if self.pk.prompt.is_none() && self.pk.info.is_some() { self.pk.info.clone().unwrap_or_default() } else { "Checking…".into() };
+            body = body.push(text(t).size(small + 1.0).color(theme::DIM));
+        } else if let Some(i) = &self.pk.info {
+            body = body.push(text(i.clone()).size(small + 1.0).color(theme::accent()));
+        }
+        let can_submit = !self.pk.busy && !self.pk.input.is_empty();
+        body = body.push(
+            row![
+                text(r.action.clone()).font(theme::mono()).size(small - 1.0).color(theme::DIM).width(Length::Fill),
+                btn("Cancel", false, Some(Message::PkCancel)),
+                btn("Authenticate", true, can_submit.then_some(Message::PkSubmit)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        );
+        let card = container(body).padding(24).width(460).style(|_| container::Style {
+            background: Some(theme::PANEL.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 14.0.into() },
+            ..Default::default()
+        });
+        container(card).center(Length::Fill).style(|_| container::background(theme::SCRIM)).into()
+    }
+
     fn popup<'a>(&self, body: Element<'a, Message>, width: f32, close: Message) -> Element<'a, Message> {
         let catcher = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(close);
         let card = mouse_area(container(body).padding(16).width(width).style(|_| container::Style {

@@ -154,12 +154,24 @@ pub enum BarItem {
     Battery,
     Clock,
     Power,
+    /// Apps' tray icons.
+    Tray,
 }
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 9] =
-        [BarItem::Workspaces, BarItem::Search, BarItem::Network, BarItem::Bluetooth, BarItem::Weather, BarItem::Volume, BarItem::Battery, BarItem::Clock, BarItem::Power];
+    pub const ALL: [BarItem; 10] = [
+        BarItem::Workspaces,
+        BarItem::Search,
+        BarItem::Tray,
+        BarItem::Network,
+        BarItem::Bluetooth,
+        BarItem::Weather,
+        BarItem::Volume,
+        BarItem::Battery,
+        BarItem::Clock,
+        BarItem::Power,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -172,6 +184,7 @@ impl BarItem {
             BarItem::Battery => "Battery",
             BarItem::Clock => "Clock",
             BarItem::Power => "Power",
+            BarItem::Tray => "Tray",
         }
     }
 
@@ -181,6 +194,7 @@ impl BarItem {
             BarItem::Workspaces => "Dots; click one to switch",
             BarItem::Power => "Lock, suspend, log out, restart, shut down",
             BarItem::Weather => "Set the place on the Time & weather page; click for the forecast",
+            BarItem::Tray => "Apps' icons; right-click one for its menu",
             _ => "",
         }
     }
@@ -196,7 +210,7 @@ impl BarItem {
             BarItem::Volume => Some("Volume level"),
             BarItem::Battery => Some("Charge percentage"),
             BarItem::Clock => Some("Date and time"),
-            BarItem::Power => None,
+            BarItem::Power | BarItem::Tray => None,
         }
     }
 }
@@ -482,6 +496,8 @@ impl Config {
                 let at = match item {
                     BarItem::Bluetooth => out.iter().position(|o| o.item == BarItem::Network).map_or(out.len(), |i| i + 1),
                     BarItem::Weather => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
+                    // added later: just before the status icons
+                    BarItem::Tray => out.iter().position(|o| o.item == BarItem::Search).map_or(out.len(), |i| i + 1),
                     _ => out.len(),
                 };
                 let show = match item {
@@ -548,8 +564,10 @@ mod tests {
         let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
         // Weather (newer than a saved order) goes just before the clock, hidden until turned on
         assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 9);
-        assert_eq!(order[8], BarItem::Power);
+        assert_eq!(order.len(), 10);
+        assert_eq!(order[9], BarItem::Power);
+        // the tray (newer too) goes just after the search, before the status icons
+        assert_eq!(order[3], BarItem::Tray);
         assert!(!new.item(BarItem::Weather).show);
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();
