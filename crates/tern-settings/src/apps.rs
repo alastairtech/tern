@@ -75,6 +75,7 @@ struct Entry {
     terminal_emulator: bool,
     /// StartupWMClass: the app id its windows really have, when not the file's name.
     wm_class: Option<String>,
+    icon: Option<String>,
 }
 
 /// Where desktop files live, most important first.
@@ -116,7 +117,7 @@ fn entries() -> BTreeMap<String, Entry> {
                     out.insert(id, entry);
                 } else {
                     // hidden here hides it everywhere
-                    out.insert(id, Entry { name: String::new(), mimes: vec![], terminal_emulator: false, wm_class: None });
+                    out.insert(id, Entry { name: String::new(), mimes: vec![], terminal_emulator: false, wm_class: None, icon: None });
                 }
             }
         }
@@ -139,6 +140,11 @@ pub fn window_classes() -> std::collections::HashMap<String, String> {
         .collect()
 }
 
+/// Installed apps by app id: (name, icon name or path).
+pub fn names_and_icons() -> HashMap<String, (String, Option<String>)> {
+    entries().into_iter().map(|(id, e)| (id.trim_end_matches(".desktop").to_string(), (e.name, e.icon))).collect()
+}
+
 pub fn installed() -> Vec<(String, String)> {
     entries().into_iter().map(|(id, e)| (id.trim_end_matches(".desktop").to_string(), e.name)).collect()
 }
@@ -148,6 +154,7 @@ fn parse(p: &Path) -> Option<Entry> {
     let mut in_main = false;
     let (mut name, mut mimes, mut cats, mut hidden, mut is_app) = (String::new(), vec![], String::new(), false, false);
     let mut wm_class = None;
+    let mut icon = None;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
@@ -165,10 +172,11 @@ fn parse(p: &Path) -> Option<Entry> {
             "NoDisplay" | "Hidden" => hidden |= v.trim() == "true",
             "Type" => is_app = v.trim() == "Application",
             "StartupWMClass" => wm_class = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
+            "Icon" => icon = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
             _ => {}
         }
     }
-    (is_app && !hidden && !name.is_empty()).then(|| Entry { name, mimes, terminal_emulator: cats.split(';').any(|c| c == "TerminalEmulator"), wm_class })
+    (is_app && !hidden && !name.is_empty()).then(|| Entry { name, mimes, terminal_emulator: cats.split(';').any(|c| c == "TerminalEmulator"), wm_class, icon })
 }
 
 fn query_default(mime: &str) -> Option<String> {
@@ -286,9 +294,15 @@ fn current_portal() -> (String, bool) {
 }
 
 /// The portals.conf text with file dialogs from `portal`, keeping everything else.
-pub fn with_file_chooser(base: &str, portal: &str) -> String {
-    let line = format!("{FILE_CHOOSER}={portal}");
-    let mut lines: Vec<String> = base.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != FILE_CHOOSER)).map(str::to_string).collect();
+#[cfg(test)]
+fn with_file_chooser(base: &str, portal: &str) -> String {
+    with_key(base, FILE_CHOOSER, portal)
+}
+
+/// The portals.conf text with `key` (an interface) set to `portal`, keeping everything else.
+pub fn with_key(base: &str, key: &str, portal: &str) -> String {
+    let line = format!("{key}={portal}");
+    let mut lines: Vec<String> = base.lines().filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key)).map(str::to_string).collect();
     match lines.iter().position(|l| l.trim() == "[preferred]") {
         Some(i) => lines.insert(i + 1, line),
         None => {
@@ -301,12 +315,30 @@ pub fn with_file_chooser(base: &str, portal: &str) -> String {
 
 /// Use `portal` for file dialogs, then restart the portal service so apps get it.
 pub fn set_portal(portal: &str) -> Result<(), String> {
+    set_portal_for(FILE_CHOOSER, portal)
+}
+
+/// What the portals config picks for `key` (an interface): its own line, else the default.
+pub fn portal_for(key: &str) -> Option<String> {
+    let get = |text: &str| {
+        let line = |k: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(x, _)| x.trim() == k).map(|(_, v)| v.split(';').next().unwrap_or("").trim().to_string());
+        line(key).or_else(|| line("default")).filter(|s| !s.is_empty())
+    };
+    std::fs::read_to_string(user_portals_conf())
+        .ok()
+        .as_deref()
+        .and_then(get)
+        .or_else(|| get(&std::fs::read_to_string(format!("/usr/share/xdg-desktop-portal/{}-portals.conf", desktop())).ok()?))
+}
+
+/// Use `portal` for `key` (an interface), then restart the portal service so apps get it.
+pub fn set_portal_for(key: &str, portal: &str) -> Result<(), String> {
     let p = user_portals_conf();
     let base = std::fs::read_to_string(&p)
         .or_else(|_| std::fs::read_to_string(format!("/usr/share/xdg-desktop-portal/{}-portals.conf", desktop())))
         .unwrap_or_else(|_| "[preferred]\ndefault=gtk\n".into());
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&p, with_file_chooser(&base, portal)).map_err(|e| format!("{}: {e}", p.display()))?;
+    std::fs::write(&p, with_key(&base, key, portal)).map_err(|e| format!("{}: {e}", p.display()))?;
     let _ = std::process::Command::new("systemctl").args(["--user", "try-restart", "xdg-desktop-portal.service"]).status();
     Ok(())
 }

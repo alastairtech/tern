@@ -2,10 +2,11 @@
 //! file (unibar.toml), so this page edits the UniBar page's copy of it, and tern-shell picks the
 //! change up on its own.
 
-use iced::widget::{column, text};
+use iced::widget::{button, column, container, mouse_area, row, text};
+use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::Config;
+use crate::config::{Config, PanelCard};
 use crate::ui::{self, El};
 
 #[derive(Debug, Clone)]
@@ -22,6 +23,11 @@ pub enum Msg {
     PanelWidth(u32),
     /// The animation slider moved; saved on release.
     Anim(f32),
+    /// The side panel's cards: shown or hidden, and dragged into order.
+    CardShow(PanelCard, bool),
+    CardDragStart(PanelCard),
+    CardDragOver(usize),
+    CardDragEnd,
     Save,
     Reset,
 }
@@ -36,8 +42,32 @@ pub fn rebind() -> Result<(), String> {
 }
 
 /// Apply a change; true when the settings should be saved now.
-pub fn update(c: &mut Config, msg: Msg) -> bool {
+pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
     match msg {
+        Msg::CardShow(card, b) => {
+            let mut v = c.cards();
+            v.iter_mut().filter(|x| x.card == card).for_each(|x| x.show = b);
+            c.panel_cards = v;
+        }
+        Msg::CardDragStart(card) => {
+            *drag = Some(card);
+            return false;
+        }
+        Msg::CardDragOver(i) => {
+            let Some(card) = *drag else { return false };
+            let mut v = c.cards();
+            let Some(from) = v.iter().position(|x| x.card == card) else { return false };
+            if from == i {
+                return false;
+            }
+            let it = v.remove(from);
+            v.insert(i.min(v.len()), it);
+            c.panel_cards = v;
+        }
+        Msg::CardDragEnd => {
+            *drag = None;
+            return false;
+        }
         Msg::SuperTap(b) => c.overview_on_super = b,
         Msg::Sticky(b) => c.switcher_sticky = b,
         Msg::Hold(v) => {
@@ -68,12 +98,62 @@ pub fn update(c: &mut Config, msg: Msg) -> bool {
             c.switcher_panel_opacity = d.switcher_panel_opacity;
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_anim_ms = d.switcher_anim_ms;
+            c.panel_cards = d.panel_cards;
         }
     }
     true
 }
 
-pub fn view(c: &Config, status: &Option<Result<String, String>>) -> El {
+/// The side panel's cards, dragged into order, each shown or hidden.
+fn cards(c: &Config, drag: Option<PanelCard>) -> El {
+    let mut rows = column![text("Drag to reorder. Hidden cards are left out of the panel.").size(ui::SIZE - 2.0).color(ui::DIM)]
+        .padding(iced::Padding { top: 10.0, bottom: 6.0, ..Default::default() });
+    for (i, it) in c.cards().into_iter().enumerate() {
+        let card = it.card;
+        let held = drag == Some(card);
+        let on = it.show;
+        let pill = button(text(if on { "Shown" } else { "Hidden" }).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }))
+            .padding([3, 10])
+            .on_press(m(Msg::CardShow(card, !on)))
+            .style(move |_, st| button::Style {
+                background: Some(
+                    if on {
+                        Color { a: 0.14, ..ui::accent() }
+                    } else if matches!(st, button::Status::Hovered) {
+                        ui::SURFACE2
+                    } else {
+                        ui::PANEL
+                    }
+                    .into(),
+                ),
+                border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            });
+        let line = row![
+            text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::DIM }).width(18),
+            column![text(card.name()).color(if on { ui::TEXT } else { ui::DIM }), text(card.about()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
+            pill,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding([8, 8]);
+        let line = container(line).width(Length::Fill).style(move |_| container::Style {
+            background: held.then(|| ui::SURFACE2.into()),
+            border: Border { color: if held { ui::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+            ..Default::default()
+        });
+        rows = rows.push(
+            mouse_area(line)
+                .on_press(m(Msg::CardDragStart(card)))
+                .on_enter(m(Msg::CardDragOver(i)))
+                .on_release(m(Msg::CardDragEnd))
+                .interaction(if drag.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Grab }),
+        );
+    }
+    ui::card(rows)
+}
+
+pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, String>>) -> El {
     let supported = crate::niri::release_binds();
     let tap_hint = if supported {
         "Press and let go of Super by itself to open the overview; it stays open until you pick a window. Super+Tab is then a plain switcher"
@@ -125,6 +205,8 @@ pub fn view(c: &Config, status: &Option<Result<String, String>>) -> El {
             text("Super+Tab: a plain switcher. Hold Super, press Tab to move through windows, and let go to switch.").size(ui::SIZE - 1.0).color(ui::DIM),
             ui::section("BACKGROUND"),
             look,
+            ui::section("SIDE PANEL"),
+            cards(c, drag),
             ui::section("CLOSING WINDOWS"),
             closing,
         ]
@@ -165,6 +247,8 @@ pub fn view(c: &Config, status: &Option<Result<String, String>>) -> El {
         text(mode).size(ui::SIZE - 1.0).color(ui::DIM),
         ui::section("BACKGROUND"),
         look,
+        ui::section("SIDE PANEL"),
+        cards(c, drag),
         ui::section("CLOSING WINDOWS"),
         closing,
     ]

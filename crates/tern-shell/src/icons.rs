@@ -34,6 +34,9 @@ pub struct Glyphs {
     pub settings: &'static [u8],
     /// The side panel's CPU and memory heading.
     pub activity: &'static [u8],
+    /// Screenshots and the clipboard history (bar items and side panel headings).
+    pub camera: &'static [u8],
+    pub clipboard: &'static [u8],
 }
 
 macro_rules! glyphs {
@@ -71,6 +74,8 @@ macro_rules! glyphs {
             bluetooth_off: include_bytes!(concat!("../icons/", $dir, "/bluetooth-off.svg")),
             settings: include_bytes!(concat!("../icons/", $dir, "/settings.svg")),
             activity: include_bytes!(concat!("../icons/", $dir, "/activity.svg")),
+            camera: include_bytes!(concat!("../icons/", $dir, "/camera.svg")),
+            clipboard: include_bytes!(concat!("../icons/", $dir, "/clipboard.svg")),
         }
     };
 }

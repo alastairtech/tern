@@ -156,14 +156,20 @@ pub enum BarItem {
     Power,
     /// Apps' tray icons.
     Tray,
+    /// Take a screenshot; the latest ones.
+    Screenshot,
+    /// What you've copied.
+    Clipboard,
 }
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 10] = [
+    pub const ALL: [BarItem; 12] = [
         BarItem::Workspaces,
         BarItem::Search,
         BarItem::Tray,
+        BarItem::Screenshot,
+        BarItem::Clipboard,
         BarItem::Network,
         BarItem::Bluetooth,
         BarItem::Weather,
@@ -185,6 +191,8 @@ impl BarItem {
             BarItem::Clock => "Clock",
             BarItem::Power => "Power",
             BarItem::Tray => "Tray",
+            BarItem::Screenshot => "Screenshot",
+            BarItem::Clipboard => "Clipboard",
         }
     }
 
@@ -195,6 +203,8 @@ impl BarItem {
             BarItem::Power => "Lock, suspend, log out, restart, shut down",
             BarItem::Weather => "Set the place on the Time & weather page; click for the forecast",
             BarItem::Tray => "Apps' icons; right-click one for its menu",
+            BarItem::Screenshot => "Screen, window or area, and the latest screenshots",
+            BarItem::Clipboard => "What you've copied; click one to copy it again (Super+V)",
             _ => "",
         }
     }
@@ -210,9 +220,56 @@ impl BarItem {
             BarItem::Volume => Some("Volume level"),
             BarItem::Battery => Some("Charge percentage"),
             BarItem::Clock => Some("Date and time"),
-            BarItem::Power | BarItem::Tray => None,
+            BarItem::Power | BarItem::Tray | BarItem::Screenshot | BarItem::Clipboard => None,
         }
     }
+}
+
+/// A card in the overview's side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelCard {
+    Notifications,
+    NowPlaying,
+    Weather,
+    Battery,
+    Settings,
+    System,
+}
+
+impl PanelCard {
+    /// The default order.
+    pub const ALL: [PanelCard; 6] = [PanelCard::Notifications, PanelCard::NowPlaying, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings, PanelCard::System];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PanelCard::Notifications => "Notifications",
+            PanelCard::NowPlaying => "Now playing",
+            PanelCard::Weather => "Weather",
+            PanelCard::Battery => "Battery",
+            PanelCard::Settings => "Settings",
+            PanelCard::System => "System",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            PanelCard::Notifications => "Notifications you've had, and do not disturb",
+            PanelCard::NowPlaying => "The music or video playing, with its controls",
+            PanelCard::Weather => "Now and the next days (set the place on the Time & weather page)",
+            PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
+            PanelCard::Settings => "Wi-Fi, Bluetooth, screenshots, clipboard, volume and brightness",
+            PanelCard::System => "CPU and memory over the last five minutes",
+        }
+    }
+}
+
+/// A side panel card's place, and whether it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PanelCardCfg {
+    pub card: PanelCard,
+    #[serde(default = "yes")]
+    pub show: bool,
 }
 
 /// One bar item's place and look.
@@ -344,6 +401,8 @@ pub struct Config {
     pub switcher_anim_ms: u32,
     /// App ids the overview leaves out (its grid and workspace previews). Only in the file.
     pub switcher_hidden_apps: Vec<String>,
+    /// The side panel's cards in order, and which show (Overview page); see [`Config::cards`].
+    pub panel_cards: Vec<PanelCardCfg>,
     /// Notifications (Settings → Notifications): where toasts appear, how long they stay
     /// (seconds, when the app doesn't say), how many at once, do not disturb, keeping them in
     /// the side panel, and apps whose notifications don't pop up.
@@ -405,6 +464,7 @@ impl Default for Config {
             switcher_panel_width: 40,
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),
+            panel_cards: Vec::new(),
             notify_position: NotifyPosition::TopRight,
             notify_seconds: 6,
             notify_max: 4,
@@ -482,6 +542,24 @@ impl Config {
         edge | Anchor::Left | Anchor::Right
     }
 
+    /// Every side panel card once, in the order set; missing ones go where they are by default.
+    pub fn cards(&self) -> Vec<PanelCardCfg> {
+        let mut out: Vec<PanelCardCfg> = Vec::new();
+        for c in &self.panel_cards {
+            if !out.iter().any(|o| o.card == c.card) {
+                out.push(*c);
+            }
+        }
+        for (i, card) in PanelCard::ALL.into_iter().enumerate() {
+            if !out.iter().any(|o| o.card == card) {
+                // after the card that comes before it by default
+                let at = i.checked_sub(1).and_then(|p| out.iter().position(|o| o.card == PanelCard::ALL[p])).map_or(0, |p| p + 1);
+                out.insert(at.min(out.len()), PanelCardCfg { card, show: true });
+            }
+        }
+        out
+    }
+
     /// Every bar item once, in the order set; new or missing ones go at the end.
     pub fn items(&self) -> Vec<BarItemCfg> {
         let mut out: Vec<BarItemCfg> = Vec::new();
@@ -498,6 +576,8 @@ impl Config {
                     BarItem::Weather => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
                     // added later: just before the status icons
                     BarItem::Tray => out.iter().position(|o| o.item == BarItem::Search).map_or(out.len(), |i| i + 1),
+                    BarItem::Screenshot => out.iter().position(|o| o.item == BarItem::Tray).map_or(out.len(), |i| i + 1),
+                    BarItem::Clipboard => out.iter().position(|o| o.item == BarItem::Screenshot).map_or(out.len(), |i| i + 1),
                     _ => out.len(),
                 };
                 let show = match item {
@@ -564,10 +644,11 @@ mod tests {
         let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
         // Weather (newer than a saved order) goes just before the clock, hidden until turned on
         assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 10);
-        assert_eq!(order[9], BarItem::Power);
-        // the tray (newer too) goes just after the search, before the status icons
-        assert_eq!(order[3], BarItem::Tray);
+        assert_eq!(order.len(), 12);
+        assert_eq!(order[11], BarItem::Power);
+        // the tray, screenshots and clipboard (newer too) go just after the search, before the
+        // status icons
+        assert_eq!(order[3..6], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard]);
         assert!(!new.item(BarItem::Weather).show);
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();
@@ -576,6 +657,20 @@ mod tests {
         assert!(saved.item(BarItem::Bluetooth).show && !saved.item(BarItem::Bluetooth).text);
         assert!(!new.item(BarItem::Clock).text && new.item(BarItem::Clock).show);
         assert!(!toml::to_string(&new).unwrap().contains("show_volume"));
+    }
+
+    #[test]
+    fn panel_cards_in_order() {
+        let none: Config = toml::from_str("").unwrap();
+        assert_eq!(none.cards().iter().map(|c| c.card).collect::<Vec<_>>(), PanelCard::ALL);
+        let saved: Config = toml::from_str("[[panel_cards]]\ncard = \"system\"\n[[panel_cards]]\ncard = \"now_playing\"\nshow = false\n").unwrap();
+        let cards = saved.cards();
+        // cards missing from a saved order go back after the one before them by default
+        assert_eq!(
+            cards.iter().map(|c| c.card).collect::<Vec<_>>(),
+            [PanelCard::Notifications, PanelCard::System, PanelCard::NowPlaying, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings]
+        );
+        assert!(!cards[2].show && cards[1].show);
     }
 
     #[test]

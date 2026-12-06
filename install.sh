@@ -130,16 +130,20 @@ say "Building and installing (the first build takes a few minutes)"
 # The login screen entry, and tern-session where login screens look for programs (they
 # usually don't search ~/.local/bin).
 session_file=/usr/share/wayland-sessions/tern.desktop
-if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || [ ! -e /usr/local/bin/tern-session ]; then
-    say "Adding Tern to the login screen (needs your password):"
+portal_file=/usr/share/xdg-desktop-portal/portals/tern.portal
+if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || [ ! -e /usr/local/bin/tern-session ] || ! cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null; then
+    say "Adding Tern to the login screen, and its permission prompts for apps (needs your password):"
     echo "    sudo install -Dm644 $src/session/tern.desktop $session_file"
     echo "    sudo ln -sf $HOME/.local/bin/tern-session /usr/local/bin/tern-session"
+    echo "    sudo install -Dm644 $src/session/tern.portal $portal_file"
     if ask "Go ahead?"; then
         sudo install -Dm644 "$src/session/tern.desktop" "$session_file"
         sudo ln -sf "$HOME/.local/bin/tern-session" /usr/local/bin/tern-session
+        sudo install -Dm644 "$src/session/tern.portal" "$portal_file"
+        "$HOME/.local/bin/tern-settings" --privacy-prompts on || true
         ok "Tern is on the login screen"
     else
-        warn "Skipped: run those two commands yourself to log in to Tern."
+        warn "Skipped: run those commands yourself to log in to Tern."
     fi
 fi
 

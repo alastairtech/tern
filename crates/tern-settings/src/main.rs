@@ -1,7 +1,8 @@
 //! Tern Settings: wallpaper and lock screen, UniBar, windows, shortcuts, default apps, and credits.
 //!
-//! `tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|shortcuts|apps|about]` opens on that page.
+//! `tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|privacy|shortcuts|apps|about]` opens on that page.
 //! `tern-settings --apply-niri` rewrites the Tern session's niri files from the saved choices.
+//! `tern-settings --privacy-prompts on|off` picks Tern's (or GTK's) prompt for apps' permission questions.
 
 #[allow(dead_code)]
 #[path = "../../tern-shell/src/config.rs"]
@@ -19,6 +20,8 @@ mod keys;
 mod look;
 mod niri;
 mod overview;
+mod firewall;
+mod privacy;
 mod portal;
 mod displays;
 mod system;
@@ -56,13 +59,14 @@ pub enum Page {
     Power,
     TimeWeather,
     Users,
+    Privacy,
     Shortcuts,
     Apps,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 12] = [Page::Displays, Page::Wallpaper, Page::UniBar, Page::Windows, Page::Overview, Page::Notifications, Page::Power, Page::TimeWeather, Page::Users, Page::Shortcuts, Page::Apps, Page::About];
+    const ALL: [Page; 13] = [Page::Displays, Page::Wallpaper, Page::UniBar, Page::Windows, Page::Overview, Page::Notifications, Page::Power, Page::TimeWeather, Page::Users, Page::Privacy, Page::Shortcuts, Page::Apps, Page::About];
 
     fn name(self) -> &'static str {
         match self {
@@ -76,6 +80,7 @@ impl Page {
             Page::Power => "Power",
             Page::TimeWeather => "Time & weather",
             Page::Users => "Users",
+            Page::Privacy => "Privacy",
             Page::Shortcuts => "Shortcuts",
             Page::Apps => "Default apps",
             Page::About => "About",
@@ -94,6 +99,7 @@ impl Page {
             Page::Power => "Idle, sleep, battery and power profiles",
             Page::TimeWeather => "Timezone, location and the weather",
             Page::Users => "Your account, fingerprints and other users",
+            Page::Privacy => "What apps may use, and the firewall",
             Page::Shortcuts => "Key bindings for the Tern session",
             Page::Apps => "Which apps open your links and files",
             Page::About => "Tern and the work it's built on",
@@ -113,6 +119,7 @@ impl Page {
             Page::Power => "Idle, sleep and battery",
             Page::TimeWeather => "Timezone and weather",
             Page::Users => "Accounts and fingerprints",
+            Page::Privacy => "App permissions, firewall",
             Page::Shortcuts => "Key bindings for Tern",
             Page::Apps => "Apps for links and files",
             Page::About => "Tern and its credits",
@@ -131,6 +138,7 @@ impl Page {
             "power" | "battery" | "idle" | "sleep" => Some(Page::Power),
             "time" | "timezone" | "location" | "weather" => Some(Page::TimeWeather),
             "users" | "user" | "account" | "fingerprint" => Some(Page::Users),
+            "privacy" | "permissions" | "firewall" => Some(Page::Privacy),
             "shortcuts" | "keys" | "keybindings" | "bindings" | "binds" => Some(Page::Shortcuts),
             "apps" | "default-apps" | "defaults" => Some(Page::Apps),
             "about" | "credits" => Some(Page::About),
@@ -152,6 +160,7 @@ pub enum Message {
     Power(powerpage::Msg),
     TimeWeather(timeweather::Msg),
     Users(users::Msg),
+    Privacy(privacy::Msg),
     Keys(keys::Msg),
     AppsLoaded(Box<apps::Apps>),
     SetApp(&'static str, apps::App),
@@ -175,11 +184,14 @@ struct Settings {
     power: powerpage::PowerPage,
     timeweather: timeweather::TimeWeather,
     users: users::Users,
+    privacy: privacy::Privacy,
     system: Option<system::Info>,
     displays: displays::Displays,
     apps: Option<apps::Apps>,
     apps_status: Option<Result<String, String>>,
     overview_status: Option<Result<String, String>>,
+    /// The side panel card being dragged on the Overview page.
+    overview_drag: Option<config::PanelCard>,
     show_crates: bool,
     bar_modified: Option<std::time::SystemTime>,
 }
@@ -210,9 +222,10 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, system: None, displays, apps: None, apps_status: None, overview_status: None, show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview_drag: None, show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
-        (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule]))
+        let privacy = s.privacy.refresh();
+        (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy]))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -235,6 +248,9 @@ impl Settings {
                 if p == Page::Displays {
                     return self.displays.refresh();
                 }
+                if p == Page::Privacy {
+                    return self.privacy.refresh();
+                }
             }
             Message::Look(m) => self.windows.update(m),
             Message::Notifications(m) => {
@@ -246,9 +262,10 @@ impl Settings {
             Message::Power(m) => self.power.update(m),
             Message::TimeWeather(m) => return self.timeweather.update(m),
             Message::Users(m) => return self.users.update(m),
+            Message::Privacy(m) => return self.privacy.update(m),
             Message::Overview(m) => {
                 let binds = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
-                if overview::update(&mut self.bar.cfg, m) {
+                if overview::update(&mut self.bar.cfg, &mut self.overview_drag, m) {
                     self.bar.cfg.save();
                     self.bar_modified = bar_modified();
                     let now = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
@@ -312,6 +329,10 @@ impl Settings {
                     self.bar_modified = m;
                     self.bar.reload();
                     ui::apply(&self.bar.cfg);
+                }
+                // apps may ask while the page is open
+                if self.page == Page::Privacy {
+                    return Task::batch([slide, self.privacy.reload()]);
                 }
                 return slide;
             }
@@ -535,11 +556,12 @@ impl Settings {
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),
             Page::Windows => self.windows.view(),
-            Page::Overview => overview::view(&self.bar.cfg, &self.overview_status),
+            Page::Overview => overview::view(&self.bar.cfg, self.overview_drag, &self.overview_status),
             Page::Notifications => notifications::view(&self.bar.cfg),
             Page::Power => self.power.view(),
             Page::TimeWeather => self.timeweather.view(),
             Page::Users => self.users.view(),
+            Page::Privacy => self.privacy.view(),
             Page::Shortcuts => self.keys.view(),
             Page::Apps => self.view_apps(),
             Page::About => self.view_about(),
@@ -604,7 +626,22 @@ fn focus_running() -> bool {
 fn main() -> iced::Result {
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
-        println!("usage: tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|shortcuts|apps|about] | windows --rule APP_ID | --apply-niri");
+        println!("usage: tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|privacy|shortcuts|apps|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
+        return Ok(());
+    }
+    if arg.as_deref() == Some("--privacy-prompts") {
+        let on = match std::env::args().nth(2).as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                eprintln!("usage: tern-settings --privacy-prompts on|off");
+                std::process::exit(2);
+            }
+        };
+        if let Err(e) = privacy::set_prompts(on) {
+            eprintln!("tern-settings: {e}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if arg.as_deref() == Some("--apply-niri") {

@@ -29,6 +29,10 @@ mod sysmon;
 mod toplevels;
 mod tray;
 mod polkit;
+mod access;
+mod fingerprint;
+mod clipboard;
+mod screenshot;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -116,6 +120,8 @@ const START_W: f32 = 260.0;
 const INPUT_ID: &str = "tern-search-input";
 const WIFI_PW_ID: &str = "tern-wifi-password";
 const PK_INPUT_ID: &str = "tern-polkit-password";
+/// How many of the latest screenshots are shown.
+const SHOTS: usize = 3;
 /// Space between bar items, between an item's icon and its text, and at the bar's ends.
 const ITEM_GAP: f32 = 16.0;
 const ICON_GAP: f32 = 6.0;
@@ -340,6 +346,21 @@ struct Shell {
     pk_queue: Vec<polkit::Request>,
     pk_window: Option<window::Id>,
     pk: PkState,
+    /// Permission prompts for sandboxed apps: the questions waiting (the first is showing) and
+    /// their dialog.
+    access: Option<access::Prompts>,
+    access_queue: Vec<access::Ask>,
+    access_window: Option<window::Id>,
+    /// The fingerprint check for the question showing: its id, the check (to stop it), how it's going.
+    access_finger: Option<(u64, iced::task::Handle)>,
+    access_finger_step: Option<fingerprint::Step>,
+    /// The clipboard history (newest first, in memory only) and the connection to set it.
+    clipboard: Option<clipboard::Clipboard>,
+    clips: Vec<clipboard::Clip>,
+    clip_menu: Option<window::Id>,
+    /// The latest screenshots, and the bar's screenshot menu.
+    shots: Vec<screenshot::Shot>,
+    shot_menu: Option<window::Id>,
 }
 
 /// The password dialog for the request showing.
@@ -467,12 +488,28 @@ fn battery_state(b: &power::Battery) -> (&str, Option<String>) {
 pub enum PaneSection {
     Wifi,
     Bluetooth,
+    Screenshot,
+    Clipboard,
 }
 
-/// A Wi-Fi or Bluetooth tile in the side panel: click it for its list; its pill turns it on or off.
-fn tile(label: &'static str, sub: String, on: Option<bool>, open: bool, section: PaneSection, power: Message) -> Element<'static, Message> {
+/// A tile in the side panel's settings: click it for its options; its pill (Wi-Fi and Bluetooth
+/// have one: `Some((state, message))`) turns it on or off.
+fn tile(label: &'static str, sub: String, power: Option<(Option<bool>, Message)>, open: bool, section: PaneSection) -> Element<'static, Message> {
+    let pill = power.map(|(on, power)| pill(on, power));
+    let mut line = row![column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    if let Some(p) = pill {
+        line = line.push(p);
+    }
+    line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }));
+    tile_button(line.into(), open, section)
+}
+
+/// A tile's on/off pill.
+fn pill(on: Option<bool>, power: Message) -> Element<'static, Message> {
     let on_ = on.unwrap_or(false);
-    let pill = button(text(match on {
+    button(text(match on {
         Some(true) => "on",
         Some(false) => "off",
         None => "–",
@@ -495,16 +532,12 @@ fn tile(label: &'static str, sub: String, on: Option<bool>, open: bool, section:
         ),
         border: Border { color: if on_ { theme::accent() } else { theme::LINE }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
-    });
-    button(
-        row![
-            column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill),
-            pill,
-            text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
+    })
+    .into()
+}
+
+fn tile_button(content: Element<'static, Message>, open: bool, section: PaneSection) -> Element<'static, Message> {
+    button(content)
     .padding([10, 12])
     .width(Length::FillPortion(1))
     .on_press(Message::PaneExpand(if open { None } else { Some(section) }))
@@ -891,6 +924,25 @@ enum Message {
     PkSubmit,
     PkCancel,
     PkUser,
+    Access(access::Event),
+    /// Allow (true) or don't allow the question showing.
+    AccessAnswer(bool),
+    /// A checkbox or option in it: (which, its new value).
+    AccessChoice(usize, String),
+    /// The fingerprint check for question (id).
+    AccessFinger(u64, fingerprint::Step),
+    Clipboard(clipboard::Event),
+    ClipCopy(u64),
+    ClipRemove(u64),
+    ClipClear,
+    ToggleClipMenu,
+    CloseClipMenu,
+    Screenshot(screenshot::Kind),
+    ShotsRead(Vec<screenshot::Shot>),
+    ShotOpen(std::path::PathBuf),
+    ShotsFolder,
+    ToggleShotMenu,
+    CloseShotMenu,
     /// Click a toast (its default action) or one in the panel.
     ToastClick(u32),
     ToastAction(u32, String),
@@ -957,7 +1009,8 @@ impl Shell {
         };
         let mut shell = shell;
         let bg = shell.refresh_switcher_bg();
-        (shell, Task::batch([apps, bg, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
+        let shots = Task::perform(screenshot::recent(SHOTS), Message::ShotsRead);
+        (shell, Task::batch([apps, bg, shots, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
     }
 
     fn style(&self, _: &iced::Theme) -> iced::theme::Style {
@@ -979,6 +1032,8 @@ impl Shell {
             Subscription::run(notify::stream).map(Message::Notify),
             Subscription::run(tray::stream).map(Message::Tray),
             Subscription::run(polkit::stream).map(Message::Polkit),
+            Subscription::run(access::stream).map(Message::Access),
+            Subscription::run(clipboard::stream).map(Message::Clipboard),
             if self.switcher.is_some() && self.pane.media.is_some() {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::MediaTick)
             } else {
@@ -1517,11 +1572,118 @@ impl Shell {
                 self.pk = PkState::default();
                 return self.pk_start();
             }
+            Message::Access(e) => match e {
+                access::Event::Ready(p) => self.access = Some(p),
+                access::Event::Unavailable(e) => eprintln!("tern-shell: no permission prompts: {e}"),
+                access::Event::Ask(a) => {
+                    self.access_queue.push(a);
+                    return self.access_show();
+                }
+                access::Event::Close(id) => {
+                    self.access_queue.retain(|a| a.id != id);
+                    return self.access_show();
+                }
+            },
+            Message::AccessAnswer(yes) => {
+                if !self.access_queue.is_empty() {
+                    let a = self.access_queue.remove(0);
+                    if let Some(p) = &self.access {
+                        p.answer(a.id, if yes { access::GRANTED } else { access::DENIED }, &a.choices);
+                    }
+                }
+                return self.access_show();
+            }
+            Message::AccessFinger(id, step) => {
+                let showing = self.access_queue.first().is_some_and(|a| a.id == id);
+                if showing && step == fingerprint::Step::Matched {
+                    return self.update(Message::AccessAnswer(true));
+                }
+                if showing {
+                    self.access_finger_step = Some(step);
+                }
+            }
+            Message::AccessChoice(i, v) => {
+                if let Some(c) = self.access_queue.first_mut().and_then(|a| a.choices.get_mut(i)) {
+                    c.value = v;
+                }
+            }
             Message::PkUser => {
                 let n = self.pk_queue.first().map_or(1, |r| r.users.len().max(1));
                 let user = (self.pk.user + 1) % n;
                 self.pk = PkState { user, ..PkState::default() };
                 return self.pk_start();
+            }
+            Message::Clipboard(e) => match e {
+                clipboard::Event::Ready(c) => self.clipboard = Some(c),
+                clipboard::Event::Copied(clip) => {
+                    // niri copies the screenshots it takes: show the new one
+                    let image = matches!(clip.content, clipboard::Content::Image { .. });
+                    clipboard::remember(&mut self.clips, clip);
+                    if image {
+                        return Task::perform(screenshot::recent(SHOTS), Message::ShotsRead);
+                    }
+                }
+                clipboard::Event::Unavailable(e) => eprintln!("tern-shell: no clipboard history: {e}"),
+            },
+            Message::ClipCopy(id) => {
+                if let (Some(c), Some(clip)) = (&self.clipboard, self.clips.iter().find(|c| c.id == id)) {
+                    c.set(&clip.content);
+                }
+                let close = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                return Task::batch([close, self.update(Message::CloseClipMenu)]);
+            }
+            Message::ClipRemove(id) => self.clips.retain(|c| c.id != id),
+            Message::ClipClear => {
+                self.clips.clear();
+                if let Some(c) = &self.clipboard {
+                    c.clear();
+                }
+            }
+            Message::ToggleClipMenu => {
+                if self.clip_menu.is_some() {
+                    return self.update(Message::CloseClipMenu);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-clipboard");
+                self.clip_menu = Some(id);
+                return Task::batch([close, open]);
+            }
+            Message::CloseClipMenu => {
+                if let Some(id) = self.clip_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::ToggleShotMenu => {
+                if self.shot_menu.is_some() {
+                    return self.update(Message::CloseShotMenu);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-screenshot");
+                self.shot_menu = Some(id);
+                return Task::batch([close, open, Task::perform(screenshot::recent(SHOTS), Message::ShotsRead)]);
+            }
+            Message::CloseShotMenu => {
+                if let Some(id) = self.shot_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::Screenshot(kind) => {
+                // the overview and menus get out of the way first
+                let delay = if self.switcher.is_some() { self.config.switcher_anim_ms as u64 + 150 } else { 200 };
+                let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                let close = self.close_menus();
+                return Task::batch([close, close_overview, Task::perform(screenshot::take(kind, Duration::from_millis(delay)), |_| Message::Noop)]);
+            }
+            Message::ShotsRead(shots) => self.shots = shots,
+            Message::ShotOpen(path) => {
+                spawn(&["xdg-open", &path.to_string_lossy()]);
+                let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                return Task::batch([close_overview, self.close_menus()]);
+            }
+            Message::ShotsFolder => {
+                spawn(&["xdg-open", &screenshot::folder().to_string_lossy()]);
+                let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                return Task::batch([close_overview, self.close_menus()]);
             }
             Message::ToggleVolume => {
                 if self.volume_menu.is_some() {
@@ -1593,7 +1755,7 @@ impl Shell {
                 }
             }
             Message::WindowOpened(id) => {
-                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu].contains(&Some(id));
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.shot_menu].contains(&Some(id));
                 if menu {
                     // iced_layershell can skip a new surface's first frame when the data it shows
                     // arrived before the surface was configured; keep redrawing briefly so it appears
@@ -1602,6 +1764,10 @@ impl Shell {
                 if self.pk_window == Some(id) {
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
                     return iced_runtime::widget::operation::focus(PK_INPUT_ID);
+                }
+                if self.access_window == Some(id) {
+                    self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
+                    return Task::none();
                 }
                 if self.overlay != Some(id) && self.switcher != Some(id) && !menu && !self.bars.contains(&id) {
                     self.bars.push(id);
@@ -1672,6 +1838,15 @@ impl Shell {
                 if self.pk_window == Some(id) {
                     self.pk_window = None;
                 }
+                if self.access_window == Some(id) {
+                    self.access_window = None;
+                }
+                if self.clip_menu == Some(id) {
+                    self.clip_menu = None;
+                }
+                if self.shot_menu == Some(id) {
+                    self.shot_menu = None;
+                }
                 self.bars.retain(|b| *b != id);
             }
             Message::Query(q) => {
@@ -1724,8 +1899,17 @@ impl Shell {
                 if Some(id) == self.tray_menu && named == Named::Escape {
                     return self.update(Message::CloseTrayMenu);
                 }
+                if Some(id) == self.clip_menu && named == Named::Escape {
+                    return self.update(Message::CloseClipMenu);
+                }
+                if Some(id) == self.shot_menu && named == Named::Escape {
+                    return self.update(Message::CloseShotMenu);
+                }
                 if Some(id) == self.pk_window && named == Named::Escape {
                     return self.update(Message::PkCancel);
+                }
+                if Some(id) == self.access_window && named == Named::Escape {
+                    return self.update(Message::AccessAnswer(false));
                 }
                 if Some(id) == self.volume_menu && named == Named::Escape {
                     return self.update(Message::CloseVolume);
@@ -2092,6 +2276,8 @@ impl Shell {
                         self.net_scanning = true;
                         return Task::batch([Task::perform(network::details(false), Message::NetRead), Task::perform(network::details(true), Message::NetScanned)]);
                     }
+                    Some(PaneSection::Screenshot) => return Task::perform(screenshot::recent(SHOTS), Message::ShotsRead),
+                    Some(PaneSection::Clipboard) => {}
                     Some(PaneSection::Bluetooth) => {
                         self.bt_error = None;
                         if self.bt.powered {
@@ -2278,6 +2464,8 @@ impl Shell {
             Message::Ipc(ipc::Command::NetworkOpen) if self.network_menu.is_none() => return self.update(Message::ToggleNetwork),
             Message::Ipc(ipc::Command::NetworkClose) => return self.update(Message::CloseNetwork),
             Message::Ipc(ipc::Command::CalendarToggle) => return self.update(Message::ToggleCalendar),
+            Message::Ipc(ipc::Command::ClipboardToggle) => return self.update(Message::ToggleClipMenu),
+            Message::Ipc(ipc::Command::ScreenshotToggle) => return self.update(Message::ToggleShotMenu),
             Message::Ipc(ipc::Command::CalendarOpen) if self.calendar_menu.is_none() => return self.update(Message::ToggleCalendar),
             Message::Ipc(ipc::Command::CalendarClose) => return self.update(Message::CloseCalendar),
             Message::Ipc(ipc::Command::SessionToggle) => return self.update(Message::ToggleSession),
@@ -3037,8 +3225,14 @@ impl Shell {
             self.view_session()
         } else if Some(id) == self.tray_menu {
             self.view_tray_menu()
+        } else if Some(id) == self.clip_menu {
+            self.view_clip_menu()
+        } else if Some(id) == self.shot_menu {
+            self.view_shot_menu()
         } else if Some(id) == self.pk_window {
             self.view_polkit()
+        } else if Some(id) == self.access_window {
+            self.view_access()
         } else {
             self.view_bar()
         }
@@ -3142,6 +3336,8 @@ impl Shell {
                 }),
                 BarItem::Power if it.show => Some(status(icon(glyphs.power, theme::accent()), None, Message::ToggleSession)),
                 BarItem::Tray if it.show => self.tray_icons(is),
+                BarItem::Screenshot if it.show => Some(status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu)),
+                BarItem::Clipboard if it.show => Some(status(icon(glyphs.clipboard, theme::accent()), None, Message::ToggleClipMenu)),
                 BarItem::Clock if it.show => {
                     let now = chrono::Local::now().format(self.config.clock_format()).to_string();
                     Some(status(icon(glyphs.calendar, theme::accent()), it.text.then(|| dim(now)), Message::ToggleCalendar))
@@ -3204,6 +3400,8 @@ impl Shell {
             self.update(Message::CloseCalendar),
             self.update(Message::CloseSession),
             self.update(Message::CloseTrayMenu),
+            self.update(Message::CloseClipMenu),
+            self.update(Message::CloseShotMenu),
         ])
     }
 
@@ -3998,24 +4196,53 @@ impl Shell {
         };
         let open = self.pane_open;
         let toggles = row![
-            tile("Wi-Fi", wifi_sub, Some(wifi_on), open == Some(PaneSection::Wifi), PaneSection::Wifi, Message::NetCmd(network::Cmd::Radio(!wifi_on))),
-            tile("Bluetooth", bt_sub, bt_on, open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false)))),
+            tile("Wi-Fi", wifi_sub, Some((Some(wifi_on), Message::NetCmd(network::Cmd::Radio(!wifi_on)))), open == Some(PaneSection::Wifi), PaneSection::Wifi),
+            tile(
+                "Bluetooth",
+                bt_sub,
+                Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))),
+                open == Some(PaneSection::Bluetooth),
+                PaneSection::Bluetooth
+            ),
+        ]
+        .spacing(10);
+        let clip_sub = match self.clips.len() {
+            0 => "Empty".to_string(),
+            1 => "1 item".to_string(),
+            n => format!("{n} items"),
+        };
+        let toggles2 = row![
+            tile("Screenshot", "Screen, window, area".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
+            tile("Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard),
         ]
         .spacing(10);
         let section: Option<Element<'_, Message>> = match open {
             Some(PaneSection::Wifi) => Some(self.pane_wifi()),
             Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
+            Some(PaneSection::Screenshot) => Some(self.shot_panel(true)),
+            Some(PaneSection::Clipboard) => {
+                let mut c = column![self.clip_list(6)].spacing(6);
+                if !self.clips.is_empty() {
+                    c = c.push(row![Space::new().width(Length::Fill), small_btn("Clear all", false, Message::ClipClear)]);
+                }
+                Some(c.into())
+            }
             None => None,
         };
+        // the open tile's options go under its row
+        let top_open = matches!(open, Some(PaneSection::Wifi | PaneSection::Bluetooth));
         let section = section.map(|s| container(s).padding([12, 14]).width(Length::Fill).style(card_style));
 
-        let mut content = column![notes_head, notes, hi(glyphs.music, "NOW PLAYING"), media].spacing(10);
+        // each card's parts, then the cards in the order chosen (Overview settings)
+        let mut cards: HashMap<config::PanelCard, Vec<Element<'_, Message>>> = HashMap::new();
+        cards.insert(config::PanelCard::Notifications, vec![notes_head.into(), notes.into()]);
+        cards.insert(config::PanelCard::NowPlaying, vec![hi(glyphs.music, "NOW PLAYING").into(), media.into()]);
         if let Some(w) = self.weather_card() {
             let sym = match &self.weather {
                 Some(Ok(x)) => tern_common::weather::symbol(x.code, x.is_day),
                 _ => "☁",
             };
-            content = content.push(row![text(sym).size(14).color(theme::DIM), h("WEATHER")].spacing(7).align_y(Alignment::Center)).push(w);
+            cards.insert(config::PanelCard::Weather, vec![row![text(sym).size(14).color(theme::DIM), h("WEATHER")].spacing(7).align_y(Alignment::Center).into(), w]);
         }
         if let Some(b) = &self.power.battery {
             let plugged = b.state != "discharging";
@@ -4037,19 +4264,45 @@ impl Shell {
                 self.profile_buttons(),
             ]
             .spacing(10);
-            content = content
-                .push(hi(glyphs.battery(shown.round() as u8, plugged), "BATTERY"))
-                .push(container(card).padding([12, 14]).width(Length::Fill).style(card_style));
+            cards.insert(
+                config::PanelCard::Battery,
+                vec![hi(glyphs.battery(shown.round() as u8, plugged), "BATTERY").into(), container(card).padding([12, 14]).width(Length::Fill).style(card_style).into()],
+            );
         }
-        content = content.push(hi(glyphs.settings, "SETTINGS")).push(toggles);
-        if let Some(s) = section {
-            content = content.push(s);
+        let mut settings: Vec<Element<'_, Message>> = vec![hi(glyphs.settings, "SETTINGS").into(), toggles.into()];
+        let mut section = section;
+        if top_open {
+            settings.extend(section.take().map(Element::from));
         }
-        let content = content.push(vol).push(bri).push(hi(glyphs.activity, "SYSTEM")).push(self.sys_cards());
+        settings.push(toggles2.into());
+        settings.extend(section.map(Element::from));
+        settings.push(vol.into());
+        settings.push(bri.into());
+        cards.insert(config::PanelCard::Settings, settings);
+        cards.insert(config::PanelCard::System, vec![hi(glyphs.activity, "SYSTEM").into(), self.sys_cards()]);
+
+        let mut content = column![].spacing(10);
+        for c in self.config.cards().into_iter().filter(|c| c.show) {
+            for part in cards.remove(&c.card).unwrap_or_default() {
+                content = content.push(part);
+            }
+        }
         let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::PANEL };
         mouse_area(
-            container(scrollable(content))
-                .padding(iced::Padding { top: 28.0, left: 28.0, right: 28.0, bottom: 24.0 })
+            // the scrollbar beside the content, not over it, and thin
+            container(
+                scrollable(content)
+                    .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(8)))
+                    .style(|t, st| {
+                        let mut s = scrollable::default(t, st);
+                        s.vertical_rail.background = None;
+                        s.vertical_rail.border = Border::default();
+                        s.vertical_rail.scroller.border = Border { radius: 2.0.into(), ..Default::default() };
+                        s.vertical_rail.scroller.background = theme::LINE.into();
+                        s
+                    }),
+            )
+                .padding(iced::Padding { top: 28.0, left: 28.0, right: 16.0, bottom: 24.0 })
                 .width(Length::FillPortion(self.panel_width()))
                 .height(Length::Fill)
                 .style(move |_| container::Style {
@@ -4767,6 +5020,139 @@ impl Shell {
 
     /// A menu card next to the bar's right end (its status icons), over a transparent layer
     /// that closes it when clicked.
+    /// Screen, Window and Area buttons, then the latest screenshots (click one to open it).
+    fn shot_panel(&self, compact: bool) -> Element<'_, Message> {
+        let glyphs = icons::of(self.config.icons);
+        let kind_btn = |k: screenshot::Kind| -> Element<'_, Message> {
+            let label = text(k.label()).size(theme::SIZE).color(theme::TEXT);
+            let inner: Element<'_, Message> = if compact {
+                container(label).center_x(Length::Fill).into()
+            } else {
+                column![svg(svg::Handle::from_memory(glyphs.camera)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }), label]
+                    .spacing(6)
+                    .align_x(Alignment::Center)
+                    .width(Length::Fill)
+                    .into()
+            };
+            button(inner)
+                .width(Length::Fill)
+                .padding(if compact { [7, 6] } else { [12, 6] })
+                .on_press(Message::Screenshot(k))
+                .style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let kinds = row![kind_btn(screenshot::Kind::Screen), kind_btn(screenshot::Kind::Window), kind_btn(screenshot::Kind::Area)].spacing(8);
+        let mut body = column![kinds].spacing(10);
+        if !self.shots.is_empty() {
+            let mut thumbs = row![].spacing(8);
+            for shot in &self.shots {
+                thumbs = thumbs.push(
+                    button(image(shot.thumb.clone()).content_fit(iced::ContentFit::Cover).width(Length::Fill).height(if compact { 58 } else { 72 }))
+                        .width(Length::FillPortion(1))
+                        .padding(0)
+                        .on_press(Message::ShotOpen(shot.file.clone()))
+                        .style(|_, st| button::Style {
+                            border: Border {
+                                color: if matches!(st, button::Status::Hovered) { theme::accent() } else { theme::LINE },
+                                width: 1.0,
+                                radius: 6.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                );
+            }
+            // keep the thumbnails the same width when there are fewer than SHOTS
+            for _ in self.shots.len()..SHOTS {
+                thumbs = thumbs.push(Space::new().width(Length::FillPortion(1)));
+            }
+            body = body.push(thumbs);
+        }
+        body = body.push(
+            row![
+                text(if self.shots.is_empty() { "Screenshots are saved and copied" } else { "Saved and copied" }).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill),
+                button(text("Open folder").size(theme::SIZE - 2.0).color(theme::accent())).padding([2, 6]).on_press(Message::ShotsFolder).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+            ]
+            .align_y(Alignment::Center),
+        );
+        body.into()
+    }
+
+    /// The newest `n` clipboard entries: click one to copy it again, × to forget it.
+    fn clip_list(&self, n: usize) -> Element<'_, Message> {
+        if self.clips.is_empty() {
+            return container(text("Text and images you copy show up here").size(theme::SIZE - 1.0).color(theme::DIM)).padding([6, 6]).into();
+        }
+        let mut list = column![].spacing(2);
+        for c in self.clips.iter().take(n) {
+            let what: Element<'_, Message> = match &c.content {
+                clipboard::Content::Text(t) => text(clipboard::one_line(t, 120)).size(theme::SIZE).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+                clipboard::Content::Image { picture, .. } => row![
+                    container(image(picture.clone()).content_fit(iced::ContentFit::Cover).width(56).height(32)).style(|_| container::Style {
+                        border: Border { color: theme::LINE, width: 1.0, radius: 4.0.into() },
+                        ..Default::default()
+                    }),
+                    text("Image").size(theme::SIZE).color(theme::DIM),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .into(),
+            };
+            let line = row![
+                container(what).width(Length::Fill).clip(true),
+                text(ago(c.time)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
+                button(text("×").size(theme::SIZE + 1.0).color(theme::DIM).center()).width(22).height(22).padding(0).on_press(Message::ClipRemove(c.id)).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 11.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            list = list.push(button(line).width(Length::Fill).padding([6, 8]).on_press(Message::ClipCopy(c.id)).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            }));
+        }
+        if self.clips.len() > n {
+            let more = self.clips.len() - n;
+            list = list.push(container(text(format!("{more} more: Super+V")).size(theme::SIZE - 2.0).color(theme::DIM)).padding([4, 8]));
+        }
+        list.into()
+    }
+
+    fn view_clip_menu(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let mut head = row![text("CLIPBOARD").font(theme::mono()).size(small).color(theme::DIM).width(Length::Fill)].align_y(Alignment::Center);
+        if !self.clips.is_empty() {
+            head = head.push(button(text("Clear").size(small).color(theme::accent())).padding([2, 6]).on_press(Message::ClipClear).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            }));
+        }
+        let body = column![
+            container(head).padding(iced::Padding { left: 8.0, bottom: 4.0, ..Default::default() }),
+            container(scrollable(self.clip_list(clipboard::KEEP)).height(Length::Shrink)).max_height(560),
+        ]
+        .spacing(4);
+        self.popup(body.into(), 380.0, Message::CloseClipMenu)
+    }
+
+    fn view_shot_menu(&self) -> Element<'_, Message> {
+        let body = column![text("SCREENSHOT").font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM), self.shot_panel(false)].spacing(10);
+        self.popup(body.into(), 340.0, Message::CloseShotMenu)
+    }
+
     /// Show the first waiting polkit request and start checking for it (the dialog opens if it
     /// isn't open), or close the dialog when none are left.
     fn pk_start(&mut self) -> Task<Message> {
@@ -4804,6 +5190,136 @@ impl Shell {
         });
         self.pk_window = Some(id);
         Task::batch([open, run])
+    }
+
+    /// Open the permission dialog for the first question waiting, or close it when none are.
+    fn access_show(&mut self) -> Task<Message> {
+        // a fingerprint check for the question showing, and only that one
+        let showing = self.access_queue.first().map(|a| a.id);
+        let mut finger = Task::none();
+        if self.access_finger.as_ref().map(|(id, _)| *id) != showing {
+            if let Some((_, h)) = self.access_finger.take() {
+                h.abort();
+            }
+            self.access_finger_step = None;
+            if let Some(id) = showing {
+                let (task, handle) = Task::run(fingerprint::verify(), move |s| Message::AccessFinger(id, s)).abortable();
+                self.access_finger = Some((id, handle));
+                finger = task;
+            }
+        }
+        if self.access_queue.is_empty() {
+            return match self.access_window.take() {
+                Some(id) => Task::done(Message::RemoveWindow(id)),
+                None => Task::none(),
+            };
+        }
+        if self.access_window.is_some() {
+            return finger;
+        }
+        let (id, open) = Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, 0)),
+            layer: Layer::Overlay,
+            anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(-1),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: Some("tern-access".into()),
+        });
+        self.access_window = Some(id);
+        Task::batch([open, finger])
+    }
+
+    /// "Allow Spotify to use the camera?": the question for the app asking.
+    fn view_access(&self) -> Element<'_, Message> {
+        let Some(a) = self.access_queue.first() else { return Space::new().into() };
+        let small = theme::SIZE - 2.0;
+        let icon: Element<'_, Message> = if a.app_id.is_empty() {
+            let glyphs = icons::of(self.config.icons);
+            container(svg(svg::Handle::from_memory(glyphs.lock)).width(26).height(26).style(|_, _| svg::Style { color: Some(theme::accent()) }))
+                .center(48)
+                .style(|_| container::Style {
+                    background: Some(Color { a: 0.14, ..theme::accent() }.into()),
+                    border: Border { radius: 24.0.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .into()
+        } else {
+            app_icon(&self.apps, &a.app_id, 48.0)
+        };
+        let mut words = column![text(a.title.clone()).size(theme::SIZE + 5.0).color(theme::TEXT)].spacing(6);
+        if !a.subtitle.is_empty() {
+            words = words.push(text(a.subtitle.clone()).size(theme::SIZE).color(theme::TEXT));
+        }
+        if !a.body.is_empty() {
+            words = words.push(text(a.body.clone()).size(small + 1.0).color(theme::DIM));
+        }
+        let mut body = column![icon, words].spacing(16).align_x(Alignment::Center);
+        // the portal's checkboxes and options
+        for (i, c) in a.choices.iter().enumerate() {
+            if c.options.is_empty() {
+                let on = c.value == "true";
+                body = body.push(
+                    row![
+                        text(c.label.clone()).size(small + 1.0).color(theme::TEXT).width(Length::Fill),
+                        toggler(on).size(18).on_toggle(move |b| Message::AccessChoice(i, if b { "true" } else { "false" }.into())),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            } else {
+                let mut opts = row![text(c.label.clone()).size(small + 1.0).color(theme::TEXT).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+                for (oid, label) in &c.options {
+                    let chosen = c.value == *oid;
+                    opts = opts.push(button(text(label.clone()).size(small).color(if chosen { theme::TEXT } else { theme::DIM })).padding([3, 10]).on_press(Message::AccessChoice(i, oid.clone())).style(
+                        move |_, st| button::Style {
+                            background: Some(if chosen { Color { a: 0.14, ..theme::accent() } } else if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                            border: Border { color: if chosen { Color { a: 0.6, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 6.0.into() },
+                            ..Default::default()
+                        },
+                    ));
+                }
+                body = body.push(opts);
+            }
+        }
+        let btn = |t: String, primary: bool, m: Message| -> Element<'static, Message> {
+            button(container(text(t).size(theme::SIZE).color(if primary { theme::PANEL } else { theme::TEXT })).center_x(Length::Fill))
+                .width(Length::Fill)
+                .padding([9, 16])
+                .on_press(m)
+                .style(move |_, st| {
+                    let hover = matches!(st, button::Status::Hovered);
+                    button::Style {
+                        background: Some(match (primary, hover) {
+                            (true, false) => theme::accent(),
+                            (true, true) => Color { a: 0.85, ..theme::accent() },
+                            (false, true) => theme::SURFACE2,
+                            (false, false) => theme::SURFACE,
+                        }
+                        .into()),
+                        border: Border { color: if primary { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                        ..Default::default()
+                    }
+                })
+                .into()
+        };
+        body = body.push(row![btn(a.deny.clone(), false, Message::AccessAnswer(false)), btn(a.grant.clone(), true, Message::AccessAnswer(true))].spacing(10));
+        match &self.access_finger_step {
+            Some(fingerprint::Step::Waiting) => body = body.push(text("Or touch the fingerprint reader to allow").size(small + 1.0).color(theme::DIM)),
+            Some(fingerprint::Step::Again(t)) => body = body.push(text(t.clone()).size(small + 1.0).color(theme::ERROR)),
+            _ => {}
+        }
+        body = body.push(text("You can change this later in Settings → Privacy.").size(small).color(theme::DIM));
+        if self.access_queue.len() > 1 {
+            body = body.push(text(format!("{} more waiting", self.access_queue.len() - 1)).size(small).color(theme::DIM));
+        }
+        let card = container(body).padding(24).width(400).style(|_| container::Style {
+            background: Some(theme::PANEL.into()),
+            border: Border { color: theme::LINE, width: 1.0, radius: 14.0.into() },
+            ..Default::default()
+        });
+        container(card).center(Length::Fill).style(|_| container::background(theme::SCRIM)).into()
     }
 
     /// Answer the helper's question.
@@ -5162,6 +5678,17 @@ const MEDIA_PLAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const MEDIA_PAUSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>"#;
 const MEDIA_PREV: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="5" width="2.6" height="14" rx="1"/><path d="M19 6.2v11.6c0 .8-.9 1.3-1.6.8L9.2 12.8c-.6-.4-.6-1.2 0-1.6l8.2-5.8c.7-.5 1.6 0 1.6.8z"/></svg>"#;
 const MEDIA_NEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="16.4" y="5" width="2.6" height="14" rx="1"/><path d="M5 6.2v11.6c0 .8.9 1.3 1.6.8l8.2-5.8c.6-.4.6-1.2 0-1.6L6.6 5.4C5.9 4.9 5 5.4 5 6.2z"/></svg>"#;
+
+/// How long ago, briefly: "now", "5m", "2h", or the date.
+fn ago(t: chrono::DateTime<chrono::Local>) -> String {
+    let secs = (chrono::Local::now() - t).num_seconds().max(0);
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => t.format("%-d %b").to_string(),
+    }
+}
 
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).collect::<String>() + "…" }

@@ -24,9 +24,16 @@ else. Tern adds the rest of a desktop around it:
 - **UniBar** is the bar, at the top or bottom of the screen. Most items open a menu when clicked: Wi-Fi networks,
   sound devices and per-app volume, battery details, the calendar, and the power menu. Apps that put an icon in
   the tray (chat apps, Steam, Nextcloud, VPN clients) show up there too; right-click one for its menu.
+- **Screenshots and clipboard history**, in the bar and the overview's side panel: take a screenshot of the
+  screen, a window or an area, see your latest ones, and copy anything you copied earlier again (`Super+V`).
+  The clipboard history stays in memory and skips passwords copied from password managers.
+- **Privacy**: when a sandboxed (Flatpak) app wants the camera, your location or a screenshot, Tern asks you
+  first. Click Allow, or just touch your fingerprint reader. Settings → Privacy lists what each app can use, by
+  category, and lets you take it away. If you have a firewall (firewalld or ufw), you can turn it on and choose
+  what gets in from the same page.
 - **Search** (`Super+Space`) finds apps, open windows, files and actions. Type `>` then a command to run it.
 - **Tern Settings** (`Super+,`) covers displays, wallpaper, the bar, window borders and gaps, per-app window rules,
-  notifications, power and sleep, time and weather, users and fingerprints, shortcuts and default apps. You
+  notifications, power and sleep, time and weather, users and fingerprints, privacy, shortcuts and default apps. You
   shouldn't need to edit a config file.
 - Tern also has its own lock screen, wallpaper and notification service, and asks for your password (or
   fingerprint) when an app needs administrator rights.
@@ -112,6 +119,8 @@ cd tern
 | `Super+Tab` | Overview (keep holding Super and press Tab to step through windows) |
 | `Super+Space` | Search |
 | `Super+,` | Tern Settings |
+| `Super+V` | Clipboard history |
+| `Print` | Screenshot (pick an area; `Ctrl+Print` the screen, `Alt+Print` a window) |
 | `Super+T` | Terminal |
 | `Super+Q` | Close the window |
 | `Super+Alt+L` | Lock the screen |

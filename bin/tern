@@ -101,6 +101,11 @@ install_files() {
         warn "The login screen entry is missing or out of date. Install it once with:"
         echo "    sudo install -Dm644 $REPO/session/tern.desktop $SESSION_FILE"
     fi
+    # Tern's permission prompts for sandboxed apps (Settings → Privacy turns them on)
+    if ! cmp -s "$REPO/session/tern.portal" /usr/share/xdg-desktop-portal/portals/tern.portal 2>/dev/null; then
+        warn "Tern's app permission prompts need a portal file. Add it once with:"
+        echo "    sudo install -Dm644 $REPO/session/tern.portal /usr/share/xdg-desktop-portal/portals/tern.portal"
+    fi
 }
 
 # PIDs in tern-shell.service's cgroup other than its main process: apps launched by an
@@ -147,6 +152,21 @@ restart_wallpaper() {
     if systemctl --user -q is-active tern.service; then
         systemctl --user restart tern-wallpaper.service
     fi
+}
+
+# An open Tern Settings keeps running the old build (opening it again only brings that window
+# forward): reopen it with the new one, on the same page when it was opened on one.
+restart_settings() {
+    local pid args page
+    pid=$(pgrep -u "$UID" -xo tern-settings) || return 0
+    args=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)
+    page=$(echo "$args" | awk '{print $2}')
+    case "$page" in -*) page="" ;; esac
+    say "Reopening Tern Settings"
+    pkill -u "$UID" -x tern-settings || true
+    sleep 0.4
+    # shellcheck disable=SC2086
+    setsid "$BIN/tern-settings" $page >/dev/null 2>&1 </dev/null &
 }
 
 restart_shell() {
@@ -209,6 +229,7 @@ update)
     install_files
     restart_shell
     restart_wallpaper
+    restart_settings
     say "Done"
     ;;
 restart) restart_shell ;;

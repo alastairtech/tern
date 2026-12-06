@@ -1,6 +1,5 @@
 // Tern session key bindings, translated from DMS binds.kdl.
 // DMS-only binds that were dropped:
-//   Mod+V hotkey-overlay-title="Clipboard Manager"
 //   Mod+M hotkey-overlay-title="Task Manager"
 //   Super+X hotkey-overlay-title="Power Menu: Toggle"
 //   Mod+Y hotkey-overlay-title="Browse Wallpapers"
@@ -18,6 +17,7 @@ binds {
     Mod+T hotkey-overlay-title="Open Terminal" { spawn "tern-terminal"; }
     Mod+Comma hotkey-overlay-title="Tern Settings" { spawn "tern-settings"; }
     Mod+Space hotkey-overlay-title="Tern search" { spawn "tern-shell" "msg" "search" "toggle"; }
+    Mod+V hotkey-overlay-title="Clipboard history" { spawn "tern-shell" "msg" "clipboard" "toggle"; }
     Mod+Tab repeat=false hotkey-overlay-title="Tern switcher" { spawn "tern-shell" "msg" "switcher" "next"; }
     Mod+Shift+Tab repeat=false { spawn "tern-shell" "msg" "switcher" "prev"; }
 
