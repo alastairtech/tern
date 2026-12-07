@@ -47,6 +47,9 @@ echo
 
 [ "$(uname -s)" = Linux ] || die "Tern runs on Linux."
 have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
+[ ! -d /run/archiso ] || die "This is the Arch install USB (archiso), not an installed system: anything installed here
+   is gone at the next boot. Install Arch to the disk first (archinstall, Minimal profile), reboot into
+   it, log in, then run this again."
 
 # --- run as root: an account to install for -------------------------------------------------
 # Tern is installed for a user (in ~/.local, as a systemd user session), not for root. On a
@@ -124,7 +127,8 @@ if [ "$(id -u)" -eq 0 ]; then
     done
     say "Continuing as $name (sudo will ask for $name's password)"
     status=0
-    machinectl shell "${pass[@]}" "$name@.host" /bin/bash "$script" || status=$?
+    # Its keyboard input is the terminal: through `curl | bash`, stdin is the script download.
+    machinectl shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/tty || status=$?
     rm -f "$script"
     if [ "$status" -ne 0 ]; then
         warn "Couldn't finish as $name. Log in as $name and run:"
