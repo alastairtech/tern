@@ -112,6 +112,10 @@ die() {
     exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Whether a system service is enabled, from this system's own unit files. Inside the new system
+# on the Arch USB (arch-chroot shares the USB's /run), plain systemctl asks the USB's systemd,
+# which answers for the USB: iwd is enabled there, for one, and doesn't exist here.
+enabled() { systemctl --root=/ is-enabled -q "$1" 2>/dev/null; }
 
 section() {
     local w
@@ -804,12 +808,19 @@ EOF
     fi
     steps=("Remove the USB and restart.")
     [ "$encrypt" = 1 ] && steps+=("Type the disk passphrase when it asks.")
-    steps+=("Log in as $name on the login screen."
-        "For fingerprint login, enroll a finger once you're in:"
-        "    fprintd-enroll"
-        ""
-        "The install log is in /var/log/tern-install.log")
-    card "Done in $(elapsed $((SECONDS - STARTED))). Welcome to Tern." "${steps[@]}"
+    if [ "$status" -eq 0 ]; then
+        steps+=("Log in as $name on the login screen."
+            "For fingerprint login, enroll a finger once you're in:"
+            "    fprintd-enroll")
+        title="Done in $(elapsed $((SECONDS - STARTED))). Welcome to Tern."
+    else
+        steps+=("Log in as $name (at the console if there's no login"
+            "screen), connect to the internet, and run the command"
+            "above to finish Tern. It picks up where this stopped.")
+        title="Arch is installed. Tern needs finishing."
+    fi
+    steps+=("" "The install log is in /var/log/tern-install.log")
+    card "$title" "${steps[@]}"
     echo
     ask "Restart now?" && systemctl reboot
     exit "$status"
@@ -1101,7 +1112,7 @@ if [ "$PACMAN" = 1 ]; then
         # Arch's driver keeps video memory across sleep, which needs these (and GDM, if that's
         # the login screen, hides Wayland sessions, Tern included, without them).
         for u in nvidia-suspend nvidia-hibernate nvidia-resume; do
-            systemctl is-enabled -q "$u.service" 2>/dev/null || gpu_units+=("$u.service")
+            enabled "$u.service" || gpu_units+=("$u.service")
         done
     fi
     for p in $(printf '%s\n' "${gpu_pkgs[@]}" | sort -u); do
@@ -1185,8 +1196,8 @@ fi
 bt_hw=0
 [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] && bt_hw=1
 services_offer=0
-if ! systemctl is-enabled -q NetworkManager.service 2>/dev/null ||
-    { [ "$bt_hw" = 1 ] && ! systemctl is-enabled -q bluetooth.service 2>/dev/null; }; then
+if ! enabled NetworkManager.service ||
+    { [ "$bt_hw" = 1 ] && ! enabled bluetooth.service; }; then
     services_offer=1
     todo "Network$([ "$bt_hw" = 1 ] && echo ' and Bluetooth') services, for the bar's menus"
 else
@@ -1198,7 +1209,7 @@ fi
 # but blocks new incoming connections. A firewall that's already on is left alone.
 fw_on=""
 for u in firewalld ufw nftables iptables ip6tables; do
-    if systemctl is-enabled -q "$u.service" 2>/dev/null; then
+    if enabled "$u.service"; then
         fw_on="$u"
         break
     fi
@@ -1291,11 +1302,14 @@ if [ "$flathub_offer" = 1 ]; then
 fi
 
 plan_summary() {
-    local i w=0
+    local i w=0 avail detail
     for i in "${!CL_KEY[@]}"; do [ ${#CL_LABEL[$i]} -gt "$w" ] && w=${#CL_LABEL[$i]}; done
+    avail=$(($(cols) - w - 8))
     for i in "${!CL_KEY[@]}"; do
+        detail=${CL_DETAIL[$i]}
+        [ "$avail" -gt 10 ] && [ ${#detail} -gt "$avail" ] && detail="${detail:0:$((avail - 1))}$G_ELL"
         if [ "${CL_ON[$i]}" = 1 ]; then
-            printf '   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$(pad "${CL_LABEL[$i]}" "$w")" "$DIM" "${CL_DETAIL[$i]}" "$RST"
+            printf '   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$(pad "${CL_LABEL[$i]}" "$w")" "$DIM" "$detail" "$RST"
         else
             printf '   %s%s %s  skipped%s\n' "$DIM" "$G_SKIP" "$(pad "${CL_LABEL[$i]}" "$w")" "$RST"
         fi
@@ -1512,23 +1526,25 @@ fi
 if chosen services; then
     enable_units=()
     disable_units=()
-    if have nmcli && ! systemctl is-enabled -q NetworkManager.service 2>/dev/null; then
+    if have nmcli && ! enabled NetworkManager.service; then
         enable_units+=(NetworkManager.service)
         for u in systemd-networkd.service iwd.service dhcpcd.service; do
-            systemctl is-enabled -q "$u" 2>/dev/null && disable_units+=("$u")
+            enabled "$u" && disable_units+=("$u")
         done
     fi
     if [ -f /usr/lib/systemd/system/bluetooth.service ] && [ "$bt_hw" = 1 ] &&
-        ! systemctl is-enabled -q bluetooth.service 2>/dev/null; then
+        ! enabled bluetooth.service; then
         enable_units+=(bluetooth.service)
     fi
     if [ ${#enable_units[@]} -gt 0 ]; then
         services_install() {
             sudo systemctl enable "${enable_units[@]}"
-            if [ ${#disable_units[@]} -gt 0 ]; then sudo systemctl disable "${disable_units[@]}"; fi
+            # competing network tools: off if they can be, but not worth stopping for
+            if [ ${#disable_units[@]} -gt 0 ]; then sudo systemctl disable "${disable_units[@]}" || true; fi
         }
         units_text=$(printf '%s\n' "${enable_units[@]%.service}" | sed 's/^bluetooth$/Bluetooth/' | paste -sd, | sed 's/,/ and /')
-        run "Starting $units_text with the computer" services_install
+        try "Starting $units_text with the computer" services_install
+        [ "$RC" = 0 ] || warn "Turn them on later with: sudo systemctl enable ${enable_units[*]}"
         if [ ${#disable_units[@]} -gt 0 ]; then
             note "${disable_units[*]%.service} turned off (it would fight NetworkManager): join Wi-Fi"
             note "again from the bar after the reboot. Wired connections just work."
@@ -1547,7 +1563,8 @@ if chosen firewall; then
         pacman -Q firewalld >/dev/null 2>&1 || pacman_s firewalld
         sudo systemctl enable firewalld.service
     }
-    run "Turning on the firewall" firewall_install
+    try "Turning on the firewall" firewall_install
+    [ "$RC" = 0 ] || warn "Turn it on later with: sudo pacman -S firewalld && sudo systemctl enable firewalld"
     reboot=1
 fi
 
@@ -1576,7 +1593,8 @@ if [ "$cosmic" = 1 ] && [ ${#missing_cosmic[@]} -gt 0 ] && [ "$PACMAN" = 1 ] && 
             echo "$term" >"$terms"
         fi
     }
-    run "Making the COSMIC apps your defaults" cosmic_defaults
+    try "Making the COSMIC apps your defaults" cosmic_defaults
+    [ "$RC" = 0 ] || warn "Choose your default apps later in Tern Settings."
 fi
 
 # --- ~/.local/bin on PATH ---
