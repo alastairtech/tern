@@ -24,9 +24,12 @@ if systemctl --user -q is-active tern.service || systemctl --user -q is-active n
 fi
 
 systemctl --user reset-failed
-systemctl --user import-environment
+# Hand the login environment to systemd and D-Bus activated services. (Bare
+# `systemctl --user import-environment` is deprecated and warns on the console.)
 if hash dbus-update-activation-environment 2>/dev/null; then
-    dbus-update-activation-environment --all
+    dbus-update-activation-environment --systemd --all
+else
+    systemctl --user import-environment $(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
 fi
 
 systemctl --user --wait start tern.service
