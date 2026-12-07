@@ -6,7 +6,7 @@
 # or, from a copy of the code:  ./install.sh
 #
 # Options (through curl: ... | bash -s -- --reinstall):
-#   --reinstall   delete Tern's code, build and settings, then install it fresh
+#   --reinstall   delete Tern's code, build and settings (not the niri it built), then install it fresh
 #   --uninstall   remove Tern (not the packages, drivers or login screen it set up)
 #
 # Booted from the Arch install USB (as root), it installs Arch on a disk first (erasing it, after
@@ -199,17 +199,36 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     say "Partitioning $disk"
     umount -R /mnt 2>/dev/null || true
     [ -e /dev/mapper/root ] && cryptsetup close root
+    # Let go of whatever is still using the disk (the USB may have turned on swap, LVM volumes,
+    # RAID arrays or encrypted volumes it found there): the innermost first, then the disk is free.
+    have vgchange && vgchange -an >/dev/null 2>&1 || true
+    lsblk -lnpo NAME,TYPE "$disk" | tail -n +2 | tac | while read -r dev type; do
+        swapoff "$dev" 2>/dev/null || true
+        umount -qA "$dev" 2>/dev/null || true
+        case "$type" in
+        crypt) cryptsetup close "$dev" 2>/dev/null || true ;;
+        lvm) dmsetup remove "$dev" 2>/dev/null || true ;;
+        raid*) mdadm --stop "$dev" >/dev/null 2>&1 || true ;;
+        esac
+    done
     wipefs -af "$disk" >/dev/null
     sfdisk -q --wipe always "$disk" <<'EOF'
 label: gpt
 size=1GiB, type=uefi, name="EFI"
 type=linux, name="root"
 EOF
-    udevadm settle
     case "$disk" in
     *[0-9]) esp="${disk}p1" root_part="${disk}p2" ;;
     *) esp="${disk}1" root_part="${disk}2" ;;
     esac
+    # The kernel and udev can take a moment to show the new partitions.
+    partprobe "$disk" 2>/dev/null || true
+    udevadm settle
+    for _ in $(seq 20); do
+        [ -b "$esp" ] && [ -b "$root_part" ] && break
+        sleep 0.5
+    done
+    [ -b "$esp" ] && [ -b "$root_part" ] || die "The new partitions on $disk didn't appear. Restart the USB and run this again."
     root_dev="$root_part"
     if [ "$encrypt" = 1 ]; then
         say "Encrypting $root_part"
@@ -316,8 +335,13 @@ EOF
     # Tern, installed by this same script running as the new account inside the new system, with
     # every question answered yes and sudo without a password until it's done.
     say "Installing Tern for $name"
-    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$name" >/mnt/etc/sudoers.d/99-tern-install
-    chmod 440 /mnt/etc/sudoers.d/99-tern-install
+    # However this run ends (an error, Ctrl-C, the terminal closing), take the passwordless sudo
+    # rule off the new system again: left there, it would let the account sudo without a password.
+    nopasswd=/mnt/etc/sudoers.d/99-tern-install
+    trap 'rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh' EXIT
+    trap 'exit 130' INT TERM HUP
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$name" >"$nopasswd"
+    chmod 440 "$nopasswd"
     if [ -f "${BASH_SOURCE[0]:-}" ]; then
         install -Dm755 "${BASH_SOURCE[0]}" /mnt/var/tmp/tern-install.sh
     else
@@ -328,8 +352,8 @@ EOF
     arch-chroot /mnt su - "$name" -c \
         "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
-    rm -f /mnt/etc/sudoers.d/99-tern-install /mnt/var/tmp/tern-install.sh
-    trap - ERR
+    rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh
+    trap - ERR EXIT INT TERM HUP
     if [ "$status" -ne 0 ]; then
         warn "Arch is installed, but Tern's part stopped. Arch still starts (log in at the console as $name);"
         warn "then run:  curl -fsSL $SCRIPT_URL | bash"
@@ -446,23 +470,32 @@ have sudo || die "This installer needs sudo. Run it as root once, and it sets up
 # may use them. COSMIC default apps and ~/.config/niri are yours and stay too.
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
 conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+# (Tern's data folder and the niri it built are handled in remove_tern: a reinstall keeps niri.)
 tern_files=(
-    "$data_dir/tern"
     "$HOME/.local/bin/tern" "$HOME/.local/bin/tern-shell" "$HOME/.local/bin/tern-lock"
     "$HOME/.local/bin/tern-wallpaper" "$HOME/.local/bin/tern-settings" "$HOME/.local/bin/tern-terminal"
-    "$HOME/.local/bin/tern-session" "$HOME/.local/bin/niri-tern"
+    "$HOME/.local/bin/tern-session"
     "$conf_dir/systemd/user/tern.service" "$conf_dir/systemd/user/tern-shell.service"
     "$conf_dir/systemd/user/tern-wallpaper.service" "$conf_dir/systemd/user/tern.service.wants"
     "$data_dir/applications/tern-settings.desktop"
 )
 # The PATH line this installer adds to your shell profile, below the marker.
 path_marker="# Added by the Tern installer: its programs are in ~/.local/bin"
-profiles=("$HOME/.bash_profile" "$HOME/.zprofile" "$HOME/.profile" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish")
+profiles=("$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.zprofile" "$HOME/.profile" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish")
 tern_system_files=(/usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
     /usr/share/xdg-desktop-portal/portals/tern.portal)
-remove_tern() { # remove_tern KEEP_SETTINGS
+remove_tern() { # remove_tern KEEP_SETTINGS KEEP_NIRI
     systemctl --user disable --quiet tern-shell.service tern-wallpaper.service 2>/dev/null || true
     rm -rf "${tern_files[@]}"
+    if [ "$2" = 1 ]; then
+        # Everything in Tern's data folder but niri's code and build (about 10 minutes to redo),
+        # and the niri built from it, which the installer then updates only when niri changed.
+        if [ -d "$data_dir/tern" ]; then
+            find "$data_dir/tern" -mindepth 1 -maxdepth 1 ! -name niri -exec rm -rf {} +
+        fi
+    else
+        rm -rf "$data_dir/tern" "$HOME/.local/bin/niri-tern"
+    fi
     rm -f "$data_dir"/icons/hicolor/*/apps/tern.png
     [ "$1" = 1 ] || rm -rf "$conf_dir/tern"
     systemctl --user daemon-reload 2>/dev/null || true
@@ -476,7 +509,7 @@ if [ "$uninstall" = 1 ]; then
     ask "Uninstall Tern?" || die "Stopped: nothing was removed."
     keep=1
     ask "Remove your Tern settings too ($conf_dir/tern)?" && keep=0
-    remove_tern "$keep"
+    remove_tern "$keep" 0
     for f in "${profiles[@]}"; do
         if grep -qsF "$path_marker" "$f"; then sed -i "\\|^$path_marker\$|,+1d" "$f"; fi
     done
@@ -491,9 +524,9 @@ if [ "$uninstall" = 1 ]; then
     exit 0
 fi
 if [ "$reinstall" = 1 ]; then
-    say "Reinstalling: Tern's code, build and settings ($conf_dir/tern) are deleted first."
+    say "Reinstalling: Tern's code, build and settings ($conf_dir/tern) are deleted first (the niri it built stays)."
     ask "Go ahead?" || die "Stopped: nothing was changed."
-    remove_tern 0
+    remove_tern 0 1
     ok "Old Tern removed; installing it fresh"
     echo
 fi
@@ -710,18 +743,21 @@ if [ "$build_niri" = 1 ]; then
     fi
 fi
 
-# The login screen entry, and tern-session where login screens look for programs (they
-# usually don't search ~/.local/bin).
+# The login screen entry, and a launcher for tern-session where login screens look for programs
+# (they usually don't search ~/.local/bin). The launcher is root's own small file, not a link to
+# yours: an older install's link is replaced.
 session_file=/usr/share/wayland-sessions/tern.desktop
+launcher=/usr/local/bin/tern-session
 portal_file=/usr/share/xdg-desktop-portal/portals/tern.portal
-if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || [ ! -e /usr/local/bin/tern-session ] || ! cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null; then
+if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || ! { [ ! -L "$launcher" ] && cmp -s "$src/session/tern-session-launcher" "$launcher" 2>/dev/null; } || ! cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null; then
     say "Adding Tern to the login screen, and its permission prompts for apps (needs your password):"
     echo "    sudo install -Dm644 $src/session/tern.desktop $session_file"
-    echo "    sudo ln -sf $HOME/.local/bin/tern-session /usr/local/bin/tern-session"
+    echo "    sudo install -Dm755 $src/session/tern-session-launcher $launcher"
     echo "    sudo install -Dm644 $src/session/tern.portal $portal_file"
     if ask "Go ahead?"; then
         sudo install -Dm644 "$src/session/tern.desktop" "$session_file"
-        sudo ln -sf "$HOME/.local/bin/tern-session" /usr/local/bin/tern-session
+        sudo rm -f "$launcher" # an older install's link, which install would write through
+        sudo install -Dm755 "$src/session/tern-session-launcher" "$launcher"
         sudo install -Dm644 "$src/session/tern.portal" "$portal_file"
         "$HOME/.local/bin/tern-settings" --privacy-prompts on || true
         ok "Tern is on the login screen"
@@ -880,7 +916,17 @@ case ":$PATH:" in
     case "$(basename "${SHELL:-bash}")" in
     zsh) profile="$HOME/.zprofile" ;;
     fish) profile="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish" ;;
-    bash) profile="$HOME/.bash_profile" ;;
+    bash)
+        # The first of these bash reads at login; a new ~/.bash_profile would hide ~/.profile
+        # (and anything it loads, such as ~/.bashrc) from it.
+        profile="$HOME/.profile"
+        for f in "$HOME/.bash_profile" "$HOME/.bash_login"; do
+            if [ -f "$f" ]; then
+                profile="$f"
+                break
+            fi
+        done
+        ;;
     *) profile="$HOME/.profile" ;;
     esac
     if ! grep -qs '\.local/bin' "$profile"; then

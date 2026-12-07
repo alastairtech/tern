@@ -1,0 +1,5 @@
+#!/bin/sh
+# Installed as /usr/local/bin/tern-session, where login screens look for programs (they usually
+# don't search ~/.local/bin). It starts the tern-session of whoever is logging in, so it works for
+# every account, and it's root's file: nobody's own copy stands in the system's folder.
+exec "$HOME/.local/bin/tern-session" "$@"
