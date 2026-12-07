@@ -138,6 +138,15 @@ fn main() -> std::process::ExitCode {
         }
         _ => {}
     }
+    // The bar and panels are see-through, so their surfaces need a real alpha channel. iced
+    // takes the first plain (non-sRGB) format the driver lists, and Mesa lists a 10-bit one
+    // first, whose alpha has only 2 bits: anything from about 83% shows as solid, anything
+    // below as two-thirds, and text edges come out ragged. This Mesa option lists the usual
+    // 8-bit format first instead (other drivers ignore it).
+    if std::env::var_os("vk_wsi_force_bgra8_unorm_first").is_none() {
+        // SAFETY: nothing else is running yet (no threads have been started).
+        unsafe { std::env::set_var("vk_wsi_force_bgra8_unorm_first", "true") };
+    }
     theme::apply(&config::Config::load());
     let result = daemon(Shell::new, || "tern-shell".to_string(), Shell::update, Shell::view)
         .subscription(Shell::subscription)
