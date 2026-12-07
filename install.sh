@@ -8,12 +8,12 @@
 # Booted from the Arch install USB (as root), it installs Arch on a disk first (erasing it, after
 # asking), then Tern in the new system. Otherwise:
 # builds Tern from source and installs it for you, in ~/.local. On a minimal Arch install it
-# also offers what's missing system-wide: packages, graphics drivers, a login screen (GDM),
+# also offers what's missing system-wide: packages, graphics drivers, a login screen (ReGreet),
 # the network and Bluetooth services, and a firewall. Each asks first. Run it again any time
 # to update.
 # Environment: TERN_DIR (where the code goes, default ~/.local/share/tern/src),
 # TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps question),
-# TERN_GDM=1 or 0 (the GDM question, asked only when no login screen is set up),
+# TERN_GREETER=1 or 0 (the login screen question, asked only when none is set up),
 # TERN_FIREWALL=1 or 0 (the firewalld question, asked only when no firewall is on),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist).
 set -euo pipefail
@@ -163,7 +163,7 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     echo "    Disk:       $disk ($(lsblk -dno SIZE,MODEL "$disk" | xargs)), ERASED, ext4$([ "$encrypt" = 1 ] && echo ', encrypted')"
     echo "    Account:    $name (with sudo; root's password is locked)"
     echo "    Computer:   $host, $tz, $locale, keyboard $keymap"
-    echo "    Then:       Tern, graphics drivers, GDM login screen (with fingerprint login),"
+    echo "    Then:       Tern, graphics drivers, ReGreet login screen (with fingerprint login),"
     echo "                NetworkManager, Bluetooth, firewalld$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
     echo
     prompt confirm "Everything on $disk will be erased. Type $disk to go ahead"
@@ -199,7 +199,7 @@ EOF
     mount "$root_dev" /mnt
     mount --mkdir -o fmask=0077,dmask=0077 "$esp" /mnt/boot
 
-    # Arch itself. The rest (niri, drivers, GDM...) comes from Tern's part below.
+    # Arch itself. The rest (niri, drivers, login screen...) comes from Tern's part below.
     say "Installing Arch"
     ucode=""
     grep -q GenuineIntel /proc/cpuinfo && ucode=intel-ucode
@@ -303,7 +303,7 @@ EOF
     fi
     status=0
     arch-chroot /mnt su - "$name" -c \
-        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GDM=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
+        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
     rm -f /mnt/etc/sudoers.d/99-tern-install /mnt/var/tmp/tern-install.sh
     trap - ERR
@@ -398,7 +398,7 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
     chmod 755 "$script"
     pass=()
-    for v in TERN_YES TERN_COSMIC TERN_GDM TERN_FIREWALL; do
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
     say "Continuing as $name (sudo will ask for $name's password)"
@@ -525,8 +525,8 @@ if have pacman; then
                 for k in $kernels; do gpu_pkgs+=("$k-headers"); done
             fi
         fi
-        # Arch's driver keeps video memory across sleep, which needs these (GDM also hides
-        # Wayland sessions, Tern included, without them).
+        # Arch's driver keeps video memory across sleep, which needs these (and GDM, if that's
+        # the login screen, hides Wayland sessions, Tern included, without them).
         for u in nvidia-suspend nvidia-hibernate nvidia-resume; do
             systemctl is-enabled -q "$u.service" 2>/dev/null || gpu_units+=("$u.service")
         done
@@ -598,32 +598,45 @@ if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || [ ! -e /u
 fi
 
 # --- a login screen --------------------------------------------------------------------------
-# A minimal install has no login screen (display manager), so offer GDM: it lists Tern from the
-# session file above, and offers fingerprint login alongside the password (through fprintd).
-# A login screen that's already set up is left alone.
+# A minimal install has no login screen (display manager), so offer greetd with ReGreet: a small
+# GTK login screen shown by cage (a kiosk compositor), with no desktop environment behind it.
+# It lists Tern from the session file above. Fingerprint login goes through greetd's PAM stack:
+# touch the sensor, or type the password after 10 seconds (or right away with no finger
+# enrolled). A login screen that's already set up is left alone.
 dm_link=/etc/systemd/system/display-manager.service
-gdm=0
+greeter_pkgs=(greetd greetd-regreet cage fprintd)
+# GTK needs at least one font; a minimal install may have none.
+[ -n "$(fc-list 2>/dev/null | head -1)" ] || greeter_pkgs+=(noto-fonts)
+greeter=0
 if [ -e "$dm_link" ]; then
     ok "Login screen: $(basename "$(readlink -f "$dm_link")" .service)"
 elif have pacman; then
     say "No login screen (display manager) is set up, so you'd only get a text console at boot."
-    echo "    sudo pacman -S --needed gdm fprintd"
-    echo "    sudo systemctl enable gdm.service"
-    if [ -n "${TERN_GDM:-}" ]; then
-        gdm="$TERN_GDM"
-    elif ask "Install GDM as the login screen (with fprintd, for fingerprint login)?"; then
-        gdm=1
+    echo "    sudo pacman -S --needed ${greeter_pkgs[*]}"
+    echo "    /etc/greetd/config.toml: ReGreet in cage; /etc/pam.d/greetd: fingerprint first"
+    echo "    sudo systemctl enable greetd.service"
+    if [ -n "${TERN_GREETER:-${TERN_GDM:-}}" ]; then
+        greeter="${TERN_GREETER:-${TERN_GDM:-}}"
+    elif ask "Install greetd with ReGreet as the login screen (with fingerprint login)?"; then
+        greeter=1
     fi
-    if [ "$gdm" = 1 ]; then
-        pacman_s gdm fprintd
-        sudo systemctl enable gdm.service
-        ok "GDM is the login screen from the next boot"
+    if [ "$greeter" = 1 ]; then
+        pacman_s "${greeter_pkgs[@]}"
+        printf '%s\n' '[terminal]' 'vt = 1' '' '[default_session]' \
+            'command = "cage -s -mlast -- regreet"' 'user = "greeter"' |
+            sudo tee /etc/greetd/config.toml >/dev/null
+        # pam_fprintd before the password; it moves on at once when no finger is enrolled.
+        if ! grep -q pam_fprintd /etc/pam.d/greetd 2>/dev/null; then
+            sudo sed -i -E '0,/^auth[[:space:]]+include/s//auth       sufficient   pam_fprintd.so max-tries=1 timeout=10\n&/' /etc/pam.d/greetd
+        fi
+        sudo systemctl enable greetd.service
+        ok "ReGreet is the login screen from the next boot"
         reboot=1
     else
         warn "Skipped: without a login screen, start Tern from the console with:  tern-session"
     fi
 else
-    warn "No login screen (display manager) is set up. Install and enable one (GDM, SDDM, greetd...)"
+    warn "No login screen (display manager) is set up. Install and enable one (greetd, GDM, SDDM...)"
     warn "to log in to Tern, or start it from the console with:  tern-session"
 fi
 
@@ -731,9 +744,9 @@ esac
 
 echo
 bold "Tern is installed."
-if [ "$gdm" = 1 ]; then
+if [ "$greeter" = 1 ]; then
     echo "  • For fingerprint login, enroll a finger first with:  fprintd-enroll"
-    echo "  • Reboot, choose \"Tern\" from the gear button on the login screen, and log in."
+    echo "  • Reboot, choose \"Tern\" in the session list on the login screen, and log in."
 elif [ "$reboot" = 1 ]; then
     echo "  • Reboot, pick \"Tern\" on the login screen, and log in."
 else
