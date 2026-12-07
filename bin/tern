@@ -95,8 +95,16 @@ install_files() {
     install -Dm644 "$REPO/session/tern-shell.service" "$UNITS/tern-shell.service"
     install -Dm644 "$REPO/session/tern-wallpaper.service" "$UNITS/tern-wallpaper.service"
     gen_niri_config
-    systemctl --user daemon-reload
-    systemctl --user enable --quiet tern-shell.service tern-wallpaper.service
+    if systemctl --user show-environment >/dev/null 2>&1; then
+        systemctl --user daemon-reload
+        systemctl --user enable --quiet tern-shell.service tern-wallpaper.service
+    else
+        # No user session to ask (installed from the Arch USB into the new system): enable them
+        # as systemctl would, by linking them into what tern.service pulls in (WantedBy=).
+        mkdir -p "$UNITS/tern.service.wants"
+        ln -sf "$UNITS/tern-shell.service" "$UNITS/tern.service.wants/tern-shell.service"
+        ln -sf "$UNITS/tern-wallpaper.service" "$UNITS/tern.service.wants/tern-wallpaper.service"
+    fi
     if ! cmp -s "$REPO/session/tern.desktop" "$SESSION_FILE" 2>/dev/null; then
         warn "The login screen entry is missing or out of date. Install it once with:"
         echo "    sudo install -Dm644 $REPO/session/tern.desktop $SESSION_FILE"
