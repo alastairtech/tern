@@ -153,6 +153,7 @@ impl UniBar {
                     switcher_super_q: old.switcher_super_q,
                     switcher_wallpaper: old.switcher_wallpaper,
                     switcher_panel_opacity: old.switcher_panel_opacity,
+                    switcher_card_opacity: old.switcher_card_opacity,
                     switcher_panel_width: old.switcher_panel_width,
                     switcher_anim_ms: old.switcher_anim_ms,
                     switcher_hidden_apps: old.switcher_hidden_apps.clone(),

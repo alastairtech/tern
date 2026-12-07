@@ -394,6 +394,9 @@ pub struct Config {
     pub switcher_wallpaper: bool,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
     pub switcher_panel_opacity: u32,
+    /// How strongly the overview's window cards are shaded in the accent colour, in percent
+    /// (the selected card a little more).
+    pub switcher_card_opacity: u32,
     /// The overview's side panel's share of the screen width, in percent (20 to 50).
     pub switcher_panel_width: u32,
     /// How long the overview takes to open and close (ms): windows zoom between their place on
@@ -461,6 +464,7 @@ impl Default for Config {
             switcher_super_q: true,
             switcher_wallpaper: false,
             switcher_panel_opacity: 95,
+            switcher_card_opacity: 20,
             switcher_panel_width: 40,
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),

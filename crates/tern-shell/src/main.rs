@@ -240,6 +240,13 @@ struct Shell {
     /// Where the first window picture in the grid starts, down from the overview's top (set
     /// while laying the grid out), to line the workspace previews up with it.
     sw_grid_top: std::cell::Cell<f32>,
+    /// The grid's area as last drawn, while it fits without scrolling (cards' places are worked
+    /// out from it, to move the rest into the space a closed window leaves).
+    sw_grid_size: std::cell::Cell<Option<iced::Size>>,
+    /// Cards sliding into new places after a window was closed: when, and where each started.
+    sw_reflow: Option<(Instant, HashMap<u32, iced::Rectangle>)>,
+    /// Closed windows' cards fading out where they were.
+    sw_fading: Vec<Fading>,
     /// Window pictures, when the compositor can capture windows.
     capture: Option<capture::Capture>,
     thumbs: std::collections::HashMap<u32, capture::Thumb>,
@@ -600,6 +607,48 @@ fn app_icon<'a>(apps: &[App], app_id: &str, px: f32) -> Element<'a, Message> {
         Some(p) => image(p).width(px).height(px).into(),
         None => text("▣").size(px * 0.75).color(theme::ACCENT2).into(),
     }
+}
+
+/// How long a closed window's card fades and the rest slide into its space.
+const SW_REFLOW: Duration = Duration::from_millis(260);
+
+/// A closed window's card fading out in the overview: when it started, where it was (in the
+/// grid's area), and its picture.
+struct Fading {
+    at: Instant,
+    rect: iced::Rectangle,
+    thumb: Option<iced::widget::image::Handle>,
+}
+
+/// Where each of `n` cards sits in a grid area of `size` (rows centred both ways), or `None`
+/// when they don't fit and the grid scrolls.
+fn switcher_rects(n: usize, size: iced::Size, aspect: f32) -> Option<Vec<iced::Rectangle>> {
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    let (cols, pw, ph) = switcher_layout(n, size.width, size.height, aspect);
+    let (cw, ch) = (pw + SW_CARD_X, ph + SW_CARD_Y);
+    let rows = n.div_ceil(cols);
+    let used = rows as f32 * ch + (rows as f32 - 1.0) * SW_GAP;
+    if used > size.height + 1.0 {
+        return None;
+    }
+    let top = (size.height - used) / 2.0;
+    Some(
+        (0..n)
+            .map(|i| {
+                let (r, c) = (i / cols, i % cols);
+                let k = (n - r * cols).min(cols) as f32;
+                let left = (size.width - (k * cw + (k - 1.0) * SW_GAP)) / 2.0;
+                iced::Rectangle { x: left + c as f32 * (cw + SW_GAP), y: top + r as f32 * (ch + SW_GAP), width: cw, height: ch }
+            })
+            .collect(),
+    )
+}
+
+/// Ease out (cubic), for `t` from 0 to 1.
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
 /// A place in the overview's column of workspaces.
@@ -1170,6 +1219,10 @@ impl Shell {
                 if self.sw_leaving.is_some_and(|t| t.elapsed() >= self.sw_anim_len()) {
                     return self.sw_finish_close();
                 }
+                if self.sw_reflow.as_ref().is_some_and(|(t, _)| t.elapsed() >= SW_REFLOW) {
+                    self.sw_reflow = None;
+                }
+                self.sw_fading.retain(|f| f.at.elapsed() < SW_REFLOW);
                 // the workspace previews slide toward where they're going
                 let now = Instant::now();
                 let dt = self.sw_slide_at.map_or(0.016, |t| (now - t).as_secs_f32()).min(0.05);
@@ -2014,7 +2067,16 @@ impl Shell {
             }
             Message::SwitcherCloseWindow(i) => {
                 if i < self.sw_list.len() {
+                    // where the cards are now (part way through a slide, if one is going)
+                    let before = self.sw_card_rects_now();
                     let w = self.sw_list.remove(i);
+                    if let Some(before) = before.filter(|_| self.sw_anim_on() && self.sw_leaving.is_none()) {
+                        let now = Instant::now();
+                        if let Some(&rect) = before.get(&w.id) {
+                            self.sw_fading.push(Fading { at: now, rect, thumb: self.thumbs.get(&w.id).map(|t| t.handle.clone()) });
+                        }
+                        self.sw_reflow = Some((now, before));
+                    }
                     self.sw_closing.insert(w.id);
                     if let Some(t) = &self.toplevels {
                         t.close(w.id);
@@ -3045,6 +3107,8 @@ impl Shell {
         self.sw_cycled = false;
         self.sw_super_tap = self.config.overview_on_super && config::super_tap_bound();
         self.sw_closing.clear();
+        self.sw_reflow = None;
+        self.sw_fading.clear();
         self.sw_list = self.windows.iter().filter(|w| !self.config.switcher_hidden_apps.contains(&w.app_id)).cloned().collect();
         self.sw_from = self.windows.iter().find(|w| w.activated).map(|w| w.id);
         let n = self.sw_list.len();
@@ -3121,7 +3185,30 @@ impl Shell {
 
     /// The overview is opening or closing (or waiting to open), so frames are needed.
     fn sw_animating(&self) -> bool {
-        self.switcher.is_some() && (self.sw_anim_at.is_some() || self.sw_leaving.is_some() || (self.sw_opened && self.sw_open_at.is_some()) || self.sw_sliding())
+        self.switcher.is_some()
+            && (self.sw_anim_at.is_some() || self.sw_leaving.is_some() || (self.sw_opened && self.sw_open_at.is_some()) || self.sw_sliding() || self.sw_reflow.is_some() || !self.sw_fading.is_empty())
+    }
+
+    /// The cards' shape: the windows' own when there are pictures of them, else a typical one.
+    fn sw_aspect(&self) -> f32 {
+        let shapes: Vec<f32> = self.sw_list.iter().filter_map(|w| self.thumbs.get(&w.id)).map(|t| t.width as f32 / t.height.max(1) as f32).collect();
+        if shapes.is_empty() { 16.0 / 10.0 } else { (shapes.iter().sum::<f32>() / shapes.len() as f32).clamp(1.0, 2.4) }
+    }
+
+    /// Where each card is drawn just now, by window: in its place, or part way into it.
+    fn sw_card_rects_now(&self) -> Option<HashMap<u32, iced::Rectangle>> {
+        let size = self.sw_grid_size.get()?;
+        let rects = switcher_rects(self.sw_list.len(), size, self.sw_aspect())?;
+        Some(self.sw_list.iter().zip(rects).map(|(w, to)| (w.id, self.sw_reflow_rect(w.id, to).unwrap_or(to))).collect())
+    }
+
+    /// Where a card sliding into `to` is now, while the cards move after a close.
+    fn sw_reflow_rect(&self, id: u32, to: iced::Rectangle) -> Option<iced::Rectangle> {
+        let (at, from) = self.sw_reflow.as_ref()?;
+        let f = from.get(&id)?;
+        let e = ease_out(at.elapsed().as_secs_f32() / SW_REFLOW.as_secs_f32());
+        let lerp = |a: f32, b: f32| a + (b - a) * e;
+        Some(iced::Rectangle { x: lerp(f.x, to.x), y: lerp(f.y, to.y), width: lerp(f.width, to.width), height: lerp(f.height, to.height) })
     }
 
     /// Where a workspace preview is going: out under the pointer, and all of them during a drag.
@@ -3599,12 +3686,12 @@ impl Shell {
         let label = |t: String, c: Color| text(t).font(theme::mono()).size(theme::SIZE - 1.0).color(fade(c));
         let mut counts = row![].spacing(10).align_y(Alignment::Center);
         if spaces > 0 {
-            counts = counts.push(label(plural(spaces, "Workspace", "Workspaces"), theme::TEXT)).push(label("|".into(), theme::DIM));
+            counts = counts.push(label(plural(spaces, "Workspace", "Workspaces"), theme::PANEL)).push(label("|".into(), Color { a: 0.55, ..theme::PANEL }));
         }
-        counts = counts.push(label(windows, theme::TEXT));
-        // a pill, so it reads on any wallpaper
-        let pill_bg = fade(Color { a: 0.82, ..theme::PANEL });
-        let pill_line = fade(theme::LINE);
+        counts = counts.push(label(windows, theme::PANEL));
+        // an accent pill with dark text, so it reads on any wallpaper
+        let pill_bg = fade(Color { a: 0.92, ..theme::accent() });
+        let pill_line = fade(Color { a: 0.4, ..theme::PANEL });
         let heading = container(counts)
             .padding([SW_PILL_Y, 12.0])
             .style(move |_| container::Style {
@@ -3839,12 +3926,12 @@ impl Shell {
 
     fn switcher_grid(&self, size: iced::Size) -> Element<'_, Message> {
         let n = self.sw_list.len();
+        let aspect = self.sw_aspect();
+        let rects = switcher_rects(n, size, aspect);
+        self.sw_grid_size.set(rects.is_some().then_some(size));
         if n == 0 {
-            return Space::new().into();
+            return self.sw_with_fading(Space::new().width(Length::Fill).height(Length::Fill).into());
         }
-        // the windows' own shape when there are pictures of them, else a typical one
-        let shapes: Vec<f32> = self.sw_list.iter().filter_map(|w| self.thumbs.get(&w.id)).map(|t| t.width as f32 / t.height.max(1) as f32).collect();
-        let aspect = if shapes.is_empty() { 16.0 / 10.0 } else { (shapes.iter().sum::<f32>() / shapes.len() as f32).clamp(1.0, 2.4) };
         let (cols, pw, ph) = switcher_layout(n, size.width, size.height, aspect);
         // pictures at the cards' size (a little over, to stay sharp on scaled screens)
         if let Some(c) = &self.capture {
@@ -3856,7 +3943,17 @@ impl Shell {
         for (r, chunk) in self.sw_list.chunks(cols).enumerate() {
             let mut line = row![].spacing(SW_GAP);
             for (c, w) in chunk.iter().enumerate() {
-                line = line.push(self.window_card(r * cols + c, w, pw, ph, p));
+                let i = r * cols + c;
+                let card = self.window_card(i, w, pw, ph, p);
+                // sliding into its place after a window was closed (not while zooming)
+                let now = rects.as_ref().and_then(|rs| rs.get(i)).filter(|_| p >= 1.0).and_then(|&to| Some((to, self.sw_reflow_rect(w.id, to)?)));
+                line = line.push(match now {
+                    Some((to, at)) => {
+                        let shift = iced::Vector::new(at.center_x() - to.center_x(), at.center_y() - to.center_y());
+                        iced::widget::float(card).scale(at.width / to.width).translate(move |_, _| shift).into()
+                    }
+                    None => card,
+                });
             }
             grid = grid.push(line);
         }
@@ -3870,8 +3967,36 @@ impl Shell {
             scrollable(grid).height(Length::Fill).into()
         } else {
             // centred in the space, top to bottom
-            container(grid).center_y(Length::Fill).width(Length::Fill).into()
+            self.sw_with_fading(container(grid).center_y(Length::Fill).width(Length::Fill).into())
         }
+    }
+
+    /// The grid with the cards of windows just closed fading (and shrinking a little) on top.
+    fn sw_with_fading<'a>(&'a self, grid: Element<'a, Message>) -> Element<'a, Message> {
+        if self.sw_fading.is_empty() {
+            return grid;
+        }
+        let mut layers = stack![grid].width(Length::Fill).height(Length::Fill);
+        for f in &self.sw_fading {
+            let e = ease_out(f.at.elapsed().as_secs_f32() / SW_REFLOW.as_secs_f32());
+            let a = 1.0 - e;
+            let s = 1.0 - 0.1 * e;
+            // the picture's part of the card, scaled about its middle
+            let (pw, ph) = (f.rect.width - SW_CARD_X, f.rect.height - SW_CARD_Y);
+            let (cx, cy) = (f.rect.x + SW_CARD_PAD + pw / 2.0, f.rect.y + SW_CARD_PAD + ph / 2.0);
+            let (w, h) = (pw * s, ph * s);
+            let inner: Element<'_, Message> = match &f.thumb {
+                Some(t) => image(t.clone()).content_fit(iced::ContentFit::Contain).opacity(a).width(Length::Fill).height(Length::Fill).into(),
+                None => Space::new().into(),
+            };
+            let ghost = container(inner).width(w).height(h).clip(true).style(move |_| container::Style {
+                background: Some(Color { a: theme::SURFACE.a * a, ..theme::SURFACE }.into()),
+                border: Border { color: Color { a: theme::LINE.a * a, ..theme::LINE }, width: 1.0, radius: 6.0.into() },
+                ..Default::default()
+            });
+            layers = layers.push(iced::widget::pin(ghost).x(cx - w / 2.0).y(cy - h / 2.0));
+        }
+        layers.into()
     }
 
     /// A window's picture in the grid, moved and scaled toward where the window is on the screen
@@ -3983,17 +4108,17 @@ impl Shell {
         let chars = ((pw / 7.5) as usize).max(12);
         let card = column![
             preview,
-            text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(if selected { theme::accent() } else { theme::TEXT })),
-            text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::DIM)),
+            text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(Color::WHITE)),
+            text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::TEXT)),
         ]
         .spacing(6);
+        // the whole card shaded in the accent (as strongly as the Overview settings say); the
+        // selected one more, and the window you came from a little more than the rest
+        let base = self.config.switcher_card_opacity.min(100) as f32 / 100.0;
+        let shade = (base + if selected { 0.15 } else if focused { 0.06 } else { 0.0 }).min(1.0);
+        let box_colour = Color { a: shade * p, ..theme::accent() };
         mouse_area(container(card).padding(SW_CARD_PAD).width(pw + SW_CARD_X).style(move |_| container::Style {
-            background: match (selected, focused) {
-                (true, true) => Some(Color { a: 0.22 * p, ..theme::ACCENT2 }.into()),
-                (false, true) => Some(Color { a: 0.12 * p, ..theme::ACCENT2 }.into()),
-                (true, false) => Some(Color { a: 0.08 * p, ..theme::accent() }.into()),
-                (false, false) => None,
-            },
+            background: Some(box_colour.into()),
             border: Border { color: if selected { fade(theme::accent()) } else { Color::TRANSPARENT }, width: 1.5, radius: 10.0.into() },
             ..Default::default()
         }))

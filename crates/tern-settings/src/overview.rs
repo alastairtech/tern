@@ -20,6 +20,8 @@ pub enum Msg {
     Wallpaper(bool),
     /// The panel opacity slider moved; saved on release.
     PanelOpacity(f32),
+    /// The window card shading slider moved; saved on release.
+    CardOpacity(f32),
     PanelWidth(u32),
     /// The animation slider moved; saved on release.
     Anim(f32),
@@ -86,6 +88,10 @@ pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
             c.switcher_panel_opacity = v.round().clamp(0.0, 100.0) as u32;
             return false;
         }
+        Msg::CardOpacity(v) => {
+            c.switcher_card_opacity = v.round().clamp(0.0, 100.0) as u32;
+            return false;
+        }
         Msg::Save => {}
         Msg::Reset => {
             let d = Config::default();
@@ -96,6 +102,7 @@ pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
             c.switcher_super_q = d.switcher_super_q;
             c.switcher_wallpaper = d.switcher_wallpaper;
             c.switcher_panel_opacity = d.switcher_panel_opacity;
+            c.switcher_card_opacity = d.switcher_card_opacity;
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_anim_ms = d.switcher_anim_ms;
             c.panel_cards = d.panel_cards;
@@ -178,6 +185,11 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
         ui::divider(),
         ui::slider_row("Side panel opacity", c.switcher_panel_opacity, 0.0..=100.0, " %", |x| m(Msg::PanelOpacity(x)), m(Msg::Save)),
         text("The panel with notifications, what's playing and quick settings. Lower lets the background show through; its cards stay solid")
+            .size(ui::SIZE - 2.0)
+            .color(ui::DIM),
+        ui::divider(),
+        ui::slider_row("Window card shading", c.switcher_card_opacity, 0.0..=100.0, " %", |x| m(Msg::CardOpacity(x)), m(Msg::Save)),
+        text("How strongly each window's card is shaded in your accent colour, behind its name and title. Higher reads better over a busy background; the selected card is a little stronger")
             .size(ui::SIZE - 2.0)
             .color(ui::DIM),
         ui::divider(),
