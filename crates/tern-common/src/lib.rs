@@ -21,6 +21,13 @@ pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+/// Made by tern-lock once every output shows the lock screen, removed when it unlocks.
+/// tern-shell waits for it before letting the computer sleep, so waking never shows the desktop.
+pub fn lock_ready_file() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    dir.join("tern-lock.ready")
+}
+
 /// Parse a hex colour: `#rrggbb`, `rrggbb`, `#rgb` or `rgb`.
 pub fn parse_hex(s: &str) -> Option<u32> {
     let h = s.trim().trim_start_matches('#');

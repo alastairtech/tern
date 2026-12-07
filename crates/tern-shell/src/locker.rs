@@ -31,8 +31,6 @@ pub fn session_path(id: &str) -> String {
     out
 }
 
-/// Emits `()` whenever the session should lock: logind's Lock signal for our graphical session,
-/// or PrepareForSleep(true). Watches with dbus-monitor; quietly does nothing without it.
 /// Why logind wants the screen locked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -42,6 +40,10 @@ pub enum Reason {
     Sleep,
 }
 
+/// Emits a [`Reason`] whenever the session should lock: logind's Lock signal for our graphical
+/// session, or PrepareForSleep(true). Before sleep it holds logind off until tern-lock has drawn
+/// (in the Tern session, with "lock before suspend" on). Watches with dbus-monitor; quietly does
+/// nothing without it.
 pub fn watch() -> impl iced::futures::Stream<Item = Reason> {
     iced::stream::channel(4, async |mut out| {
         let session = tokio::process::Command::new("loginctl")
@@ -67,6 +69,10 @@ pub fn watch() -> impl iced::futures::Stream<Item = Reason> {
             return std::future::pending().await;
         };
         let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        // logind waits for this (up to InhibitDelayMaxSec) before sleeping, so the lock screen
+        // can be drawn first: otherwise waking shows the desktop until tern-lock catches up
+        let bus = zbus::Connection::system().await.ok();
+        let mut inhibitor = inhibit(bus.as_ref()).await;
         let mut sleeping = false;
         while let Ok(Some(line)) = lines.next_line().await {
             if line.starts_with("signal ") {
@@ -77,11 +83,69 @@ pub fn watch() -> impl iced::futures::Stream<Item = Reason> {
                 }
             } else if sleeping && line.trim() == "boolean true" {
                 sleeping = false;
+                if tern_session().await && tern_common::power::Power::load().lock_before_suspend {
+                    lock_and_wait().await;
+                }
+                // let the computer sleep
+                inhibitor = None;
                 let _ = out.send(Reason::Sleep).await;
+            } else if sleeping && line.trim() == "boolean false" {
+                // awake again: hold off the next sleep too
+                sleeping = false;
+                if inhibitor.is_none() {
+                    inhibitor = inhibit(bus.as_ref()).await;
+                }
             }
         }
+        drop(inhibitor);
         std::future::pending::<()>().await
     })
+}
+
+/// Ask logind to delay sleep until the returned fd is closed. Only in the Tern session.
+async fn inhibit(bus: Option<&zbus::Connection>) -> Option<zbus::zvariant::OwnedFd> {
+    if !tern_session().await {
+        return None;
+    }
+    let reply = bus?
+        .call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "Inhibit",
+            &("sleep", "Tern", "Showing the lock screen before sleeping", "delay"),
+        )
+        .await;
+    match reply.and_then(|r| r.body().deserialize::<zbus::zvariant::OwnedFd>()) {
+        Ok(fd) => Some(fd),
+        Err(e) => {
+            eprintln!("tern-shell: can't delay sleep to lock first: {e}");
+            None
+        }
+    }
+}
+
+async fn tern_session() -> bool {
+    tokio::process::Command::new("systemctl").args(["--user", "-q", "is-active", "tern.service"]).status().await.is_ok_and(|s| s.success())
+}
+
+/// Start tern-lock unless it is up, and wait until it covers every output (or give up after a
+/// few seconds, inside logind's default 5 s delay).
+async fn lock_and_wait() {
+    let ready = tern_common::lock_ready_file();
+    let running = tokio::process::Command::new("pgrep").args(["-u", &uid(), "-x", "tern-lock"]).output().await.is_ok_and(|o| o.status.success());
+    if !running {
+        // left by a tern-lock that died
+        let _ = std::fs::remove_file(&ready);
+        crate::spawn(&["sh", "-c", LOCK]);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while !ready.exists() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    if !ready.exists() {
+        eprintln!("tern-shell: the lock screen wasn't drawn in time; sleeping anyway");
+    }
 }
 
 fn uid() -> String {

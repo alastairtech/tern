@@ -960,7 +960,6 @@ enum Message {
     SetProfile(String),
     ProfileSet(Result<(), String>),
     FitPanelWidth(f32),
-    /// logind asked to lock, or the computer is about to sleep.
     /// logind wants the screen locked (asked, or before sleep).
     LockSession(locker::Reason),
     Idle(idle::Event),
@@ -1328,11 +1327,12 @@ impl Shell {
                 }
             }
             Message::CanHibernate(b) => self.can_hibernate = b,
-            Message::LockSession(reason) => {
-                if reason == locker::Reason::Sleep && !self.power_cfg.lock_before_suspend {
-                    return Task::none();
+            Message::LockSession(locker::Reason::Requested) => self.lock_now(),
+            // the watcher has already locked (and waited for the lock screen) before sleep
+            Message::LockSession(locker::Reason::Sleep) => {
+                if self.power_cfg.lock_before_suspend {
+                    self.time_after_lock();
                 }
-                self.lock_now();
             }
             Message::Idle(idle::Event::Ready(h)) => {
                 self.idle = Some(h);
@@ -3035,6 +3035,11 @@ impl Shell {
     /// Lock now (the lock screen starts unless it is up), and time turning the displays off after it.
     fn lock_now(&self) {
         spawn(&["sh", "-c", locker::LOCK]);
+        self.time_after_lock();
+    }
+
+    /// Time turning the displays off after the lock screen starts.
+    fn time_after_lock(&self) {
         if let Some(h) = &self.idle {
             h.rearm(idle::Kind::AfterLock, self.power_cfg.idle(self.on_battery).monitors_off_after_lock);
         }

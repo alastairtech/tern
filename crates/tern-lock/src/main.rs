@@ -38,7 +38,10 @@ fn rgb(v: u32) -> Color {
 }
 
 pub fn main() -> Result<(), iced_sessionlock::Error> {
-    application(Lock::new, Lock::update, Lock::view).subscription(Lock::subscription).style(Lock::style).run()
+    let _ = std::fs::remove_file(tern_common::lock_ready_file());
+    let result = application(Lock::new, Lock::update, Lock::view).subscription(Lock::subscription).style(Lock::style).run();
+    let _ = std::fs::remove_file(tern_common::lock_ready_file());
+    result
 }
 
 struct Lock {
@@ -60,6 +63,11 @@ struct Lock {
     background: Background,
     /// Darkening over the background, 0–0.9.
     dim: f32,
+    /// Lock surfaces (one per output) that have opened, and those drawn at least once.
+    opened: std::collections::HashSet<iced::window::Id>,
+    drawn: std::collections::HashSet<iced::window::Id>,
+    /// The ready file is written (see `tern_common::lock_ready_file`).
+    ready: bool,
 }
 
 /// What is behind the clock (from ~/.config/tern/wallpaper.toml).
@@ -104,6 +112,10 @@ enum Message {
     Checked(Result<(), String>),
     Prepared(Option<std::path::PathBuf>),
     Finger(fingerprint::Event),
+    Opened(iced::window::Id),
+    Drawn(iced::window::Id),
+    /// A moment after every output drew: the compositor has shown it by now.
+    Ready,
 }
 
 /// Ask PAM whether `password` is `user`'s. Uses the `tern-lock` PAM service if it is
@@ -135,6 +147,9 @@ impl Lock {
             finger_on: tern_common::account::Settings::load().fingerprint_unlock,
             background: Background::Colour(PANEL),
             dim: 0.0,
+            opened: Default::default(),
+            drawn: Default::default(),
+            ready: false,
         };
         let mut lock = lock;
         if let Some(me) = tern_common::account::me() {
@@ -157,6 +172,10 @@ impl Lock {
         (lock, task)
     }
 
+    fn all_drawn(&self) -> bool {
+        !self.opened.is_empty() && self.opened.iter().all(|id| self.drawn.contains(id))
+    }
+
     fn style(&self, _: &iced::Theme) -> iced::theme::Style {
         iced::theme::Style { background_color: PANEL, text_color: TEXT }
     }
@@ -166,6 +185,12 @@ impl Lock {
         Subscription::batch([
             finger,
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
+            // when the lock screen is on every output, so tern-shell can let the computer sleep
+            iced::event::listen_raw(|event, _status, id| match event {
+                Event::Window(iced::window::Event::Opened { .. }) => Some(Message::Opened(id)),
+                Event::Window(iced::window::Event::RedrawRequested(_)) => Some(Message::Drawn(id)),
+                _ => None,
+            }),
             // keys straight from the keyboard, so typing works whichever output has focus
             iced::event::listen_with(|event, _status, _id| match event {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, text, modifiers, .. }) => {
@@ -180,6 +205,20 @@ impl Lock {
         use keyboard::key::Named;
         match message {
             Message::Tick => {}
+            Message::Opened(id) => {
+                self.opened.insert(id);
+            }
+            Message::Drawn(id) => {
+                if !self.ready && self.drawn.insert(id) && self.all_drawn() {
+                    return Task::perform(tokio::time::sleep(Duration::from_millis(150)), |_| Message::Ready);
+                }
+            }
+            Message::Ready => {
+                if !self.ready && self.all_drawn() {
+                    self.ready = true;
+                    let _ = std::fs::write(tern_common::lock_ready_file(), b"");
+                }
+            }
             Message::Prepared(file) => {
                 if let Background::Image(slot, _) = &mut self.background {
                     *slot = file;
@@ -246,7 +285,9 @@ impl Lock {
                     e => self.finger = Some(e),
                 }
             }
-            Message::UnLock => {}
+            Message::UnLock => {
+                let _ = std::fs::remove_file(tern_common::lock_ready_file());
+            }
         }
         Task::none()
     }
