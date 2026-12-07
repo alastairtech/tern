@@ -19,6 +19,7 @@
 # TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps question),
 # TERN_GREETER=1 or 0 (the login screen question, asked only when none is set up),
 # TERN_FIREWALL=1 or 0 (the firewalld question, asked only when no firewall is on),
+# TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
 # TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options).
 set -euo pipefail
@@ -186,7 +187,7 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     echo "    Account:    $name (with sudo; root's password is locked)"
     echo "    Computer:   $host, $tz, $locale, keyboard $keymap"
     echo "    Then:       Tern, graphics drivers, ReGreet login screen (with fingerprint login),"
-    echo "                NetworkManager, Bluetooth, firewalld$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
+    echo "                the latest niri, NetworkManager, Bluetooth, firewalld$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
     echo
     prompt confirm "Everything on $disk will be erased. Type $disk to go ahead"
     [ "$confirm" = "$disk" ] || die "Stopped: nothing was changed."
@@ -325,7 +326,7 @@ EOF
     fi
     status=0
     arch-chroot /mnt su - "$name" -c \
-        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
+        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
     rm -f /mnt/etc/sudoers.d/99-tern-install /mnt/var/tmp/tern-install.sh
     trap - ERR
@@ -422,7 +423,7 @@ if [ "$(id -u)" -eq 0 ]; then
     chmod 755 "$script"
     pass=()
     TERN_REINSTALL="$reinstall" TERN_UNINSTALL="$uninstall"
-    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_REINSTALL TERN_UNINSTALL; do
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_REINSTALL TERN_UNINSTALL; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
     say "Continuing as $name (sudo will ask for $name's password)"
@@ -454,6 +455,9 @@ tern_files=(
     "$conf_dir/systemd/user/tern-wallpaper.service" "$conf_dir/systemd/user/tern.service.wants"
     "$data_dir/applications/tern-settings.desktop"
 )
+# The PATH line this installer adds to your shell profile, below the marker.
+path_marker="# Added by the Tern installer: its programs are in ~/.local/bin"
+profiles=("$HOME/.bash_profile" "$HOME/.zprofile" "$HOME/.profile" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish")
 tern_system_files=(/usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
     /usr/share/xdg-desktop-portal/portals/tern.portal)
 remove_tern() { # remove_tern KEEP_SETTINGS
@@ -473,6 +477,9 @@ if [ "$uninstall" = 1 ]; then
     keep=1
     ask "Remove your Tern settings too ($conf_dir/tern)?" && keep=0
     remove_tern "$keep"
+    for f in "${profiles[@]}"; do
+        if grep -qsF "$path_marker" "$f"; then sed -i "\\|^$path_marker\$|,+1d" "$f"; fi
+    done
     present=()
     for f in "${tern_system_files[@]}"; do
         if [ -e "$f" ] || [ -L "$f" ]; then present+=("$f"); fi
@@ -653,6 +660,56 @@ fi
 say "Building and installing (the first build takes a few minutes)"
 "$src/bin/tern" update --force
 
+# --- the latest niri --------------------------------------------------------------------------
+# Live window previews in the overview and switcher need window capture, which niri's main
+# branch has and the released niri doesn't yet. Build it (into ~/.local/bin/niri-tern) for the
+# Tern session only; the system's niri stays for everything else. Run again, this pulls niri's
+# latest and rebuilds when it changed. ~/Projects/niri, if you have one, is used as it is.
+niri_src="${NIRI_SRC:-}"
+if [ -z "$niri_src" ]; then
+    niri_src="$HOME/Projects/niri"
+    [ -d "$niri_src" ] || niri_src="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
+fi
+niri_tern="$HOME/.local/bin/niri-tern"
+build_niri=0
+if [ -n "${TERN_NIRI:-}" ]; then
+    build_niri="$TERN_NIRI"
+elif [ -x "$niri_tern" ]; then
+    build_niri=1 # built before: keep it current
+else
+    echo "Tern can build the latest niri for live window previews in the overview and switcher"
+    echo "(the released niri shows app icons there instead). It takes about 10 minutes."
+    ask "Build the latest niri?" && build_niri=1
+fi
+if [ "$build_niri" = 1 ]; then
+    rebuild=0
+    if [ -d "$niri_src/.git" ]; then
+        before=$(git -C "$niri_src" rev-parse HEAD)
+        if [ "$niri_src" != "$HOME/Projects/niri" ]; then
+            git -C "$niri_src" pull -q --ff-only || warn "Couldn't update niri's code; building what's there"
+        fi
+        [ "$(git -C "$niri_src" rev-parse HEAD)" != "$before" ] && rebuild=1
+    else
+        say "Downloading niri to $niri_src"
+        git clone -q --depth 1 https://github.com/niri-wm/niri.git "$niri_src"
+        rebuild=1
+    fi
+    [ -x "$niri_tern" ] || rebuild=1
+    if [ "$rebuild" = 1 ]; then
+        # PipeWire's Rust bindings are generated with libclang
+        if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null && have pacman; then
+            pacman_s clang
+        fi
+        if NIRI_SRC="$niri_src" "$src/bin/tern" niri; then
+            ok "The Tern session uses niri from $niri_src from your next login"
+        else
+            warn "Building niri didn't work, so Tern keeps the system's niri (app icons, not window previews)."
+        fi
+    else
+        ok "niri for Tern is up to date ($("$niri_tern" --version 2>/dev/null))"
+    fi
+fi
+
 # The login screen entry, and tern-session where login screens look for programs (they
 # usually don't search ~/.local/bin).
 session_file=/usr/share/wayland-sessions/tern.desktop
@@ -813,9 +870,29 @@ if [ "$cosmic" = 1 ] && have pacman && have xdg-mime && ask "Make the COSMIC app
     fi
 fi
 
+# --- ~/.local/bin on PATH --------------------------------------------------------------------
+# Tern's programs are in ~/.local/bin, and its key bindings, menus and the 'tern' command find
+# them by name. A fresh Arch install doesn't put that folder on PATH, so add it to your login
+# shell's profile (read at every login, including the Tern session's), once.
 case ":$PATH:" in
 *":$HOME/.local/bin:"*) ;;
-*) warn "$HOME/.local/bin isn't on your PATH, so the 'tern' command won't be found in a terminal. Add it in your shell's profile." ;;
+*)
+    case "$(basename "${SHELL:-bash}")" in
+    zsh) profile="$HOME/.zprofile" ;;
+    fish) profile="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish" ;;
+    bash) profile="$HOME/.bash_profile" ;;
+    *) profile="$HOME/.profile" ;;
+    esac
+    if ! grep -qs '\.local/bin' "$profile"; then
+        mkdir -p "$(dirname "$profile")"
+        if [ "${profile##*.}" = fish ]; then
+            printf '%s\n' "$path_marker" 'fish_add_path -g ~/.local/bin' >>"$profile"
+        else
+            printf '%s\n' "$path_marker" 'export PATH="$HOME/.local/bin:$PATH"' >>"$profile"
+        fi
+        ok "Added ~/.local/bin to your PATH in ${profile/#$HOME/\~} (from your next login)"
+    fi
+    ;;
 esac
 
 echo
