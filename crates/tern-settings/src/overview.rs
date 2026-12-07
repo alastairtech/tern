@@ -173,7 +173,7 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
         ui::choice(
             "Side panel width",
             "Its share of the screen; the windows get the rest",
-            [("30%", 30), ("35%", 35), ("40%", 40), ("45%", 45), ("50%", 50)].into_iter().map(|(n, w)| (n, c.switcher_panel_width == w, m(Msg::PanelWidth(w)))).collect(),
+            [("20%", 20), ("25%", 25), ("30%", 30), ("35%", 35), ("40%", 40), ("45%", 45), ("50%", 50)].into_iter().map(|(n, w)| (n, c.switcher_panel_width == w, m(Msg::PanelWidth(w)))).collect(),
         ),
         ui::divider(),
         ui::slider_row("Side panel opacity", c.switcher_panel_opacity, 0.0..=100.0, " %", |x| m(Msg::PanelOpacity(x)), m(Msg::Save)),

@@ -394,7 +394,7 @@ pub struct Config {
     pub switcher_wallpaper: bool,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
     pub switcher_panel_opacity: u32,
-    /// The overview's side panel's share of the screen width, in percent (30 to 50).
+    /// The overview's side panel's share of the screen width, in percent (20 to 50).
     pub switcher_panel_width: u32,
     /// How long the overview takes to open and close (ms): windows zoom between their place on
     /// the screen and the grid, and the side panel slides in. 0: no animation.

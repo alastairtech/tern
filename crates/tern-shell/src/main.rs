@@ -4123,7 +4123,7 @@ impl Shell {
 
     /// The side panel's share of the overview's width, in percent.
     fn panel_width(&self) -> u16 {
-        self.config.switcher_panel_width.clamp(30, 50) as u16
+        self.config.switcher_panel_width.clamp(20, 50) as u16
     }
 
     fn pane_view(&self) -> Element<'_, Message> {
