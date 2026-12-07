@@ -50,10 +50,10 @@ case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) 
 CONSOLE=0
 [ "${TERM:-}" = linux ] && CONSOLE=1
 
-RST="" BOLD="" DIM="" ACC="" OKC="" ERRC="" WARNC="" RED="" WHITE="" INV="" HIDE="" SHOW=""
+CLR="" RST="" BOLD="" DIM="" ACC="" OKC="" ERRC="" WARNC="" RED="" WHITE="" INV="" HIDE="" SHOW=""
 GRAD=()
 if [ "$FANCY" = 1 ]; then
-    RST=$'\033[0m' BOLD=$'\033[1m' DIM=$'\033[2m' INV=$'\033[7m' HIDE=$'\033[?25l' SHOW=$'\033[?25h'
+    CLR=$'\r\033[K' RST=$'\033[0m' BOLD=$'\033[1m' DIM=$'\033[2m' INV=$'\033[7m' HIDE=$'\033[?25l' SHOW=$'\033[?25h'
     if [ "$CONSOLE" = 1 ]; then
         ACC=$'\033[1;34m' OKC=$'\033[1;32m' ERRC=$'\033[1;31m' WARNC=$'\033[1;33m' RED=$'\033[31m' WHITE=$'\033[1;37m'
         GRAD=("$ACC" "$ACC" "$ACC" "$ACC" "$ACC" "$ACC")
@@ -86,8 +86,9 @@ else
 fi
 
 cols() {
-    local c
-    c=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2) || true
+    local c=""
+    # no terminal (ssh without -t, a CI job): /dev/tty can't even be opened
+    if [ "$INTERACTIVE" = 1 ]; then c=$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2) || true; fi
     [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -gt 20 ] || c=80
     echo "$c"
 }
@@ -210,7 +211,7 @@ read_key() {
 }
 
 # The line a question leaves once answered.
-answered() { printf '\r\033[K   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$1" "$ACC" "$2" "$RST"; }
+answered() { printf '%s   %s%s%s %s  %s%s%s\n' "$CLR" "$OKC" "$G_OK" "$RST" "$1" "$ACC" "$2" "$RST"; }
 
 # ask "question" [y|n]: yes/no, the default first. Without a keyboard, no (as before).
 ask() {
@@ -445,9 +446,9 @@ _run() {
     RUN_PID=""
     cat "$step" >>"$LOG"
     if [ "$RC" = 0 ]; then
-        printf '\r\033[K   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$label" "$DIM" "$(elapsed $((SECONDS - t0)))" "$RST"
+        printf '%s   %s%s%s %s  %s%s%s\n' "$CLR" "$OKC" "$G_OK" "$RST" "$label" "$DIM" "$(elapsed $((SECONDS - t0)))" "$RST"
     else
-        printf '\r\033[K   %s%s %s%s\n' "$ERRC" "$G_FAIL" "$label" "$RST"
+        printf '%s   %s%s %s%s\n' "$CLR" "$ERRC" "$G_FAIL" "$label" "$RST"
         if [ "$FANCY" = 1 ]; then
             tail -n 15 "$step" | sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e "s/^/     $DIM/" -e "s/\$/$RST/"
         fi
@@ -468,6 +469,7 @@ sudo_start() {
     [ "$(id -u)" = 0 ] && return 0
     [ -z "$SUDO_KEEP" ] || return 0
     if ! sudo -n true 2>/dev/null; then
+        [ "$INTERACTIVE" = 1 ] || die "sudo needs a password and there's no terminal to type it in. Run this from a terminal (with ssh: ssh -t)."
         note "Some steps change the system, so sudo needs your password (once)."
         sudo -v -p "   ${ACC}?${RST} ${BOLD}Password for $USER${RST}  ${ACC}${G_ARROW}${RST} " </dev/tty ||
             die "sudo didn't accept the password."
@@ -862,6 +864,7 @@ if [ "$(id -u)" -eq 0 ]; then
         ask "Set up $name like this?" || die "Stopped: log in as a user with sudo and run this again."
         if ! id "$name" >/dev/null 2>&1; then run "Making the account $name" useradd -m -G wheel -s /bin/bash "$name"; fi
         if [ "$set_password" = 1 ]; then
+            [ "$INTERACTIVE" = 1 ] || die "$name needs a password, and there's no terminal to type it in. Run 'passwd $name', then run this again."
             note "Choose a password for $name: you'll log in with it, and sudo asks for it."
             tries=0
             until passwd "$name" </dev/tty; do
@@ -901,7 +904,11 @@ if [ "$(id -u)" -eq 0 ]; then
     say "Carrying on as $name"
     status=0
     # Its keyboard input is the terminal: through `curl | bash`, stdin is the script download.
-    machinectl -q shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/tty || status=$?
+    if [ "$INTERACTIVE" = 1 ]; then
+        machinectl -q shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/tty || status=$?
+    else
+        machinectl -q shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/null || status=$?
+    fi
     if [ "$status" -ne 0 ]; then
         warn "Couldn't finish as $name. Log in as $name and run:"
         warn "    curl -fsSL $SCRIPT_URL | bash"
