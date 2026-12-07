@@ -177,7 +177,7 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
         warn "Not a keyboard layout. Examples: us, uk, de."
     done
     echo "Tern can install the COSMIC apps alongside it: Files, Text Editor, Terminal, Media Player,"
-    echo "Image Viewer, System Monitor and Store (from System76). Only the apps, not the COSMIC desktop."
+    echo "Image Viewer and System Monitor (from System76). Only the apps, not the COSMIC desktop."
     cosmic=0
     ask "Install the COSMIC apps?" && cosmic=1
 
@@ -187,7 +187,8 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     echo "    Account:    $name (with sudo; root's password is locked)"
     echo "    Computer:   $host, $tz, $locale, keyboard $keymap"
     echo "    Then:       Tern, graphics drivers, ReGreet login screen (with fingerprint login),"
-    echo "                the latest niri, NetworkManager, Bluetooth, firewalld$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
+    echo "                the latest niri, NetworkManager, Bluetooth, firewalld, Flatpak with Flathub,"
+    echo "                the Bazaar app store$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
     echo
     prompt confirm "Everything on $disk will be erased. Type $disk to go ahead"
     [ "$confirm" = "$disk" ] || die "Stopped: nothing was changed."
@@ -542,15 +543,16 @@ need=(niri:niri cargo:rust git:git cc:base-devel pkg-config:pkgconf)
 want=(
     pactl:pipewire-pulse wpctl:wireplumber nmcli:networkmanager nm-connection-editor:network-manager-applet
     bluetoothctl:bluez-utils /usr/lib/bluetooth/bluetoothd:bluez upower:upower playerctl:playerctl
-    fd:fd notify-send:libnotify xdg-open:xdg-utils curl:curl alacritty:alacritty
+    fd:fd notify-send:libnotify xdg-open:xdg-utils curl:curl alacritty:alacritty flatpak:flatpak
 )
 # The COSMIC apps: System76's file manager, editor, terminal and so on, which suit Tern well.
 # Only the apps: not the COSMIC desktop (its panel, compositor or session), and not
-# cosmic-screenshot, which brings COSMIC's desktop portal along.
-cosmic_apps=(cosmic-files cosmic-text-editor cosmic-terminal cosmic-player cosmic-viewer cosmic-monitor cosmic-store)
+# cosmic-screenshot, which brings COSMIC's desktop portal along. Not COSMIC Store either: apps
+# come from Flathub through Bazaar (below).
+cosmic_apps=(cosmic-files cosmic-text-editor cosmic-terminal cosmic-player cosmic-viewer cosmic-monitor)
 cosmic=0
 echo "Tern can install the COSMIC apps alongside it: Files, Text Editor, Terminal, Media Player,"
-echo "Image Viewer, System Monitor and Store (from System76). Only the apps, not the COSMIC desktop."
+echo "Image Viewer and System Monitor (from System76). Only the apps, not the COSMIC desktop."
 if [ -n "${TERN_COSMIC:-}" ]; then
     cosmic="$TERN_COSMIC"
 elif ask "Install the COSMIC apps?"; then
@@ -596,6 +598,31 @@ for e in "${need[@]}"; do
     have "${e%%:*}" || die "Still missing ${e%%:*}: install it and run this again."
 done
 ok "$(niri --version 2>/dev/null | head -1), $(cargo --version)"
+
+# --- Flatpak, Flathub and Bazaar -------------------------------------------------------------
+# Apps come from Flathub, system-wide (for every account), browsed and installed with Bazaar,
+# a Flathub app store. Both are only added when missing, so a run to update changes nothing.
+flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
+bazaar_id="io.github.kolunmi.Bazaar"
+if have flatpak; then
+    if ! flatpak remotes --system --columns=name 2>/dev/null | grep -qx flathub; then
+        say "Adding Flathub, where Flatpak apps come from"
+        sudo flatpak remote-add --system --if-not-exists flathub "$flathub_url" ||
+            warn "Couldn't add Flathub. Add it later with: sudo flatpak remote-add --if-not-exists flathub $flathub_url"
+    fi
+    if flatpak info --system "$bazaar_id" >/dev/null 2>&1; then
+        ok "Flathub and Bazaar (the app store) are set up"
+    else
+        say "Installing Bazaar, an app store for Flathub (a few minutes the first time)"
+        if sudo flatpak install --system --noninteractive -y flathub "$bazaar_id"; then
+            ok "Bazaar installed: find it in the launcher after you log in to Tern"
+        else
+            warn "Couldn't install Bazaar. Install it later with: flatpak install flathub $bazaar_id"
+        fi
+    fi
+else
+    warn "Flatpak isn't installed, so Flathub and the Bazaar app store were skipped. Install flatpak and run this again."
+fi
 
 # --- graphics drivers -----------------------------------------------------------------------
 # A minimal Arch install has no graphics drivers, so niri (and the login screen) have nothing

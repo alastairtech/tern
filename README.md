@@ -84,8 +84,14 @@ skip one, the matching menu is empty but everything else works.
 ### Optional: the COSMIC apps
 
 The installer asks whether you want System76's COSMIC apps: Files, Text Editor, Terminal, Media Player, Image
-Viewer, System Monitor and Store. It installs only the apps, not the COSMIC desktop, and can make them your
+Viewer and System Monitor. It installs only the apps, not the COSMIC desktop, and can make them your
 default apps.
+
+### Apps from Flathub
+
+The installer sets up Flatpak with [Flathub](https://flathub.org) and installs
+[Bazaar](https://github.com/kolunmi/bazaar), an app store for Flathub, so you can browse and install apps
+from the launcher.
 
 ## Install
 
@@ -99,8 +105,9 @@ The installer:
 
 1. checks for what Tern needs and offers to install anything missing (it asks before using `sudo`),
 2. asks whether you want the COSMIC apps,
-3. downloads Tern and builds it,
-4. adds Tern to your login screen, which needs your password.
+3. adds Flathub and installs the Bazaar app store,
+4. downloads Tern and builds it,
+5. adds Tern to your login screen, which needs your password.
 
 Then **log out, choose "Tern" on the login screen, and log in.**
 
