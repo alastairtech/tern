@@ -243,6 +243,8 @@ struct Shell {
     /// Window pictures, when the compositor can capture windows.
     capture: Option<capture::Capture>,
     thumbs: std::collections::HashMap<u32, capture::Thumb>,
+    /// Apps with still previews (or hidden from sharing), read as the overview opens.
+    sw_still: std::collections::HashSet<String>,
     pane: pane::Pane,
     /// The list open under the side panel's Wi-Fi and Bluetooth tiles.
     pane_open: Option<PaneSection>,
@@ -3004,8 +3006,13 @@ impl Shell {
             self.sw_from = None;
         }
         if let Some(c) = &self.capture {
-            c.watch(self.sw_list.iter().map(|w| capture::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect());
+            c.watch(self.sw_wants());
         }
+    }
+
+    /// The overview's windows, for their pictures: live, or one for apps with still previews.
+    fn sw_wants(&self) -> Vec<capture::Want> {
+        self.sw_list.iter().map(|w| capture::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone(), still: self.sw_still.contains(&w.app_id) }).collect()
     }
 
     /// Super+Tab (or Super+Shift+Tab) pressed: open, or step and note that this hold cycled.
@@ -3072,6 +3079,7 @@ impl Shell {
         self.sw_ws_hover = None;
         self.sw_ws_slide.clear();
         self.sw_drag = None;
+        self.sw_still = capture::still_apps();
         let placed = Task::perform(niri::snapshot(), Message::SwitcherPlaced);
         let bg = if self.config.switcher_wallpaper {
             match &self.sw_bg_ready {
@@ -3093,7 +3101,7 @@ impl Shell {
             Task::none()
         };
         if let Some(c) = &self.capture {
-            c.watch(self.sw_list.iter().map(|w| capture::Want { id: w.id, app_id: w.app_id.clone(), title: w.title.clone() }).collect());
+            c.watch(self.sw_wants());
         }
         self.pane_open = None;
         self.bt_busy = None;

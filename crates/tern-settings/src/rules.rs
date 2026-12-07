@@ -34,6 +34,9 @@ pub struct AppRule {
     /// Percent; 0 or 100 leaves windows opaque.
     pub opacity: u32,
     pub hide_from_sharing: bool,
+    /// A still picture in the overview instead of a live one (Tern's own: not written for niri).
+    /// For apps that flicker while niri takes pictures of them.
+    pub still_preview: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -165,6 +168,9 @@ impl AppRule {
         }
         if self.hide_from_sharing {
             parts.push("hidden from screen sharing".into());
+        }
+        if self.still_preview {
+            parts.push("still preview".into());
         }
         if parts.is_empty() { "Nothing set yet: niri's defaults".into() } else { parts.join(" · ") }
     }
@@ -341,6 +347,7 @@ pub enum Msg {
     Height(usize, u32),
     Focus(usize, &'static str),
     HideFromSharing(usize, bool),
+    LivePreview(usize, bool),
     /// The opacity slider moved; saved on release.
     Opacity(usize, f32),
     Save,
@@ -440,6 +447,7 @@ impl Rules {
                     Msg::Height(_, v) => r.height = v,
                     Msg::Focus(_, v) => r.focus = v.into(),
                     Msg::HideFromSharing(_, b) => r.hide_from_sharing = b,
+                    Msg::LivePreview(_, b) => r.still_preview = !b,
                     Msg::Opacity(_, v) => {
                         r.opacity = v.round().clamp(10.0, 100.0) as u32;
                         return false;
@@ -519,6 +527,13 @@ impl Rules {
             ui::slider_row("Opacity", opacity, 10.0..=100.0, " %", move |x| m(Msg::Opacity(i, x)), m(Msg::Save)),
             ui::divider(),
             ui::toggle_row("Hide from screen sharing", sharing_hint, r.hide_from_sharing, move |b| m(Msg::HideFromSharing(i, b))),
+            ui::divider(),
+            ui::toggle_row(
+                "Live preview in the overview",
+                "Off: a still picture, taken as the overview opens. For apps that flicker while it's open",
+                !r.still_preview,
+                move |b| m(Msg::LivePreview(i, b)),
+            ),
         ]
         .into()
     }
@@ -548,7 +563,7 @@ impl Rules {
 
 fn idx(msg: &Msg) -> usize {
     match msg {
-        Msg::Open(i, _) | Msg::Width(i, _) | Msg::Height(i, _) | Msg::Focus(i, _) | Msg::HideFromSharing(i, _) | Msg::Opacity(i, _) | Msg::Remove(i) => *i,
+        Msg::Open(i, _) | Msg::Width(i, _) | Msg::Height(i, _) | Msg::Focus(i, _) | Msg::HideFromSharing(i, _) | Msg::LivePreview(i, _) | Msg::Opacity(i, _) | Msg::Remove(i) => *i,
         _ => usize::MAX,
     }
 }

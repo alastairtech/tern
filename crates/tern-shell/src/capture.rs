@@ -7,6 +7,11 @@
 //! soon as one arrives (at most every [`FRAME`]); the compositor sends it when the window has
 //! changed, and frames with nothing changed are skipped, so the pictures are live but still
 //! windows cost nothing.
+//! An app set to a still preview in Tern Settings' app rules gets one picture instead (some, Warp
+//! for one, flicker on screen while niri takes pictures of them). So does a window hidden from
+//! screen sharing (niri's `block-out-from "screencast"`): niri counts a window it has been asked
+//! for two or more pictures of as being cast and blacks it out, so live pictures of it would be
+//! black. One picture isn't a cast.
 //! A dedicated thread owns its own Wayland connection.
 
 use std::collections::HashMap;
@@ -41,12 +46,34 @@ const FRAME: Duration = Duration::from_millis(33);
 const MAX_W: u32 = 960;
 const MAX_H: u32 = 640;
 
+/// The apps whose windows get one picture, not live ones, from Tern Settings' app rules
+/// (window-rules.toml): those set to a still preview, and those hidden from screen sharing.
+pub fn still_apps() -> std::collections::HashSet<String> {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Rule {
+        app_id: String,
+        hide_from_sharing: bool,
+        still_preview: bool,
+    }
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Saved {
+        app: Vec<Rule>,
+    }
+    let path = tern_common::config_dir().join("window-rules.toml");
+    let saved: Saved = std::fs::read_to_string(path).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default();
+    saved.app.into_iter().filter(|r| r.hide_from_sharing || r.still_preview).map(|r| r.app_id).collect()
+}
+
 /// A window to take pictures of: Tern's id for it, and how to find it among the capturable windows.
 #[derive(Debug, Clone)]
 pub struct Want {
     pub id: u32,
     pub app_id: String,
     pub title: String,
+    /// One picture, not live ones (a window hidden from screen sharing).
+    pub still: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -139,6 +166,8 @@ impl Drop for Buf {
 struct Sess {
     win: u32,
     top: ExtForeignToplevelHandleV1,
+    /// Take one picture only (see the module's notes).
+    still: bool,
     source: ExtImageCaptureSourceV1,
     session: ExtImageCopyCaptureSessionV1,
     /// Constraints as they arrive, then as agreed at `done`.
@@ -205,9 +234,11 @@ impl State {
     fn watch(&mut self, wants: Vec<Want>, qh: &QueueHandle<State>) {
         let names: Vec<(&str, &str)> = self.tops.iter().map(|t| (t.app_id.as_str(), t.title.as_str())).collect();
         let pairs: Vec<(u32, ExtForeignToplevelHandleV1)> = pair(&wants, &names).into_iter().map(|(id, i)| (id, self.tops[i].handle.clone())).collect();
-        // drop sessions for windows no longer wanted
+        let still = |id: u32| wants.iter().any(|w| w.id == id && w.still);
+        // drop sessions for windows no longer wanted, or that change between live and still (a
+        // live session has made niri count the window as cast; a new one starts afresh)
         for s in &mut self.sessions {
-            if !pairs.iter().any(|(id, h)| *id == s.win && *h == s.top) {
+            if !pairs.iter().any(|(id, h)| *id == s.win && *h == s.top) || s.still != still(s.win) {
                 s.close();
                 s.dead = true;
             }
@@ -219,7 +250,7 @@ impl State {
             }
             let source = self.sources.create_source(&top, qh, ());
             let session = self.copier.create_session(&source, Options::empty(), qh, ());
-            self.sessions.push(Sess { win: id, top, source, session, size: (0, 0), format: None, ready: false, buf: None, frame: None, last: None, damaged: false, sent: false, tells_damage: false, dead: false });
+            self.sessions.push(Sess { win: id, top, still: still(id), source, session, size: (0, 0), format: None, ready: false, buf: None, frame: None, last: None, damaged: false, sent: false, tells_damage: false, dead: false });
         }
     }
 
@@ -235,7 +266,9 @@ impl State {
         let now = Instant::now();
         for i in 0..self.sessions.len() {
             let s = &self.sessions[i];
-            if s.dead || !s.ready || s.frame.is_some() || s.last.is_some_and(|t| now - t < FRAME) {
+            // a still window is asked once only, even if that fails: a second ask makes it a cast
+            let due = if s.still { s.last.is_none() } else { s.last.is_none_or(|t| now - t >= FRAME) };
+            if s.dead || !s.ready || s.frame.is_some() || !due {
                 continue;
             }
             let (w, h) = s.size;
@@ -541,7 +574,7 @@ mod tests {
 
     #[test]
     fn pairs_by_app_then_title() {
-        let w = |id: u32, a: &str, t: &str| Want { id, app_id: a.into(), title: t.into() };
+        let w = |id: u32, a: &str, t: &str| Want { id, app_id: a.into(), title: t.into(), still: false };
         let wants = [w(1, "foot", "vim"), w(2, "foot", "htop"), w(3, "firefox", "News"), w(4, "gone", "x")];
         let tops = [("foot", "htop"), ("firefox", "News, renamed"), ("foot", "vim")];
         let mut got = pair(&wants, &tops);
