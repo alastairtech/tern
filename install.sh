@@ -791,10 +791,15 @@ EOF
     fi
     status=0
     arch-chroot /mnt su - "$name" -c \
-        "TERM='${TERM:-linux}' COLORTERM='${COLORTERM:-}' TERN_SUBRUN=1 TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
+        "TERM='${TERM:-linux}' COLORTERM='${COLORTERM:-}' TERN_LOG=/var/tmp/tern-install-tern.log TERN_SUBRUN=1 TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
     rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh
     trap - ERR
+    if [ -f /mnt/var/tmp/tern-install-tern.log ]; then
+        printf '\n=== Tern, installed as %s in the new system\n' "$name" >>"$LOG"
+        cat /mnt/var/tmp/tern-install-tern.log >>"$LOG"
+        rm -f /mnt/var/tmp/tern-install-tern.log
+    fi
 
     cp "$LOG" /mnt/var/log/tern-install.log 2>/dev/null || true
     sync
@@ -1389,6 +1394,10 @@ sudo_start
 # Set later: whether a reboot is needed to finish (new graphics driver, login screen, services).
 reboot=0
 pacman_s() { sudo pacman -S --needed --noconfirm "$@"; }
+# Turn system services on or off for the next boot by writing this system's unit links
+# directly. Plain systemctl may ask a running systemd instead, and inside the new system on the
+# Arch USB that's the USB's, so the change would never reach the new system.
+sys_units() { sudo systemctl --root=/ "$@"; }
 
 # --- packages ---
 pkgs=()
@@ -1411,7 +1420,7 @@ done
 if chosen gpu; then
     gpu_install() {
         [ ${#missing_gpu[@]} -gt 0 ] && pacman_s "${missing_gpu[@]}"
-        [ ${#gpu_units[@]} -gt 0 ] && sudo systemctl enable "${gpu_units[@]}"
+        [ ${#gpu_units[@]} -gt 0 ] && sys_units enable "${gpu_units[@]}"
         return 0
     }
     run "Installing graphics drivers" gpu_install
@@ -1511,7 +1520,16 @@ if chosen greeter; then
         if ! grep -q pam_fprintd /etc/pam.d/greetd 2>/dev/null; then
             sudo sed -i -E '0,/^auth[[:space:]]+include/s//auth       sufficient   pam_fprintd.so max-tries=1 timeout=10\n&/' /etc/pam.d/greetd
         fi
-        sudo systemctl enable greetd.service
+        sys_units enable greetd.service
+        # make sure: a login screen that silently isn't there leaves you at a text console
+        pacman -Q greetd greetd-regreet cage >/dev/null || {
+            echo "greetd, ReGreet or cage didn't install"
+            exit 1
+        }
+        enabled greetd.service && [ -L /etc/systemd/system/display-manager.service ] || {
+            echo "greetd isn't set to start at boot"
+            exit 1
+        }
     }
     run "Setting up the ReGreet login screen" greeter_install
     reboot=1
@@ -1538,9 +1556,9 @@ if chosen services; then
     fi
     if [ ${#enable_units[@]} -gt 0 ]; then
         services_install() {
-            sudo systemctl enable "${enable_units[@]}"
+            sys_units enable "${enable_units[@]}"
             # competing network tools: off if they can be, but not worth stopping for
-            if [ ${#disable_units[@]} -gt 0 ]; then sudo systemctl disable "${disable_units[@]}" || true; fi
+            if [ ${#disable_units[@]} -gt 0 ]; then sys_units disable "${disable_units[@]}" || true; fi
         }
         units_text=$(printf '%s\n' "${enable_units[@]%.service}" | sed 's/^bluetooth$/Bluetooth/' | paste -sd, | sed 's/,/ and /')
         try "Starting $units_text with the computer" services_install
@@ -1561,7 +1579,7 @@ fi
 if chosen firewall; then
     firewall_install() {
         pacman -Q firewalld >/dev/null 2>&1 || pacman_s firewalld
-        sudo systemctl enable firewalld.service
+        sys_units enable firewalld.service
     }
     try "Turning on the firewall" firewall_install
     [ "$RC" = 0 ] || warn "Turn it on later with: sudo pacman -S firewalld && sudo systemctl enable firewalld"
