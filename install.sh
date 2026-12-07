@@ -5,6 +5,10 @@
 #
 # or, from a copy of the code:  ./install.sh
 #
+# Options (through curl: ... | bash -s -- --reinstall):
+#   --reinstall   delete Tern's code, build and settings, then install it fresh
+#   --uninstall   remove Tern (not the packages, drivers or login screen it set up)
+#
 # Booted from the Arch install USB (as root), it installs Arch on a disk first (erasing it, after
 # asking), then Tern in the new system. Otherwise:
 # builds Tern from source and installs it for you, in ~/.local. On a minimal Arch install it
@@ -15,7 +19,8 @@
 # TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps question),
 # TERN_GREETER=1 or 0 (the login screen question, asked only when none is set up),
 # TERN_FIREWALL=1 or 0 (the firewalld question, asked only when no firewall is on),
-# TERN_USER (run as root: the account to install Tern for, made if it doesn't exist).
+# TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
+# TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options).
 set -euo pipefail
 
 REPO_URL="https://github.com/alastairtech/tern.git"
@@ -50,6 +55,22 @@ ask() {
     [[ -z "$ans" || "$ans" =~ ^[Yy] ]]
 }
 
+for arg in "$@"; do
+    case "$arg" in
+    --reinstall) TERN_REINSTALL=1 ;;
+    --uninstall) TERN_UNINSTALL=1 ;;
+    -h | --help)
+        echo "Install Tern Desktop. Options: --reinstall (delete Tern's code, build and settings, then"
+        echo "install it fresh), --uninstall (remove Tern). Through curl: ... | bash -s -- --reinstall"
+        exit 0
+        ;;
+    *) die "Unknown option: $arg (use --reinstall or --uninstall)" ;;
+    esac
+done
+reinstall="${TERN_REINSTALL:-0}"
+uninstall="${TERN_UNINSTALL:-0}"
+[ "$reinstall" != 1 ] || [ "$uninstall" != 1 ] || die "Use --reinstall or --uninstall, not both."
+
 bold "Tern Desktop installer"
 echo
 
@@ -64,6 +85,7 @@ have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
 # script's second run, inside the new system for Tern's part (arch-chroot shares the USB's /run).
 # TERN_IN_NEW_SYSTEM marks that run too.
 if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" != 1 ]; then
+    [ "$uninstall" != 1 ] || die "This is the Arch install USB: there's no Tern here to uninstall."
     [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and Tern's installer needs UEFI.
    Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
     [ -r /dev/tty ] || die "Run this from the computer's console, so it can ask questions."
@@ -348,6 +370,7 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
     [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "'$name' isn't a valid account name (lowercase letters, digits, - and _)."
     [ "$name" != root ] || die "Pick an account other than root."
+    [ "$uninstall" != 1 ] || id "$name" >/dev/null 2>&1 || die "There's no account called $name."
 
     steps=()
     set_password=0
@@ -398,7 +421,8 @@ if [ "$(id -u)" -eq 0 ]; then
     fi
     chmod 755 "$script"
     pass=()
-    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL; do
+    TERN_REINSTALL="$reinstall" TERN_UNINSTALL="$uninstall"
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_REINSTALL TERN_UNINSTALL; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
     say "Continuing as $name (sudo will ask for $name's password)"
@@ -414,6 +438,58 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 have sudo || die "This installer needs sudo. Run it as root once, and it sets up an account with sudo for you."
+
+# --- reinstall and uninstall ----------------------------------------------------------------
+# What Tern puts in your home folder, and the three system files that put it on the login screen.
+# Packages, drivers, the login screen and services the installer set up stay: other desktops
+# may use them. COSMIC default apps and ~/.config/niri are yours and stay too.
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+tern_files=(
+    "$data_dir/tern"
+    "$HOME/.local/bin/tern" "$HOME/.local/bin/tern-shell" "$HOME/.local/bin/tern-lock"
+    "$HOME/.local/bin/tern-wallpaper" "$HOME/.local/bin/tern-settings" "$HOME/.local/bin/tern-terminal"
+    "$HOME/.local/bin/tern-session" "$HOME/.local/bin/niri-tern"
+    "$conf_dir/systemd/user/tern.service" "$conf_dir/systemd/user/tern-shell.service"
+    "$conf_dir/systemd/user/tern-wallpaper.service" "$conf_dir/systemd/user/tern.service.wants"
+    "$data_dir/applications/tern-settings.desktop"
+)
+tern_system_files=(/usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
+    /usr/share/xdg-desktop-portal/portals/tern.portal)
+remove_tern() { # remove_tern KEEP_SETTINGS
+    systemctl --user disable --quiet tern-shell.service tern-wallpaper.service 2>/dev/null || true
+    rm -rf "${tern_files[@]}"
+    rm -f "$data_dir"/icons/hicolor/*/apps/tern.png
+    [ "$1" = 1 ] || rm -rf "$conf_dir/tern"
+    systemctl --user daemon-reload 2>/dev/null || true
+}
+if [ "$uninstall" = 1 ]; then
+    if systemctl --user -q is-active tern.service 2>/dev/null; then
+        die "You're in the Tern session. Log in to another desktop (or a text console), then run this again."
+    fi
+    say "Removing Tern: its code and build, programs in ~/.local/bin, services and login screen entry."
+    echo "    Packages, drivers, the login screen and the services it set up stay."
+    ask "Uninstall Tern?" || die "Stopped: nothing was removed."
+    keep=1
+    ask "Remove your Tern settings too ($conf_dir/tern)?" && keep=0
+    remove_tern "$keep"
+    present=()
+    for f in "${tern_system_files[@]}"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then present+=("$f"); fi
+    done
+    if [ ${#present[@]} -gt 0 ]; then
+        sudo rm -f "${present[@]}"
+    fi
+    ok "Tern is uninstalled$([ "$keep" = 1 ] && echo ". Your settings are still in $conf_dir/tern")."
+    exit 0
+fi
+if [ "$reinstall" = 1 ]; then
+    say "Reinstalling: Tern's code, build and settings ($conf_dir/tern) are deleted first."
+    ask "Go ahead?" || die "Stopped: nothing was changed."
+    remove_tern 0
+    ok "Old Tern removed; installing it fresh"
+    echo
+fi
 
 # Set later: whether a reboot is needed to finish (new graphics driver, login screen, services).
 reboot=0
