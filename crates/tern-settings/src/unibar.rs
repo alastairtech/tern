@@ -4,7 +4,7 @@
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use crate::config::{self, Accent, BarItem, BarPosition, BarWidth, IconSet, WeekStart};
+use crate::config::{self, Accent, BarItem, BarPosition, BarWidth, IconSet, SearchPosition, WeekStart};
 use crate::ui::{self, El};
 use crate::{Message, icons};
 
@@ -17,6 +17,7 @@ pub enum Msg {
     CustomAccent(String),
     Icons(IconSet),
     SearchBox(bool),
+    SearchPosition(SearchPosition),
     BarPosition(BarPosition),
     BarWidth(BarWidth),
     BarOpacity(f32),
@@ -108,6 +109,7 @@ impl UniBar {
             }
             Msg::Icons(i) => c.icons = i,
             Msg::SearchBox(b) => c.search_box = b,
+            Msg::SearchPosition(p) => c.search_position = p,
             Msg::BarPosition(p) => c.bar_position = p,
             Msg::BarWidth(w) => c.bar_width = w,
             Msg::BarOpacity(v) => c.bar_opacity = v.round() as u32,
@@ -390,6 +392,15 @@ impl UniBar {
         }
 
         let search = ui::card(column![
+            ui::choice(
+                "Position",
+                "Where the search and its list of apps open: over the bar, or in the middle of the screen",
+                vec![
+                    ("With the bar", c.search_position == SearchPosition::Bar, m(Msg::SearchPosition(SearchPosition::Bar))),
+                    ("Middle", c.search_position == SearchPosition::Middle, m(Msg::SearchPosition(SearchPosition::Middle))),
+                ]
+            ),
+            ui::divider(),
             ui::toggle_row("Rounded box", "An accent-bordered box instead of a flat strip", c.search_box, |b| m(Msg::SearchBox(b))),
             ui::divider(),
             slider("Open animation", c.search_anim_ms, 0.0..=600.0, " ms", Msg::SearchAnim),

@@ -86,6 +86,15 @@ pub enum BarPosition {
     Bottom,
 }
 
+/// Where the search (and its list of apps) opens: over the bar, or in the middle of the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchPosition {
+    #[default]
+    Bar,
+    Middle,
+}
+
 /// Whether the bar spans the screen or only its content's width, centred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -355,6 +364,8 @@ pub struct Config {
     pub search_box: bool,
     /// How long the search box takes to grow out of the bar; 0 turns the animation off.
     pub search_anim_ms: u32,
+    /// Where the search opens.
+    pub search_position: SearchPosition,
     /// The bar's items in order, with whether each is shown and has its text.
     /// Empty means the default order (see `items`).
     pub bar_items: Vec<BarItemCfg>,
@@ -444,6 +455,7 @@ impl Default for Config {
             icon_size: 15,
             search_box: true,
             search_anim_ms: 220,
+            search_position: SearchPosition::Bar,
             bar_items: Vec::new(),
             show_workspaces: true,
             show_volume: true,

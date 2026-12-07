@@ -3522,8 +3522,15 @@ impl Shell {
     fn view_search(&self) -> Element<'_, Message> {
         let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::SCRIM)))
             .on_press(Message::CloseSearch);
+        if self.config.search_position == config::SearchPosition::Middle {
+            return stack![scrim, self.search_middle()].into();
+        }
+        let card = self.search_card();
+        self.search_at_bar(scrim, card)
+    }
 
-        // results
+    /// The search's results: its header, then the results in their groups (or the power tiles).
+    fn search_card(&self) -> Element<'_, Message> {
         let first = if self.search_power { "POWER" } else { self.results.first().map(|r| r.group.label()).unwrap_or("NOTHING HERE YET") };
         let mut list = column![
             self.search_header(),
@@ -3546,23 +3553,80 @@ impl Shell {
             let pinned = item.app_id.as_ref().is_some_and(|id| self.config.search_pins.contains(id));
             list = list.push(result_row(i, item, i == self.selected, pinned));
         }
-        let card = mouse_area(
+        mouse_area(
             container(list)
                 .padding(8)
-                .width(Length::Fixed(720.0))
+                .width(Length::Fill)
+                .max_width(720.0)
                 .style(|_| container::Style {
                     background: Some(theme::PANEL.into()),
                     border: Border { color: theme::LINE, width: 1.0, radius: 10.0.into() },
                     ..Default::default()
                 }),
         )
-        .on_press(Message::Noop);
+        .on_press(Message::Noop)
+        .into()
+    }
 
-        // A rounded, accent-bordered box over the bar. On opening it grows out of the bar's
-        // search hint to the full width, easing out.
+    /// The search field's glyph (⌕, or the run prefix when the query starts with it) and input.
+    fn search_input(&self, size: f32) -> Element<'_, Message> {
         let prefix = self.config.run_prefix();
         let placeholder = format!("Search apps, windows, files and actions.   {prefix} runs a command");
         let glyph = if self.query.trim_start().starts_with(prefix) { prefix.to_string() } else { "⌕".to_string() };
+        let input = text_input(&placeholder, &self.query)
+            .id(INPUT_ID)
+            .on_input(Message::Query)
+            .on_submit(Message::Submit)
+            .font(theme::font())
+            .size(size)
+            .padding(0)
+            .style(|_, _| text_input::Style {
+                background: Color::TRANSPARENT.into(),
+                border: Border::default(),
+                icon: theme::DIM,
+                placeholder: theme::DIM,
+                value: theme::TEXT,
+                selection: Color { a: 0.4, ..theme::accent() },
+            });
+        row![text(glyph).color(theme::accent()).size(size + 1.0), input].spacing(10).align_y(Alignment::Center).into()
+    }
+
+    /// The search in the middle of the screen: an accent-bordered field with the results under
+    /// it. The field stays put as the results change (it sits where the tallest list would be
+    /// centred); on opening it widens out a little, easing out.
+    fn search_middle(&self) -> Element<'_, Message> {
+        const W: f32 = 720.0;
+        const FIELD_H: f32 = 48.0;
+        const GAP: f32 = 8.0;
+        let t = self.search_anim.map_or(1.0, |at| (at.elapsed().as_secs_f32() / self.search_anim_len().as_secs_f32()).min(1.0));
+        let ease = 1.0 - (1.0 - t).powi(3);
+        responsive(move |size| {
+            let list_h = (size.height * 0.5).clamp(240.0, 560.0).min((size.height - FIELD_H - GAP - 16.0).max(0.0));
+            let top = ((size.height - (FIELD_H + GAP + list_h)) / 2.0).max(8.0);
+            let w = W.min(size.width - 16.0).max(0.0);
+            let field = mouse_area(
+                container(self.search_input(theme::bar_text() + 3.0))
+                    .padding([0, 16])
+                    .center_y(Length::Fixed(FIELD_H))
+                    .width(w * (0.85 + 0.15 * ease))
+                    .style(|_| container::Style {
+                        background: Some(theme::PANEL.into()),
+                        border: Border { color: theme::accent(), width: 1.5, radius: 12.0.into() },
+                        shadow: iced::Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 },
+                        ..Default::default()
+                    }),
+            )
+            .on_press(Message::Noop);
+            let list = container(self.search_card()).width(w).max_height(list_h).clip(true);
+            column![Space::new().height(top), field, list].spacing(0).width(Length::Fill).align_x(Alignment::Center).into()
+        })
+        .into()
+    }
+
+    /// The search over the bar, with the results under (or over) it on the left.
+    fn search_at_bar<'a>(&'a self, scrim: iced::widget::MouseArea<'a, Message>, card: Element<'a, Message>) -> Element<'a, Message> {
+        // A rounded, accent-bordered box over the bar. On opening it grows out of the bar's
+        // search hint to the full width, easing out.
         let t = self.search_anim.map_or(1.0, |at| (at.elapsed().as_secs_f32() / self.search_anim_len().as_secs_f32()).min(1.0));
         let ease = 1.0 - (1.0 - t).powi(3);
         let bar_h = theme::bar_height() as f32;
@@ -3570,7 +3634,6 @@ impl Shell {
         let fit = self.config.bar_width == config::BarWidth::Fit;
         let top = self.config.bar_position == config::BarPosition::Top;
         let hint_x = self.search_hint_x().map(|x| x - 12.0);
-        let query = self.query.clone();
         let boxed = self.config.search_box;
         let strip = responsive(move |size| {
             const MARGIN: f32 = 8.0;
@@ -3584,22 +3647,7 @@ impl Shell {
             let x = start_x + (MARGIN - start_x) * ease;
             let w = start_w + (full_w - start_w) * ease;
             let (x, w, h) = if boxed { (x, w, box_h) } else { (0.0, size.width, bar_h - 1.0) };
-            let input = text_input(&placeholder, &query)
-                .id(INPUT_ID)
-                .on_input(Message::Query)
-                .on_submit(Message::Submit)
-                .font(theme::font())
-                .size(theme::bar_text() + 1.0)
-                .padding(0)
-                .style(|_, _| text_input::Style {
-                    background: Color::TRANSPARENT.into(),
-                    border: Border::default(),
-                    icon: theme::DIM,
-                    placeholder: theme::DIM,
-                    value: theme::TEXT,
-                    selection: Color { a: 0.4, ..theme::accent() },
-                });
-            let field_box = container(row![text(glyph.clone()).color(theme::accent()).size(theme::bar_text() + 2.0), input].spacing(10).align_y(Alignment::Center))
+            let field_box = container(self.search_input(theme::bar_text() + 1.0))
                 .padding([0, if boxed { 12 } else { 14 }])
                 .center_y(Length::Fixed(h))
                 .width(w)
