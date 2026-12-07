@@ -60,7 +60,9 @@ have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
 # Booted from the Arch install USB (archiso): put Arch on a disk, then Tern in it, in one run.
 # Every question comes first; after the last (typing the disk's name to erase it) it runs on
 # its own. UEFI only (systemd-boot), a whole disk, ext4, and LUKS encryption if you want it.
-if [ -d /run/archiso ]; then
+# (Not when this script runs again inside the new system for Tern's part: arch-chroot shares
+# the USB's /run, so /run/archiso is there too. TERN_IN_NEW_SYSTEM marks that run.)
+if [ -d /run/archiso ] && [ "${TERN_IN_NEW_SYSTEM:-0}" != 1 ]; then
     [ "$(id -u)" -eq 0 ] || die "On the Arch install USB, run this as root."
     [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and Tern's installer needs UEFI.
    Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
@@ -301,7 +303,7 @@ EOF
     fi
     status=0
     arch-chroot /mnt su - "$name" -c \
-        "TERN_YES=1 TERN_COSMIC=$cosmic TERN_GDM=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
+        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GDM=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
     rm -f /mnt/etc/sudoers.d/99-tern-install /mnt/var/tmp/tern-install.sh
     trap - ERR
