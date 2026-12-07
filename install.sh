@@ -5,7 +5,9 @@
 #
 # or, from a copy of the code:  ./install.sh
 #
-# Builds Tern from source and installs it for you, in ~/.local. On a minimal Arch install it
+# Booted from the Arch install USB (as root), it installs Arch on a disk first (erasing it, after
+# asking), then Tern in the new system. Otherwise:
+# builds Tern from source and installs it for you, in ~/.local. On a minimal Arch install it
 # also offers what's missing system-wide: packages, graphics drivers, a login screen (GDM),
 # the network and Bluetooth services, and a firewall. Each asks first. Run it again any time
 # to update.
