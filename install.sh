@@ -29,6 +29,12 @@ die() {
     exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# Install packages with pacman; TERN_YES=1 also answers pacman's own "Proceed?".
+pacman_s() {
+    local yes=()
+    [ "${TERN_YES:-0}" = 1 ] && yes=(--noconfirm)
+    sudo pacman -S --needed "${yes[@]}" "$@"
+}
 
 # Ask a yes/no question (default yes). Reads the terminal, so it works through `curl | bash`.
 ask() {
@@ -47,9 +53,275 @@ echo
 
 [ "$(uname -s)" = Linux ] || die "Tern runs on Linux."
 have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
-[ ! -d /run/archiso ] || die "This is the Arch install USB (archiso), not an installed system: anything installed here
-   is gone at the next boot. Install Arch to the disk first (archinstall, Minimal profile), reboot into
-   it, log in, then run this again."
+
+# --- fresh install from the Arch USB --------------------------------------------------------
+# Booted from the Arch install USB (archiso): put Arch on a disk, then Tern in it, in one run.
+# Every question comes first; after the last (typing the disk's name to erase it) it runs on
+# its own. UEFI only (systemd-boot), a whole disk, ext4, and LUKS encryption if you want it.
+if [ -d /run/archiso ]; then
+    [ "$(id -u)" -eq 0 ] || die "On the Arch install USB, run this as root."
+    [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and Tern's installer needs UEFI.
+   Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
+    [ -r /dev/tty ] || die "Run this from the computer's console, so it can ask questions."
+    curl -fsI --max-time 10 https://archlinux.org >/dev/null ||
+        die "No internet connection. For Wi-Fi run 'iwctl', then: station wlan0 connect YOUR-NETWORK"
+    timedatectl set-ntp true 2>/dev/null || true
+
+    # prompt VAR "question" [default]
+    prompt() {
+        local ans
+        read -r -p "$2${3:+ [$3]}: " ans </dev/tty
+        printf -v "$1" '%s' "${ans:-${3:-}}"
+    }
+    # secret VAR "question": asked twice, not shown
+    secret() {
+        local a b
+        while :; do
+            read -rs -p "$2: " a </dev/tty
+            echo
+            read -rs -p "Again, to check: " b </dev/tty
+            echo
+            [ -n "$a" ] && [ "$a" = "$b" ] && break
+            warn "They didn't match, or were empty. Try again."
+        done
+        printf -v "$1" '%s' "$a"
+    }
+
+    bold "Install Arch Linux and Tern on this computer"
+    echo "This erases a whole disk. Answer a few questions; nothing is changed until the last one."
+    echo
+
+    # The disk. Not the USB this is running from, and not RAM disks or CD drives.
+    boot_src=$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)
+    boot_disk=""
+    [ -n "$boot_src" ] && boot_disk=$(lsblk -no PKNAME "$boot_src" 2>/dev/null | head -1)
+    mapfile -t disks < <(lsblk -dpno NAME,TYPE,RO | awk '$2 == "disk" && $3 == 0 {print $1}' |
+        grep -Ev '^/dev/(zram|loop|sr)' | grep -vx "/dev/${boot_disk:-none}" || true)
+    [ ${#disks[@]} -gt 0 ] || die "No disk to install to was found."
+    say "Disks:"
+    for i in "${!disks[@]}"; do
+        printf '    %d) %s  %s  %s\n' $((i + 1)) "${disks[$i]}" \
+            "$(lsblk -dno SIZE "${disks[$i]}" | xargs)" "$(lsblk -dno MODEL "${disks[$i]}" | xargs)"
+    done
+    while :; do
+        prompt n "Install to which disk (number)" "$([ ${#disks[@]} -eq 1 ] && echo 1)"
+        [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#disks[@]} ] && break
+        warn "Type one of the numbers above."
+    done
+    disk="${disks[$((n - 1))]}"
+    [ "$(lsblk -bdno SIZE "$disk")" -ge $((20 * 1024 ** 3)) ] || die "$disk is too small: Arch and Tern need at least 20 GB."
+
+    encrypt=0
+    if ask "Encrypt the disk? (You'll type a passphrase every time the computer starts.)"; then
+        encrypt=1
+        secret luks_pass "Disk passphrase"
+    fi
+
+    while :; do
+        prompt name "Your account name (lowercase, e.g. alex)"
+        [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$name" != root ] && break
+        warn "Use lowercase letters, digits, - and _ (and not 'root')."
+    done
+    secret user_pass "Password for $name (for logging in and sudo)"
+
+    prompt host "Computer name" "tern"
+    tz_guess=$(curl -fs --max-time 5 https://ipapi.co/timezone 2>/dev/null || true)
+    [ -f "/usr/share/zoneinfo/$tz_guess" ] || tz_guess=UTC
+    while :; do
+        prompt tz "Time zone" "$tz_guess"
+        [ -f "/usr/share/zoneinfo/$tz" ] && break
+        warn "Not a time zone. Examples: Australia/Melbourne, Europe/London, America/New_York."
+    done
+    case "$tz" in
+    Australia/*) locale_guess=en_AU.UTF-8 ;;
+    Europe/London) locale_guess=en_GB.UTF-8 ;;
+    Pacific/Auckland) locale_guess=en_NZ.UTF-8 ;;
+    America/Toronto | America/Vancouver) locale_guess=en_CA.UTF-8 ;;
+    *) locale_guess=en_US.UTF-8 ;;
+    esac
+    while :; do
+        prompt locale "Language and formats" "$locale_guess"
+        grep -q "^$locale " /usr/share/i18n/SUPPORTED 2>/dev/null && break
+        warn "Not a locale. Examples: en_AU.UTF-8, en_US.UTF-8, de_DE.UTF-8."
+    done
+    while :; do
+        prompt keymap "Keyboard layout for the console and disk passphrase" "us"
+        localectl list-keymaps 2>/dev/null | grep -qx "$keymap" && break
+        warn "Not a keyboard layout. Examples: us, uk, de."
+    done
+    echo "Tern can install the COSMIC apps alongside it: Files, Text Editor, Terminal, Media Player,"
+    echo "Image Viewer, System Monitor and Store (from System76). Only the apps, not the COSMIC desktop."
+    cosmic=0
+    ask "Install the COSMIC apps?" && cosmic=1
+
+    echo
+    say "Ready to install:"
+    echo "    Disk:       $disk ($(lsblk -dno SIZE,MODEL "$disk" | xargs)), ERASED, ext4$([ "$encrypt" = 1 ] && echo ', encrypted')"
+    echo "    Account:    $name (with sudo; root's password is locked)"
+    echo "    Computer:   $host, $tz, $locale, keyboard $keymap"
+    echo "    Then:       Tern, graphics drivers, GDM login screen (with fingerprint login),"
+    echo "                NetworkManager, Bluetooth, firewalld$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
+    echo
+    prompt confirm "Everything on $disk will be erased. Type $disk to go ahead"
+    [ "$confirm" = "$disk" ] || die "Stopped: nothing was changed."
+
+    trap 'warn "The install stopped (line $LINENO) and the disk is half set up. Run this again to start over."' ERR
+
+    # Partitions: a 1 GiB EFI system partition (the kernels live there, for systemd-boot) and
+    # the rest for Arch.
+    say "Partitioning $disk"
+    umount -R /mnt 2>/dev/null || true
+    [ -e /dev/mapper/root ] && cryptsetup close root
+    wipefs -af "$disk" >/dev/null
+    sfdisk -q --wipe always "$disk" <<'EOF'
+label: gpt
+size=1GiB, type=uefi, name="EFI"
+type=linux, name="root"
+EOF
+    udevadm settle
+    case "$disk" in
+    *[0-9]) esp="${disk}p1" root_part="${disk}p2" ;;
+    *) esp="${disk}1" root_part="${disk}2" ;;
+    esac
+    root_dev="$root_part"
+    if [ "$encrypt" = 1 ]; then
+        say "Encrypting $root_part"
+        printf '%s' "$luks_pass" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$root_part"
+        printf '%s' "$luks_pass" | cryptsetup open --key-file=- "$root_part" root
+        root_dev=/dev/mapper/root
+    fi
+    mkfs.fat -F 32 -n EFI "$esp" >/dev/null
+    mkfs.ext4 -F -q -L root "$root_dev"
+    mount "$root_dev" /mnt
+    mount --mkdir -o fmask=0077,dmask=0077 "$esp" /mnt/boot
+
+    # Arch itself. The rest (niri, drivers, GDM...) comes from Tern's part below.
+    say "Installing Arch"
+    ucode=""
+    grep -q GenuineIntel /proc/cpuinfo && ucode=intel-ucode
+    grep -q AuthenticAMD /proc/cpuinfo && ucode=amd-ucode
+    base_pkgs=(base linux linux-firmware sof-firmware cryptsetup sudo networkmanager git curl nano man-db)
+    [ -n "$ucode" ] && base_pkgs+=("$ucode")
+    pacstrap -K /mnt "${base_pkgs[@]}"
+    genfstab -U /mnt >>/mnt/etc/fstab
+
+    say "Setting up the system"
+    ln -sf "/usr/share/zoneinfo/$tz" /mnt/etc/localtime
+    arch-chroot /mnt hwclock --systohc
+    sed -i "s/^#\\($locale \\)/\\1/" /mnt/etc/locale.gen
+    arch-chroot /mnt locale-gen >/dev/null
+    echo "LANG=$locale" >/mnt/etc/locale.conf
+    echo "KEYMAP=$keymap" >/mnt/etc/vconsole.conf
+    echo "$host" >/mnt/etc/hostname
+
+    # Unlocking the disk at startup: the initramfs's own hooks (systemd-based or busybox-based,
+    # whichever this mkinitcpio defaults to) and the matching kernel options.
+    hooks=$(grep -E '^HOOKS=' /mnt/etc/mkinitcpio.conf)
+    if [ "$encrypt" = 1 ]; then
+        luks_uuid=$(blkid -s UUID -o value "$root_part")
+        if grep -qw systemd <<<"$hooks"; then
+            enc_hook=sd-encrypt
+            root_opts="rd.luks.name=$luks_uuid=root root=/dev/mapper/root rw"
+        else
+            enc_hook=encrypt
+            root_opts="cryptdevice=UUID=$luks_uuid:root root=/dev/mapper/root rw"
+        fi
+        sed -i -E "/^HOOKS=/ s/\\bfilesystems\\b/$enc_hook filesystems/" /mnt/etc/mkinitcpio.conf
+        arch-chroot /mnt mkinitcpio -P
+    else
+        root_opts="root=UUID=$(blkid -s UUID -o value "$root_dev") rw"
+    fi
+
+    # systemd-boot. Microcode goes in the initramfs when mkinitcpio has the microcode hook,
+    # otherwise it's loaded first, from its own file.
+    arch-chroot /mnt bootctl install >/dev/null
+    ucode_line=""
+    [ -n "$ucode" ] && ! grep -qw microcode <<<"$hooks" && ucode_line="initrd  /$ucode.img"
+    printf 'default arch.conf\ntimeout 3\neditor no\n' >/mnt/boot/loader/loader.conf
+    for kind in "" -fallback; do
+        {
+            echo "title   Arch Linux${kind:+ (fallback)}"
+            echo "linux   /vmlinuz-linux"
+            [ -n "$ucode_line" ] && echo "$ucode_line"
+            echo "initrd  /initramfs-linux$kind.img"
+            echo "options $root_opts"
+        } >"/mnt/boot/loader/entries/arch$kind.conf"
+    done
+    arch-chroot /mnt systemctl enable --quiet systemd-boot-update.service NetworkManager.service
+
+    # The account, with sudo for wheel. root's password is locked: sudo is the way in.
+    arch-chroot /mnt useradd -m -G wheel -s /bin/bash "$name"
+    printf '%s:%s\n' "$name" "$user_pass" | arch-chroot /mnt chpasswd
+    mkdir -p /mnt/etc/sudoers.d
+    printf '%%wheel ALL=(ALL:ALL) ALL\n' >/mnt/etc/sudoers.d/10-wheel
+    chmod 440 /mnt/etc/sudoers.d/10-wheel
+    arch-chroot /mnt passwd -q -l root
+
+    # Wi-Fi joined on the USB (with iwctl), so the new system connects by itself.
+    for f in /var/lib/iwd/*.psk; do
+        [ -f "$f" ] || continue
+        ssid=$(basename "$f" .psk)
+        pass=$(sed -n 's/^Passphrase=//p' "$f")
+        case "$ssid" in =*) continue ;; esac # names iwd hex-encodes; join those from the bar
+        [ -n "$pass" ] || continue
+        install -Dm600 /dev/stdin "/mnt/etc/NetworkManager/system-connections/$ssid.nmconnection" <<EOF
+[connection]
+id=$ssid
+type=wifi
+
+[wifi]
+mode=infrastructure
+ssid=$ssid
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=$pass
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+EOF
+        ok "Wi-Fi network $ssid carried over"
+    done
+
+    # Tern, installed by this same script running as the new account inside the new system, with
+    # every question answered yes and sudo without a password until it's done.
+    say "Installing Tern for $name"
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$name" >/mnt/etc/sudoers.d/99-tern-install
+    chmod 440 /mnt/etc/sudoers.d/99-tern-install
+    if [ -f "${BASH_SOURCE[0]:-}" ]; then
+        install -Dm755 "${BASH_SOURCE[0]}" /mnt/var/tmp/tern-install.sh
+    else
+        curl -fsSL "$SCRIPT_URL" -o /mnt/var/tmp/tern-install.sh
+        chmod 755 /mnt/var/tmp/tern-install.sh
+    fi
+    status=0
+    arch-chroot /mnt su - "$name" -c \
+        "TERN_YES=1 TERN_COSMIC=$cosmic TERN_GDM=1 TERN_FIREWALL=1 bash /var/tmp/tern-install.sh" \
+        </dev/tty || status=$?
+    rm -f /mnt/etc/sudoers.d/99-tern-install /mnt/var/tmp/tern-install.sh
+    trap - ERR
+    if [ "$status" -ne 0 ]; then
+        warn "Arch is installed, but Tern's part stopped. Arch still starts (log in at the console as $name);"
+        warn "then run:  curl -fsSL $SCRIPT_URL | bash"
+    fi
+
+    sync
+    umount -R /mnt
+    [ "$encrypt" = 1 ] && cryptsetup close root
+    echo
+    bold "Done. Remove the USB and restart."
+    if [ "$encrypt" = 1 ]; then
+        echo "  • Type the disk passphrase, then log in as $name on the login screen."
+    else
+        echo "  • Log in as $name on the login screen."
+    fi
+    echo "  • For fingerprint login, enroll a finger once you're in:  fprintd-enroll"
+    ask "Restart now?" && systemctl reboot
+    exit "$status"
+fi
 
 # --- run as root: an account to install for -------------------------------------------------
 # Tern is installed for a user (in ~/.local, as a systemd user session), not for root. On a
@@ -149,7 +421,7 @@ reboot=0
 need=(niri:niri cargo:rust git:git cc:base-devel pkg-config:pkgconf)
 want=(
     pactl:pipewire-pulse wpctl:wireplumber nmcli:networkmanager nm-connection-editor:network-manager-applet
-    bluetoothctl:bluez-utils upower:upower playerctl:playerctl
+    bluetoothctl:bluez-utils /usr/lib/bluetooth/bluetoothd:bluez upower:upower playerctl:playerctl
     fd:fd notify-send:libnotify xdg-open:xdg-utils curl:curl alacritty:alacritty
 )
 # The COSMIC apps: System76's file manager, editor, terminal and so on, which suit Tern well.
@@ -189,7 +461,7 @@ if [ ${#missing_need[@]} -gt 0 ] || [ ${#missing_want[@]} -gt 0 ] || [ ${#missin
         for e in "${missing_need[@]}" "${missing_want[@]}"; do pkgs+=("${e#*:}"); done
         pkgs+=("${missing_cosmic[@]}")
         if ask "Install them with pacman (sudo pacman -S --needed ${pkgs[*]})?"; then
-            sudo pacman -S --needed "${pkgs[@]}"
+            pacman_s "${pkgs[@]}"
         fi
     else
         warn "Install them with your package manager. On Debian/Ubuntu the build also needs:"
@@ -264,7 +536,7 @@ if have pacman; then
         [ ${#missing_gpu[@]} -gt 0 ] && echo "    sudo pacman -S --needed ${missing_gpu[*]}"
         [ ${#gpu_units[@]} -gt 0 ] && echo "    sudo systemctl enable ${gpu_units[*]}"
         if ask "Install them?"; then
-            [ ${#missing_gpu[@]} -gt 0 ] && sudo pacman -S --needed "${missing_gpu[@]}"
+            [ ${#missing_gpu[@]} -gt 0 ] && pacman_s "${missing_gpu[@]}"
             [ ${#gpu_units[@]} -gt 0 ] && sudo systemctl enable "${gpu_units[@]}"
             ok "Graphics drivers installed"
             reboot=1
@@ -339,7 +611,7 @@ elif have pacman; then
         gdm=1
     fi
     if [ "$gdm" = 1 ]; then
-        sudo pacman -S --needed gdm fprintd
+        pacman_s gdm fprintd
         sudo systemctl enable gdm.service
         ok "GDM is the login screen from the next boot"
         reboot=1
@@ -365,7 +637,7 @@ if have systemctl; then
             systemctl is-enabled -q "$u" 2>/dev/null && disable_units+=("$u")
         done
     fi
-    if have bluetoothctl && [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] &&
+    if [ -f /usr/lib/systemd/system/bluetooth.service ] && [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] &&
         ! systemctl is-enabled -q bluetooth.service 2>/dev/null; then
         enable_units+=(bluetooth.service)
     fi
@@ -413,7 +685,7 @@ elif have pacman; then
         firewall=1
     fi
     if [ "$firewall" = 1 ]; then
-        pacman -Q firewalld >/dev/null 2>&1 || sudo pacman -S --needed firewalld
+        pacman -Q firewalld >/dev/null 2>&1 || pacman_s firewalld
         sudo systemctl enable firewalld.service
         ok "firewalld starts with the computer"
         reboot=1
