@@ -84,8 +84,8 @@ skip one, the matching menu is empty but everything else works.
 ### Optional: the COSMIC apps
 
 The installer asks whether you want System76's COSMIC apps: Files, Text Editor, Terminal, Media Player, Image
-Viewer and System Monitor. It installs only the apps, not the COSMIC desktop, and can make them your
-default apps.
+Viewer and System Monitor. It installs only the apps, not the COSMIC desktop, and makes them your
+default apps when it first installs them.
 
 ### Apps from Flathub
 
@@ -103,11 +103,14 @@ curl -fsSL https://raw.githubusercontent.com/alastairtech/tern/main/install.sh |
 
 The installer:
 
-1. checks for what Tern needs and offers to install anything missing (it asks before using `sudo`),
-2. asks whether you want the COSMIC apps,
-3. adds Flathub and installs the Bazaar app store,
-4. downloads Tern and builds it,
-5. adds Tern to your login screen, which needs your password.
+1. checks your computer and shows what it found,
+2. shows one checklist of what it would set up (missing packages, graphics drivers, the COSMIC apps, a
+   login screen, Flathub and the Bazaar app store...): move with the arrow keys, turn items on or off with
+   Space, and press Enter to start,
+3. asks for your `sudo` password once, then does the rest on its own: it downloads Tern, builds it and
+   adds it to your login screen, showing each step's progress (the full output goes to a log).
+
+It needs nothing beyond what the Arch install USB has, and run from that USB it installs Arch first.
 
 Then **log out, choose "Tern" on the login screen, and log in.**
 

@@ -10,59 +10,493 @@
 #   --uninstall   remove Tern (not the packages, drivers or login screen it set up)
 #
 # Booted from the Arch install USB (as root), it installs Arch on a disk first (erasing it, after
-# asking), then Tern in the new system. Otherwise:
-# builds Tern from source and installs it for you, in ~/.local. On a minimal Arch install it
-# also offers what's missing system-wide: packages, graphics drivers, a login screen (ReGreet),
-# the network and Bluetooth services, and a firewall. Each asks first. Run it again any time
-# to update.
+# asking), then Tern in the new system. Otherwise it checks the computer, shows one checklist of
+# what it would set up (packages, graphics drivers, a login screen, the network and Bluetooth
+# services, a firewall...), asks for sudo once, and does it all, building Tern from source into
+# ~/.local. Run it again any time to update.
+#
+# Needs nothing beyond what the Arch install USB has: bash, coreutils and a terminal. Each step's
+# output goes to a log (its path is shown if a step fails).
+#
 # Environment: TERN_DIR (where the code goes, default ~/.local/share/tern/src),
-# TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps question),
-# TERN_GREETER=1 or 0 (the login screen question, asked only when none is set up),
-# TERN_FIREWALL=1 or 0 (the firewalld question, asked only when no firewall is on),
+# TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps),
+# TERN_GREETER=1 or 0 (the login screen, offered only when none is set up),
+# TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
 # TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
-# TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options).
+# TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options), TERN_LOG (the log file),
+# NO_COLOR=1 (plain output).
 set -euo pipefail
 
 REPO_URL="https://github.com/alastairtech/tern.git"
 SCRIPT_URL="https://raw.githubusercontent.com/alastairtech/tern/main/install.sh"
 TERN_DIR="${TERN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/tern/src}"
+STARTED=$SECONDS
 
-bold() { printf '\033[1m%s\033[0m\n' "$*"; }
-say() { printf '\033[1;33m::\033[0m %s\n' "$*"; }
-ok() { printf '\033[1;32m✓\033[0m  %s\n' "$*"; }
-warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
+# ============================================================================================
+# The look: colours, glyphs and widgets, in plain bash (no dialog, no tput)
+# ============================================================================================
+
+# FANCY: draw spinners, menus and colour. INTERACTIVE: there's a keyboard to ask (/dev/tty, so
+# questions work through `curl | bash`, where stdin is the script).
+FANCY=0
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then FANCY=1; fi
+INTERACTIVE=0
+if { : </dev/tty; } 2>/dev/null; then INTERACTIVE=1; fi
+UTF8=0
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8* | *[Uu][Tt][Ff]8*) UTF8=1 ;; esac
+[ "$UTF8" = 1 ] || case "$(locale charmap 2>/dev/null)" in UTF-8) UTF8=1 ;; esac
+# The Linux console's font has box drawing and blocks but few other symbols.
+CONSOLE=0
+[ "${TERM:-}" = linux ] && CONSOLE=1
+
+RST="" BOLD="" DIM="" ACC="" OKC="" ERRC="" WARNC="" RED="" WHITE="" INV="" HIDE="" SHOW=""
+GRAD=()
+if [ "$FANCY" = 1 ]; then
+    RST=$'\033[0m' BOLD=$'\033[1m' DIM=$'\033[2m' INV=$'\033[7m' HIDE=$'\033[?25l' SHOW=$'\033[?25h'
+    if [ "$CONSOLE" = 1 ]; then
+        ACC=$'\033[1;34m' OKC=$'\033[1;32m' ERRC=$'\033[1;31m' WARNC=$'\033[1;33m' RED=$'\033[31m' WHITE=$'\033[1;37m'
+        GRAD=("$ACC" "$ACC" "$ACC" "$ACC" "$ACC" "$ACC")
+    elif [[ "${COLORTERM:-}" =~ ^(truecolor|24bit)$ ]]; then
+        # Tern's blue accent, the logo's red ring and white bird
+        ACC=$'\033[38;2;106;167;248m' OKC=$'\033[38;2;140;207;126m' ERRC=$'\033[38;2;232;104;104m'
+        WARNC=$'\033[38;2;240;166;74m' RED=$'\033[38;2;217;30;40m' WHITE=$'\033[1;38;2;251;251;251m'
+        for c in "176;208;255" "150;192;253" "128;180;250" "106;167;248" "90;150;238" "76;134;226"; do
+            GRAD+=($'\033[1;38;2;'"$c"'m')
+        done
+    else
+        ACC=$'\033[38;5;75m' OKC=$'\033[38;5;114m' ERRC=$'\033[38;5;167m' WARNC=$'\033[38;5;215m'
+        RED=$'\033[38;5;160m' WHITE=$'\033[1;38;5;231m'
+        for c in 153 117 111 75 69 68; do GRAD+=($'\033[1;38;5;'"$c"'m'); done
+    fi
+fi
+
+if [ "$UTF8" = 1 ] && [ "$CONSOLE" = 0 ]; then
+    G_OK="✓" G_FAIL="✗" G_WARN="!" G_ARROW="›" G_DOT="•" G_TODO="○" G_ON="◉" G_OFF="○" G_SKIP="·"
+    G_RULE="━" G_LINE="─" G_ELL="…" SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+    BOX=(╭ ╮ ╰ ╯ │ ─)
+elif [ "$UTF8" = 1 ]; then
+    G_OK="√" G_FAIL="x" G_WARN="!" G_ARROW=">" G_DOT="•" G_TODO="o" G_ON="[x]" G_OFF="[ ]" G_SKIP="-"
+    G_RULE="═" G_LINE="─" G_ELL="~" SPIN=('|' '/' '-' '\')
+    BOX=(┌ ┐ └ ┘ │ ─)
+else
+    G_OK="+" G_FAIL="x" G_WARN="!" G_ARROW=">" G_DOT="*" G_TODO="o" G_ON="[x]" G_OFF="[ ]" G_SKIP="-"
+    G_RULE="=" G_LINE="-" G_ELL="~" SPIN=('|' '/' '-' '\')
+    BOX=(+ + + + '|' -)
+fi
+
+cols() {
+    local c
+    c=$(stty size </dev/tty 2>/dev/null | cut -d' ' -f2) || true
+    [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -gt 20 ] || c=80
+    echo "$c"
+}
+# pad TEXT WIDTH: TEXT and spaces up to WIDTH characters (printf's %-10s counts bytes, which
+# the block and box characters here are several of).
+pad() { printf '%s%*s' "$1" $(($2 > ${#1} ? $2 - ${#1} : 0)) ''; }
+repeat() { local s="" i; for ((i = 0; i < $2; i++)); do s+=$1; done; printf '%s' "$s"; }
+elapsed() {
+    local s=$1
+    if [ "$s" -ge 60 ]; then printf '%dm %02ds' $((s / 60)) $((s % 60)); else printf '%ds' "$s"; fi
+}
+
+say() { printf '   %s%s%s %s\n' "$ACC" "$G_DOT" "$RST" "$*"; }
+ok() { printf '   %s%s%s %s\n' "$OKC" "$G_OK" "$RST" "$*"; }
+todo() { printf '   %s%s%s %s\n' "$ACC" "$G_TODO" "$RST" "$*"; }
+note() { printf '     %s%s%s\n' "$DIM" "$*" "$RST"; }
+warn() { printf '   %s%s%s %s\n' "$WARNC" "$G_WARN" "$RST" "$*" >&2; }
 die() {
-    warn "$*"
+    printf '\n   %s%s %s%s\n' "$ERRC$BOLD" "$G_FAIL" "$*" "$RST" >&2
+    [ -s "${LOG:-}" ] && printf '     %sThe full log is in %s%s\n' "$DIM" "$LOG" "$RST" >&2
     exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
-# Install packages with pacman; TERN_YES=1 also answers pacman's own "Proceed?".
-pacman_s() {
-    local yes=()
-    [ "${TERN_YES:-0}" = 1 ] && yes=(--noconfirm)
-    sudo pacman -S --needed "${yes[@]}" "$@"
+
+section() {
+    local w
+    w=$(($(cols) - 8 - ${#1}))
+    [ "$w" -gt 50 ] && w=50
+    [ "$w" -lt 3 ] && w=3
+    printf '\n %s%s%s %s%s%s %s%s%s\n\n' "$ACC" "$G_RULE$G_RULE" "$RST" "$BOLD" "$1" "$RST" "$DIM" "$(repeat "$G_LINE" "$w")" "$RST"
 }
 
-# Ask a yes/no question (default yes). Reads the terminal, so it works through `curl | bash`.
-ask() {
-    [ "${TERN_YES:-0}" = 1 ] && return 0
-    local ans
-    if [ -r /dev/tty ]; then
-        read -r -p "$1 [Y/n] " ans </dev/tty || ans=n
-    else
-        return 1
-    fi
-    [[ -z "$ans" || "$ans" =~ ^[Yy] ]]
+# A box around a title and lines of plain text.
+card() {
+    local title=$1 w=${#1} l
+    shift
+    for l in "$@"; do [ ${#l} -gt "$w" ] && w=${#l}; done
+    w=$((w + 4))
+    printf '   %s%s%s%s\n' "$ACC" "${BOX[0]}" "$(repeat "${BOX[5]}" "$w")" "${BOX[1]}$RST"
+    printf '   %s%s%s  %s%s%s  %s%s%s\n' "$ACC" "${BOX[4]}" "$RST" "$BOLD" "$(pad "$title" $((w - 4)))" "$RST" "$ACC" "${BOX[4]}" "$RST"
+    printf '   %s%s%s%*s%s%s%s\n' "$ACC" "${BOX[4]}" "$RST" "$w" "" "$ACC" "${BOX[4]}" "$RST"
+    for l in "$@"; do
+        printf '   %s%s%s  %s  %s%s%s\n' "$ACC" "${BOX[4]}" "$RST" "$(pad "$l" $((w - 4)))" "$ACC" "${BOX[4]}" "$RST"
+    done
+    printf '   %s%s%s%s\n' "$ACC" "${BOX[2]}" "$(repeat "${BOX[5]}" "$w")" "${BOX[3]}$RST"
 }
+
+# The tern from Tern's logo (sampled from assets/logo), and the wordmark.
+BIRD=(
+    '     ███▄▄▄▄▄'
+    '       ▀▀███████▄▄▄'
+    '           ▀█████████▄'
+    '              ▀████████▄'
+    '               ▀██████████'
+    '               ▄████████▀'
+    '               █████████'
+    '              ▄███████▀'
+    '             ▄█████████'
+    '          ▄▄▄███████████▄▄▄▄'
+    '  ▄▄▄▄▄█████████████████▀▀▀'
+    '    ▀▀        ▀▀▀▀▀▀'
+)
+WORD=(
+    '████████╗███████╗██████╗ ███╗   ██╗'
+    '╚══██╔══╝██╔════╝██╔══██╗████╗  ██║'
+    '   ██║   █████╗  ██████╔╝██╔██╗ ██║'
+    '   ██║   ██╔══╝  ██╔══██╗██║╚██╗██║'
+    '   ██║   ███████╗██║  ██║██║ ╚████║'
+    '   ╚═╝   ╚══════╝╚═╝  ╚═╝╚═╝  ╚═══╝'
+)
+banner() {
+    local sub=$1 i rule tag
+    if [ "$UTF8" != 1 ]; then
+        printf '\n   %sTERN DESKTOP%s  %s%s%s\n' "$BOLD" "$RST" "$DIM" "$sub" "$RST"
+        return
+    fi
+    rule="$RED$(repeat "$G_RULE" 9)$RST"
+    tag="$rule  ${WHITE}D E S K T O P$RST  $rule"
+    echo
+    if [ "$(cols)" -ge 74 ]; then
+        # the bird on the left, the wordmark beside it
+        # the subtitle centred under the 35-column wordmark
+        local centred
+        centred="$(printf '%*s' $(((35 - ${#sub}) / 2)) '')$DIM$sub$RST"
+        local right=("" "" "${WORD[@]}" "" "$tag" "$centred" "")
+        for i in "${!BIRD[@]}"; do
+            local r=${right[$i]}
+            if [ "$i" -ge 2 ] && [ "$i" -le 7 ]; then r="${GRAD[$((i - 2))]:-}$r$RST"; fi
+            printf '  %s%s%s  %s\n' "$WHITE" "$(pad "${BIRD[$i]}" 30)" "$RST" "$r"
+        done
+    else
+        for i in "${!WORD[@]}"; do printf '   %s%s%s\n' "${GRAD[$i]:-}" "${WORD[$i]}" "$RST"; done
+        printf '   %s\n   %*s%s%s%s\n' "$tag" $(((35 - ${#sub}) / 2)) '' "$DIM" "$sub" "$RST"
+    fi
+}
+
+# --- keys ---------------------------------------------------------------------------------------
+# Sets KEY: up, down, left, right, enter, space, tab, esc, backspace, or the character typed.
+read_key() {
+    local k rest=""
+    IFS= read -rsn1 k </dev/tty || { KEY=esc; return; }
+    case "$k" in
+    $'\e')
+        IFS= read -rsn2 -t 0.05 rest </dev/tty || true
+        case "$rest" in
+        '[A' | 'OA') KEY=up ;;
+        '[B' | 'OB') KEY=down ;;
+        '[C' | 'OC') KEY=right ;;
+        '[D' | 'OD') KEY=left ;;
+        '') KEY=esc ;;
+        *) KEY=other ;;
+        esac
+        ;;
+    '') KEY=enter ;;
+    ' ') KEY=space ;;
+    $'\t') KEY=tab ;;
+    $'\x7f' | $'\b') KEY=backspace ;;
+    *) KEY=$k ;;
+    esac
+}
+
+# The line a question leaves once answered.
+answered() { printf '\r\033[K   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$1" "$ACC" "$2" "$RST"; }
+
+# ask "question" [y|n]: yes/no, the default first. Without a keyboard, no (as before).
+ask() {
+    local q=$1 def=${2:-y} sel ans yes no
+    if [ "${TERN_YES:-0}" = 1 ]; then
+        answered "$q" Yes
+        return 0
+    fi
+    [ "$INTERACTIVE" = 1 ] || return 1
+    if [ "$FANCY" != 1 ]; then
+        read -r -p "   $q [$([ "$def" = y ] && echo Y/n || echo y/N)] " ans </dev/tty || ans=n
+        [ -n "$ans" ] || ans=$def
+        [[ "$ans" =~ ^[Yy] ]]
+        return
+    fi
+    [ "$def" = y ] && sel=0 || sel=1
+    # one line, so it can be redrawn in place
+    local avail=$(($(cols) - 18))
+    [ ${#q} -gt "$avail" ] && [ "$avail" -gt 10 ] && q="${q:0:$((avail - 1))}$G_ELL"
+    printf '%s' "$HIDE"
+    while :; do
+        if [ "$sel" = 0 ]; then
+            yes="$ACC$INV Yes $RST" no="$DIM No $RST"
+        else
+            yes="$DIM Yes $RST" no="$ACC$INV No $RST"
+        fi
+        printf '\r\033[K   %s?%s %s%s%s  %s %s' "$ACC" "$RST" "$BOLD" "$q" "$RST" "$yes" "$no"
+        read_key
+        case "$KEY" in
+        left | right | tab | h | l) sel=$((1 - sel)) ;;
+        y | Y) sel=0 && break ;;
+        n | N) sel=1 && break ;;
+        enter) break ;;
+        esac
+    done
+    printf '%s' "$SHOW"
+    answered "$q" "$([ "$sel" = 0 ] && echo Yes || echo No)"
+    return "$sel"
+}
+
+# choose VAR "question" "label<TAB>detail"...: an arrow-key menu; VAR gets the index chosen.
+choose() {
+    local __var=$1 q=$2 __n __i __w=0 __sel=0 __drawn=0 __label __detail
+    shift 2
+    local __items=("$@")
+    __n=${#__items[@]}
+    for __i in "${!__items[@]}"; do
+        __label=${__items[$__i]%%$'\t'*}
+        [ ${#__label} -gt "$__w" ] && __w=${#__label}
+    done
+    if [ "$FANCY" != 1 ]; then
+        echo "   $q"
+        for __i in "${!__items[@]}"; do
+            __label=${__items[$__i]%%$'\t'*} __detail=""
+            [[ "${__items[$__i]}" == *$'\t'* ]] && __detail=${__items[$__i]#*$'\t'}
+            printf '     %d) %s  %s\n' $((__i + 1)) "$(pad "$__label" "$__w")" "$__detail"
+        done
+        while :; do
+            read -r -p "   Number: " __i </dev/tty || die "Stopped: nothing was changed."
+            [[ "$__i" =~ ^[0-9]+$ ]] && [ "$__i" -ge 1 ] && [ "$__i" -le "$__n" ] && break
+            warn "Type one of the numbers above."
+        done
+        printf -v "$__var" '%s' $((__i - 1))
+        return
+    fi
+    printf '   %s?%s %s%s%s\n' "$ACC" "$RST" "$BOLD" "$q" "$RST"
+    printf '%s' "$HIDE"
+    while :; do
+        [ "$__drawn" = 1 ] && printf '\r\033[%dA' "$__n"
+        for __i in "${!__items[@]}"; do
+            __label=${__items[$__i]%%$'\t'*} __detail=""
+            [[ "${__items[$__i]}" == *$'\t'* ]] && __detail=${__items[$__i]#*$'\t'}
+            if [ "$__i" = "$__sel" ]; then
+                printf '\r\033[K     %s%s %s%s%s  %s\n' "$ACC" "$G_ARROW" "$BOLD" "$(pad "$__label" "$__w")" "$RST" "$__detail"
+            else
+                printf '\r\033[K       %s  %s%s%s\n' "$(pad "$__label" "$__w")" "$DIM" "$__detail" "$RST"
+            fi
+        done
+        printf '\r\033[K     %sUp/Down to move, Enter to choose%s' "$DIM" "$RST"
+        __drawn=1
+        read_key
+        case "$KEY" in
+        up | k) __sel=$(((__sel - 1 + __n) % __n)) ;;
+        down | j | tab) __sel=$(((__sel + 1) % __n)) ;;
+        [1-9]) [ "$KEY" -le "$__n" ] && __sel=$((KEY - 1)) ;;
+        enter) break ;;
+        esc | q) printf '%s\n' "$SHOW" && die "Stopped: nothing was changed." ;;
+        esac
+    done
+    printf '%s\r\033[%dA\033[J' "$SHOW" "$__n"
+    printf '\033[1A'
+    answered "$q" "${__items[$__sel]%%$'\t'*}"
+    printf -v "$__var" '%s' "$__sel"
+}
+
+# prompt VAR "question" [default] [check-function] [what's wrong]: a line of text, the default
+# already typed in (and editable).
+prompt() {
+    local __var=$1 __q=$2 __def=${3:-} __check=${4:-} __err=${5:-} __ans __lines=0
+    while :; do
+        if [ "$FANCY" = 1 ]; then
+            IFS= read -e -r -i "$__def" -p $'   \001'"$ACC"$'\002?\001'"$RST$BOLD"$'\002 '"$__q"$'\001'"$RST"$'\002  \001'"$ACC"$'\002'"$G_ARROW"$'\001'"$RST"$'\002 ' __ans </dev/tty ||
+                die "Stopped: nothing was changed."
+        else
+            read -r -p "   $__q${__def:+ [$__def]}: " __ans </dev/tty || die "Stopped: nothing was changed."
+            [ -n "$__ans" ] || __ans=$__def
+        fi
+        __lines=$((__lines + 1))
+        if [ -z "$__check" ] || "$__check" "$__ans"; then break; fi
+        printf '     %s%s %s%s\n' "$ERRC" "$G_FAIL" "$__err" "$RST"
+        __lines=$((__lines + 1))
+        __def=$__ans
+    done
+    if [ "$FANCY" = 1 ]; then
+        printf '\033[%dA\r\033[J' "$__lines"
+        answered "$__q" "$__ans"
+    fi
+    printf -v "$__var" '%s' "$__ans"
+}
+
+# Reads a password, showing a dot for each character.
+read_hidden() {
+    local __v=$1 __s="" __k
+    printf '\r\033[K   %s?%s %s%s%s  %s%s%s ' "$ACC" "$RST" "$BOLD" "$2" "$RST" "$ACC" "$G_ARROW" "$RST"
+    while IFS= read -rsn1 __k </dev/tty; do
+        case "$__k" in
+        '') break ;;
+        $'\x7f' | $'\b')
+            if [ -n "$__s" ]; then
+                __s=${__s%?}
+                printf '\b \b'
+            fi
+            ;;
+        $'\e') IFS= read -rsn2 -t 0.05 __k </dev/tty || true ;; # arrow keys: ignored
+        *)
+            __s+=$__k
+            printf '%s' "$G_DOT"
+            ;;
+        esac
+    done
+    echo
+    printf -v "$__v" '%s' "$__s"
+}
+
+# secret VAR "question": asked twice, not shown.
+secret() {
+    local __var=$1 __a __b __lines=0
+    while :; do
+        if [ "$FANCY" = 1 ]; then
+            read_hidden __a "$2"
+            read_hidden __b "Again, to check"
+        else
+            read -rs -p "   $2: " __a </dev/tty
+            echo
+            read -rs -p "   Again, to check: " __b </dev/tty
+            echo
+        fi
+        __lines=$((__lines + 2))
+        [ -n "$__a" ] && [ "$__a" = "$__b" ] && break
+        printf '     %s%s They didn'"'"'t match, or were empty. Try again.%s\n' "$ERRC" "$G_FAIL" "$RST"
+        __lines=$((__lines + 1))
+    done
+    if [ "$FANCY" = 1 ]; then
+        printf '\033[%dA\r\033[J' "$__lines"
+        answered "$2" "$(repeat "$G_DOT" 8)"
+    fi
+    printf -v "$__var" '%s' "$__a"
+}
+
+# --- running steps --------------------------------------------------------------------------------
+# Every step's output goes to the log; on screen a spinner shows the step, its latest line of
+# output and the time it has taken.
+LOG="${TERN_LOG:-}"
+if [ -z "$LOG" ]; then
+    LOG=$(mktemp "${TMPDIR:-/tmp}/tern-install.XXXXXX") && mv "$LOG" "$LOG.log" && LOG="$LOG.log"
+fi
+: >>"$LOG"
+RUN_PID="" SUDO_KEEP="" RC=0
+EXIT_HOOKS=()
+
+kill_tree() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+    kill "$1" 2>/dev/null || true
+}
+cleanup() {
+    local h
+    [ -n "$RUN_PID" ] && kill_tree "$RUN_PID"
+    [ -n "$SUDO_KEEP" ] && kill "$SUDO_KEEP" 2>/dev/null
+    for h in "${EXIT_HOOKS[@]}"; do eval "$h" || true; done
+    if [ "$FANCY" = 1 ]; then printf '%s' "$SHOW"; fi
+    [ "$INTERACTIVE" = 1 ] && stty echo </dev/tty 2>/dev/null
+    return 0
+}
+trap cleanup EXIT
+trap 'printf "\n"; exit 130' INT TERM HUP
+
+# _run "label" command...: sets RC. Never called in a condition (`if`, `||`): bash would then
+# ignore `set -e` inside the step, and a failing command in it would go unnoticed.
+_run() {
+    local label=$1 step t0=$SECONDS i=0 line="" avail detail
+    shift
+    step=$(mktemp)
+    printf '\n=== %s (%s)\n' "$label" "$(date '+%H:%M:%S')" >>"$LOG"
+    RC=0
+    ("$@") </dev/null >"$step" 2>&1 &
+    RUN_PID=$!
+    if [ "$FANCY" = 1 ]; then
+        printf '%s' "$HIDE"
+        while kill -0 "$RUN_PID" 2>/dev/null; do
+            if [ $((i % 3)) = 0 ]; then
+                # the latest line of output, without colours or progress-bar carriage returns
+                line=$(tail -c 400 "$step" 2>/dev/null | tr '\r' '\n' | sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/^[[:space:]]*//' | grep -v '^$' | tail -n1) || true
+            fi
+            avail=$(($(cols) - ${#label} - 20))
+            detail=""
+            if [ "$avail" -gt 10 ] && [ -n "$line" ]; then
+                detail=${line:0:$avail}
+                [ ${#line} -gt "$avail" ] && detail="${detail:0:$((avail - 1))}$G_ELL"
+                detail="  $DIM$detail$RST"
+            fi
+            printf '\r\033[K   %s%s%s %s%s  %s%s%s' "$ACC" "${SPIN[$((i % ${#SPIN[@]}))]}" "$RST" "$label" "$detail" "$DIM" "$(elapsed $((SECONDS - t0)))" "$RST"
+            i=$((i + 1))
+            sleep 0.1
+        done
+        printf '%s' "$SHOW"
+    else
+        printf '   %s %s\n' "$G_DOT" "$label"
+        tail -n +1 -f --pid="$RUN_PID" "$step" 2>/dev/null | sed 's/^/     /' || true
+    fi
+    wait "$RUN_PID" || RC=$?
+    RUN_PID=""
+    cat "$step" >>"$LOG"
+    if [ "$RC" = 0 ]; then
+        printf '\r\033[K   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$label" "$DIM" "$(elapsed $((SECONDS - t0)))" "$RST"
+    else
+        printf '\r\033[K   %s%s %s%s\n' "$ERRC" "$G_FAIL" "$label" "$RST"
+        if [ "$FANCY" = 1 ]; then
+            tail -n 15 "$step" | sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e "s/^/     $DIM/" -e "s/\$/$RST/"
+        fi
+        echo "=== failed with status $RC" >>"$LOG"
+    fi
+    rm -f "$step"
+}
+# run "label" command...: a step that must work (the install stops if it doesn't).
+run() {
+    _run "$@"
+    [ "$RC" = 0 ] || die "The install stopped there. Fix what's above, then run this again."
+}
+# try "label" command...: a step that may fail; RC says how it went.
+try() { _run "$@"; }
+
+# sudo once, up front, kept fresh while the steps run.
+sudo_start() {
+    [ "$(id -u)" = 0 ] && return 0
+    [ -z "$SUDO_KEEP" ] || return 0
+    if ! sudo -n true 2>/dev/null; then
+        note "Some steps change the system, so sudo needs your password (once)."
+        sudo -v -p "   ${ACC}?${RST} ${BOLD}Password for $USER${RST}  ${ACC}${G_ARROW}${RST} " </dev/tty ||
+            die "sudo didn't accept the password."
+    fi
+    (while sleep 45; do
+        kill -0 $$ 2>/dev/null || exit 0
+        sudo -n -v 2>/dev/null || exit 0
+    done) &
+    SUDO_KEEP=$!
+}
+
+# ============================================================================================
+# Options
+# ============================================================================================
 
 for arg in "$@"; do
     case "$arg" in
     --reinstall) TERN_REINSTALL=1 ;;
     --uninstall) TERN_UNINSTALL=1 ;;
     -h | --help)
-        echo "Install Tern Desktop. Options: --reinstall (delete Tern's code, build and settings, then"
-        echo "install it fresh), --uninstall (remove Tern). Through curl: ... | bash -s -- --reinstall"
+        banner "installer"
+        echo
+        echo "   Installs Tern Desktop, or updates it when it's installed. Run it again any time."
+        echo
+        echo "   --reinstall   delete Tern's code, build and settings, then install it fresh"
+        echo "   --uninstall   remove Tern (the packages and login screen it set up stay)"
+        echo
+        echo "   Through curl:  curl -fsSL $SCRIPT_URL | bash -s -- --reinstall"
+        echo "   Answer yes to everything:  TERN_YES=1 (more settings at the top of this script)"
         exit 0
         ;;
     *) die "Unknown option: $arg (use --reinstall or --uninstall)" ;;
@@ -72,13 +506,23 @@ reinstall="${TERN_REINSTALL:-0}"
 uninstall="${TERN_UNINSTALL:-0}"
 [ "$reinstall" != 1 ] || [ "$uninstall" != 1 ] || die "Use --reinstall or --uninstall, not both."
 
-bold "Tern Desktop installer"
-echo
+# A run inside another (as the new account, or in the new system) gets a short header.
+if [ "${TERN_SUBRUN:-0}" = 1 ]; then
+    printf '\n   %sTern Desktop%s %s%s installing for %s%s\n' "$WHITE" "$RST" "$DIM" "$G_SKIP" "$USER" "$RST"
+elif [ "$uninstall" = 1 ]; then
+    banner "uninstaller"
+else
+    banner "installer"
+fi
 
 [ "$(uname -s)" = Linux ] || die "Tern runs on Linux."
 have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
 
-# --- fresh install from the Arch USB --------------------------------------------------------
+valid_name() { [[ "$1" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$1" != root ]; }
+
+# ============================================================================================
+# Fresh install from the Arch USB
+# ============================================================================================
 # Booted from the Arch install USB (archiso): put Arch on a disk, then Tern in it, in one run.
 # Every question comes first; after the last (typing the disk's name to erase it) it runs on
 # its own. UEFI only (systemd-boot), a whole disk, ext4, and LUKS encryption if you want it.
@@ -87,35 +531,18 @@ have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
 # TERN_IN_NEW_SYSTEM marks that run too.
 if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" != 1 ]; then
     [ "$uninstall" != 1 ] || die "This is the Arch install USB: there's no Tern here to uninstall."
-    [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and Tern's installer needs UEFI.
-   Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
-    [ -r /dev/tty ] || die "Run this from the computer's console, so it can ask questions."
+
+    section "Install Arch Linux and Tern"
+    [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and the installer needs UEFI.
+     Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
+    ok "UEFI firmware"
+    [ "$INTERACTIVE" = 1 ] || die "Run this from the computer's console, so it can ask questions."
     curl -fsI --max-time 10 https://archlinux.org >/dev/null ||
         die "No internet connection. For Wi-Fi run 'iwctl', then: station wlan0 connect YOUR-NETWORK"
+    ok "Connected to the internet"
     timedatectl set-ntp true 2>/dev/null || true
-
-    # prompt VAR "question" [default]
-    prompt() {
-        local ans
-        read -r -p "$2${3:+ [$3]}: " ans </dev/tty
-        printf -v "$1" '%s' "${ans:-${3:-}}"
-    }
-    # secret VAR "question": asked twice, not shown
-    secret() {
-        local a b
-        while :; do
-            read -rs -p "$2: " a </dev/tty
-            echo
-            read -rs -p "Again, to check: " b </dev/tty
-            echo
-            [ -n "$a" ] && [ "$a" = "$b" ] && break
-            warn "They didn't match, or were empty. Try again."
-        done
-        printf -v "$1" '%s' "$a"
-    }
-
-    bold "Install Arch Linux and Tern on this computer"
-    echo "This erases a whole disk. Answer a few questions; nothing is changed until the last one."
+    echo
+    note "This erases a whole disk. Answer a few questions: nothing changes until the last one."
     echo
 
     # The disk. Not the USB this is running from, and not RAM disks or CD drives.
@@ -125,40 +552,30 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     mapfile -t disks < <(lsblk -dpno NAME,TYPE,RO | awk '$2 == "disk" && $3 == 0 {print $1}' |
         grep -Ev '^/dev/(zram|loop|sr)' | grep -vx "/dev/${boot_disk:-none}" || true)
     [ ${#disks[@]} -gt 0 ] || die "No disk to install to was found."
-    say "Disks:"
-    for i in "${!disks[@]}"; do
-        printf '    %d) %s  %s  %s\n' $((i + 1)) "${disks[$i]}" \
-            "$(lsblk -dno SIZE "${disks[$i]}" | xargs)" "$(lsblk -dno MODEL "${disks[$i]}" | xargs)"
+    disk_items=()
+    for d in "${disks[@]}"; do
+        disk_items+=("$d"$'\t'"$(lsblk -dno SIZE "$d" | xargs)  $(lsblk -dno MODEL "$d" | xargs)")
     done
-    while :; do
-        prompt n "Install to which disk (number)" "$([ ${#disks[@]} -eq 1 ] && echo 1)"
-        [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#disks[@]} ] && break
-        warn "Type one of the numbers above."
-    done
-    disk="${disks[$((n - 1))]}"
+    choose n "Install to which disk?" "${disk_items[@]}"
+    disk="${disks[$n]}"
     [ "$(lsblk -bdno SIZE "$disk")" -ge $((20 * 1024 ** 3)) ] || die "$disk is too small: Arch and Tern need at least 20 GB."
 
     encrypt=0
-    if ask "Encrypt the disk? (You'll type a passphrase every time the computer starts.)"; then
+    note "Encryption keeps your files safe if the computer is lost or stolen;"
+    note "you'd type a passphrase every time it starts."
+    if ask "Encrypt the disk?"; then
         encrypt=1
         secret luks_pass "Disk passphrase"
     fi
 
-    while :; do
-        prompt name "Your account name (lowercase, e.g. alex)"
-        [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && [ "$name" != root ] && break
-        warn "Use lowercase letters, digits, - and _ (and not 'root')."
-    done
-    secret user_pass "Password for $name (for logging in and sudo)"
+    prompt name "Your account name" "" valid_name "Use lowercase letters, digits, - and _ (and not 'root'), e.g. alex."
+    secret user_pass "Password for $name"
 
     prompt host "Computer name" "tern"
     tz_guess=$(curl -fs --max-time 5 https://ipapi.co/timezone 2>/dev/null || true)
     [ -f "/usr/share/zoneinfo/$tz_guess" ] || tz_guess=UTC
-    while :; do
-        prompt tz "Time zone" "$tz_guess"
-        [ -f "/usr/share/zoneinfo/$tz" ] && break
-        warn "Not a time zone. Examples: Australia/Melbourne, Europe/London, America/New_York."
-    done
+    valid_tz() { [ -n "$1" ] && [ -f "/usr/share/zoneinfo/$1" ]; }
+    prompt tz "Time zone" "$tz_guess" valid_tz "Not a time zone. Examples: Australia/Melbourne, Europe/London, America/New_York."
     case "$tz" in
     Australia/*) locale_guess=en_AU.UTF-8 ;;
     Europe/London) locale_guess=en_GB.UTF-8 ;;
@@ -166,143 +583,161 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
     America/Toronto | America/Vancouver) locale_guess=en_CA.UTF-8 ;;
     *) locale_guess=en_US.UTF-8 ;;
     esac
-    while :; do
-        prompt locale "Language and formats" "$locale_guess"
-        grep -q "^$locale " /usr/share/i18n/SUPPORTED 2>/dev/null && break
-        warn "Not a locale. Examples: en_AU.UTF-8, en_US.UTF-8, de_DE.UTF-8."
-    done
-    while :; do
-        prompt keymap "Keyboard layout for the console and disk passphrase" "us"
-        localectl list-keymaps 2>/dev/null | grep -qx "$keymap" && break
-        warn "Not a keyboard layout. Examples: us, uk, de."
-    done
-    echo "Tern can install the COSMIC apps alongside it: Files, Text Editor, Terminal, Media Player,"
-    echo "Image Viewer and System Monitor (from System76). Only the apps, not the COSMIC desktop."
+    valid_locale() { [ -n "$1" ] && grep -q "^$1 " /usr/share/i18n/SUPPORTED 2>/dev/null; }
+    prompt locale "Language and formats" "$locale_guess" valid_locale "Not a locale. Examples: en_AU.UTF-8, en_US.UTF-8, de_DE.UTF-8."
+    valid_keymap() { [ -n "$1" ] && localectl list-keymaps 2>/dev/null | grep -qx "$1"; }
+    prompt keymap "Keyboard layout" "us" valid_keymap "Not a keyboard layout. Examples: us, uk, de."
+    note "The COSMIC apps (from System76) suit Tern: Files, Text Editor, Terminal, Media Player,"
+    note "Image Viewer and System Monitor. Only the apps, not the COSMIC desktop."
     cosmic=0
     ask "Install the COSMIC apps?" && cosmic=1
 
+    section "Ready to install"
+    summary=("Disk       $disk, $(lsblk -dno SIZE,MODEL "$disk" | xargs)"
+        "           ERASED, ext4$([ "$encrypt" = 1 ] && echo ', encrypted')"
+        "Account    $name (with sudo; root's password is locked)"
+        "Computer   $host, $tz, $locale, keyboard $keymap"
+        ""
+        "Then       Tern, graphics drivers, the ReGreet login screen"
+        "           (with fingerprint login), the latest niri,"
+        "           NetworkManager, Bluetooth, firewalld, Flatpak"
+        "           with Flathub and the Bazaar app store$([ "$cosmic" = 1 ] && echo ',')")
+    [ "$cosmic" = 1 ] && summary+=("           the COSMIC apps")
+    card "Arch Linux and Tern Desktop" "${summary[@]}"
     echo
-    say "Ready to install:"
-    echo "    Disk:       $disk ($(lsblk -dno SIZE,MODEL "$disk" | xargs)), ERASED, ext4$([ "$encrypt" = 1 ] && echo ', encrypted')"
-    echo "    Account:    $name (with sudo; root's password is locked)"
-    echo "    Computer:   $host, $tz, $locale, keyboard $keymap"
-    echo "    Then:       Tern, graphics drivers, ReGreet login screen (with fingerprint login),"
-    echo "                the latest niri, NetworkManager, Bluetooth, firewalld, Flatpak with Flathub,"
-    echo "                the Bazaar app store$([ "$cosmic" = 1 ] && echo ', the COSMIC apps')"
-    echo
-    prompt confirm "Everything on $disk will be erased. Type $disk to go ahead"
+    printf '   %s%s Everything on %s will be erased.%s\n' "$ERRC$BOLD" "$G_WARN" "$disk" "$RST"
+    prompt confirm "Type $disk to go ahead"
     [ "$confirm" = "$disk" ] || die "Stopped: nothing was changed."
 
-    trap 'warn "The install stopped (line $LINENO) and the disk is half set up. Run this again to start over."' ERR
+    on_err() { printf '\n   %s%s The install stopped (line %s) and the disk is half set up.%s\n     Run this again to start over. The log: %s\n' "$ERRC$BOLD" "$G_FAIL" "$1" "$RST" "$LOG" >&2; }
+    trap 'on_err $LINENO' ERR
+    EXIT_HOOKS+=('[ -d /mnt/var/log ] && cp "$LOG" /mnt/var/log/tern-install.log 2>/dev/null')
 
-    # Partitions: a 1 GiB EFI system partition (the kernels live there, for systemd-boot) and
-    # the rest for Arch.
-    say "Partitioning $disk"
-    umount -R /mnt 2>/dev/null || true
-    [ -e /dev/mapper/root ] && cryptsetup close root
-    # Let go of whatever is still using the disk (the USB may have turned on swap, LVM volumes,
-    # RAID arrays or encrypted volumes it found there): the innermost first, then the disk is free.
-    have vgchange && vgchange -an >/dev/null 2>&1 || true
-    lsblk -lnpo NAME,TYPE "$disk" | tail -n +2 | tac | while read -r dev type; do
-        swapoff "$dev" 2>/dev/null || true
-        umount -qA "$dev" 2>/dev/null || true
-        case "$type" in
-        crypt) cryptsetup close "$dev" 2>/dev/null || true ;;
-        lvm) dmsetup remove "$dev" 2>/dev/null || true ;;
-        raid*) mdadm --stop "$dev" >/dev/null 2>&1 || true ;;
-        esac
-    done
-    wipefs -af "$disk" >/dev/null
-    sfdisk -q --wipe always "$disk" <<'EOF'
-label: gpt
-size=1GiB, type=uefi, name="EFI"
-type=linux, name="root"
-EOF
+    section "Installing Arch Linux"
     case "$disk" in
     *[0-9]) esp="${disk}p1" root_part="${disk}p2" ;;
     *) esp="${disk}1" root_part="${disk}2" ;;
     esac
-    # The kernel and udev can take a moment to show the new partitions.
-    partprobe "$disk" 2>/dev/null || true
-    udevadm settle
-    for _ in $(seq 20); do
-        [ -b "$esp" ] && [ -b "$root_part" ] && break
-        sleep 0.5
-    done
-    [ -b "$esp" ] && [ -b "$root_part" ] || die "The new partitions on $disk didn't appear. Restart the USB and run this again."
     root_dev="$root_part"
-    if [ "$encrypt" = 1 ]; then
-        say "Encrypting $root_part"
+    [ "$encrypt" = 1 ] && root_dev=/dev/mapper/root
+
+    # Let go of whatever is still using the disk (the USB may have turned on swap, LVM volumes,
+    # RAID arrays or encrypted volumes it found there): the innermost first, then the disk is free.
+    free_disk() {
+        umount -R /mnt 2>/dev/null || true
+        [ -e /dev/mapper/root ] && cryptsetup close root
+        have vgchange && vgchange -an >/dev/null 2>&1 || true
+        lsblk -lnpo NAME,TYPE "$disk" | tail -n +2 | tac | while read -r dev type; do
+            swapoff "$dev" 2>/dev/null || true
+            umount -qA "$dev" 2>/dev/null || true
+            case "$type" in
+            crypt) cryptsetup close "$dev" 2>/dev/null || true ;;
+            lvm) dmsetup remove "$dev" 2>/dev/null || true ;;
+            raid*) mdadm --stop "$dev" >/dev/null 2>&1 || true ;;
+            esac
+        done
+        wipefs -af "$disk"
+    }
+    # A 1 GiB EFI system partition (the kernels live there, for systemd-boot) and the rest for Arch.
+    partition() {
+        sfdisk --wipe always "$disk" <<'EOF'
+label: gpt
+size=1GiB, type=uefi, name="EFI"
+type=linux, name="root"
+EOF
+        # The kernel and udev can take a moment to show the new partitions.
+        partprobe "$disk" 2>/dev/null || true
+        udevadm settle
+        for _ in $(seq 20); do
+            [ -b "$esp" ] && [ -b "$root_part" ] && break
+            sleep 0.5
+        done
+        [ -b "$esp" ] && [ -b "$root_part" ] || {
+            echo "The new partitions on $disk didn't appear. Restart the USB and run this again."
+            exit 1
+        }
+    }
+    encrypt_root() {
         printf '%s' "$luks_pass" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$root_part"
         printf '%s' "$luks_pass" | cryptsetup open --key-file=- "$root_part" root
-        root_dev=/dev/mapper/root
-    fi
-    mkfs.fat -F 32 -n EFI "$esp" >/dev/null
-    mkfs.ext4 -F -q -L root "$root_dev"
-    mount "$root_dev" /mnt
-    mount --mkdir -o fmask=0077,dmask=0077 "$esp" /mnt/boot
+    }
+    format() {
+        mkfs.fat -F 32 -n EFI "$esp"
+        mkfs.ext4 -F -L root "$root_dev"
+        mount "$root_dev" /mnt
+        mount --mkdir -o fmask=0077,dmask=0077 "$esp" /mnt/boot
+    }
+    run "Freeing $disk" free_disk
+    run "Partitioning $disk" partition
+    [ "$encrypt" = 1 ] && run "Encrypting the disk" encrypt_root
+    run "Formatting" format
 
     # Arch itself. The rest (niri, drivers, login screen...) comes from Tern's part below.
-    say "Installing Arch"
     ucode=""
     grep -q GenuineIntel /proc/cpuinfo && ucode=intel-ucode
     grep -q AuthenticAMD /proc/cpuinfo && ucode=amd-ucode
     base_pkgs=(base linux linux-firmware sof-firmware cryptsetup sudo networkmanager git curl nano man-db)
     [ -n "$ucode" ] && base_pkgs+=("$ucode")
-    pacstrap -K /mnt "${base_pkgs[@]}"
+    run "Installing Arch Linux (a few minutes)" pacstrap -K /mnt "${base_pkgs[@]}"
     genfstab -U /mnt >>/mnt/etc/fstab
 
-    say "Setting up the system"
-    ln -sf "/usr/share/zoneinfo/$tz" /mnt/etc/localtime
-    arch-chroot /mnt hwclock --systohc
-    sed -i "s/^#\\($locale \\)/\\1/" /mnt/etc/locale.gen
-    arch-chroot /mnt locale-gen >/dev/null
-    echo "LANG=$locale" >/mnt/etc/locale.conf
-    echo "KEYMAP=$keymap" >/mnt/etc/vconsole.conf
-    echo "$host" >/mnt/etc/hostname
+    setup_system() {
+        ln -sf "/usr/share/zoneinfo/$tz" /mnt/etc/localtime
+        arch-chroot /mnt hwclock --systohc
+        sed -i "s/^#\\($locale \\)/\\1/" /mnt/etc/locale.gen
+        arch-chroot /mnt locale-gen
+        echo "LANG=$locale" >/mnt/etc/locale.conf
+        echo "KEYMAP=$keymap" >/mnt/etc/vconsole.conf
+        echo "$host" >/mnt/etc/hostname
 
-    # Unlocking the disk at startup: the initramfs's own hooks (systemd-based or busybox-based,
-    # whichever this mkinitcpio defaults to) and the matching kernel options.
-    hooks=$(grep -E '^HOOKS=' /mnt/etc/mkinitcpio.conf)
-    if [ "$encrypt" = 1 ]; then
-        luks_uuid=$(blkid -s UUID -o value "$root_part")
-        if grep -qw systemd <<<"$hooks"; then
-            enc_hook=sd-encrypt
-            root_opts="rd.luks.name=$luks_uuid=root root=/dev/mapper/root rw"
+        # Unlocking the disk at startup: the initramfs's own hooks (systemd-based or busybox-based,
+        # whichever this mkinitcpio defaults to) and the matching kernel options.
+        local hooks root_opts luks_uuid enc_hook ucode_line kind
+        hooks=$(grep -E '^HOOKS=' /mnt/etc/mkinitcpio.conf)
+        if [ "$encrypt" = 1 ]; then
+            luks_uuid=$(blkid -s UUID -o value "$root_part")
+            if grep -qw systemd <<<"$hooks"; then
+                enc_hook=sd-encrypt
+                root_opts="rd.luks.name=$luks_uuid=root root=/dev/mapper/root rw"
+            else
+                enc_hook=encrypt
+                root_opts="cryptdevice=UUID=$luks_uuid:root root=/dev/mapper/root rw"
+            fi
+            sed -i -E "/^HOOKS=/ s/\\bfilesystems\\b/$enc_hook filesystems/" /mnt/etc/mkinitcpio.conf
+            arch-chroot /mnt mkinitcpio -P
         else
-            enc_hook=encrypt
-            root_opts="cryptdevice=UUID=$luks_uuid:root root=/dev/mapper/root rw"
+            root_opts="root=UUID=$(blkid -s UUID -o value "$root_dev") rw"
         fi
-        sed -i -E "/^HOOKS=/ s/\\bfilesystems\\b/$enc_hook filesystems/" /mnt/etc/mkinitcpio.conf
-        arch-chroot /mnt mkinitcpio -P
-    else
-        root_opts="root=UUID=$(blkid -s UUID -o value "$root_dev") rw"
-    fi
 
-    # systemd-boot. Microcode goes in the initramfs when mkinitcpio has the microcode hook,
-    # otherwise it's loaded first, from its own file.
-    arch-chroot /mnt bootctl install >/dev/null
-    ucode_line=""
-    [ -n "$ucode" ] && ! grep -qw microcode <<<"$hooks" && ucode_line="initrd  /$ucode.img"
-    printf 'default arch.conf\ntimeout 3\neditor no\n' >/mnt/boot/loader/loader.conf
-    for kind in "" -fallback; do
-        {
-            echo "title   Arch Linux${kind:+ (fallback)}"
-            echo "linux   /vmlinuz-linux"
-            [ -n "$ucode_line" ] && echo "$ucode_line"
-            echo "initrd  /initramfs-linux$kind.img"
-            echo "options $root_opts"
-        } >"/mnt/boot/loader/entries/arch$kind.conf"
-    done
-    arch-chroot /mnt systemctl enable --quiet systemd-boot-update.service NetworkManager.service
+        # systemd-boot. Microcode goes in the initramfs when mkinitcpio has the microcode hook,
+        # otherwise it's loaded first, from its own file.
+        arch-chroot /mnt bootctl install
+        ucode_line=""
+        [ -n "$ucode" ] && ! grep -qw microcode <<<"$hooks" && ucode_line="initrd  /$ucode.img"
+        printf 'default arch.conf\ntimeout 3\neditor no\n' >/mnt/boot/loader/loader.conf
+        for kind in "" -fallback; do
+            {
+                echo "title   Arch Linux${kind:+ (fallback)}"
+                echo "linux   /vmlinuz-linux"
+                [ -n "$ucode_line" ] && echo "$ucode_line"
+                echo "initrd  /initramfs-linux$kind.img"
+                echo "options $root_opts"
+            } >"/mnt/boot/loader/entries/arch$kind.conf"
+        done
+        arch-chroot /mnt systemctl enable systemd-boot-update.service NetworkManager.service
+    }
+    run "Setting up the system and boot loader" setup_system
 
     # The account, with sudo for wheel. root's password is locked: sudo is the way in.
-    arch-chroot /mnt useradd -m -G wheel -s /bin/bash "$name"
-    printf '%s:%s\n' "$name" "$user_pass" | arch-chroot /mnt chpasswd
-    mkdir -p /mnt/etc/sudoers.d
-    printf '%%wheel ALL=(ALL:ALL) ALL\n' >/mnt/etc/sudoers.d/10-wheel
-    chmod 440 /mnt/etc/sudoers.d/10-wheel
-    arch-chroot /mnt passwd -q -l root
+    make_account() {
+        arch-chroot /mnt useradd -m -G wheel -s /bin/bash "$name"
+        printf '%s:%s\n' "$name" "$user_pass" | arch-chroot /mnt chpasswd
+        mkdir -p /mnt/etc/sudoers.d
+        printf '%%wheel ALL=(ALL:ALL) ALL\n' >/mnt/etc/sudoers.d/10-wheel
+        chmod 440 /mnt/etc/sudoers.d/10-wheel
+        arch-chroot /mnt passwd -q -l root
+    }
+    run "Making the account $name" make_account
 
     # Wi-Fi joined on the USB (with iwctl), so the new system connects by itself.
     for f in /var/lib/iwd/*.psk; do
@@ -335,12 +770,11 @@ EOF
 
     # Tern, installed by this same script running as the new account inside the new system, with
     # every question answered yes and sudo without a password until it's done.
-    say "Installing Tern for $name"
+    section "Installing Tern for $name"
     # However this run ends (an error, Ctrl-C, the terminal closing), take the passwordless sudo
     # rule off the new system again: left there, it would let the account sudo without a password.
     nopasswd=/mnt/etc/sudoers.d/99-tern-install
-    trap 'rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh' EXIT
-    trap 'exit 130' INT TERM HUP
+    EXIT_HOOKS+=('rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh')
     printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$name" >"$nopasswd"
     chmod 440 "$nopasswd"
     if [ -f "${BASH_SOURCE[0]:-}" ]; then
@@ -351,74 +785,84 @@ EOF
     fi
     status=0
     arch-chroot /mnt su - "$name" -c \
-        "TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
+        "TERM='${TERM:-linux}' COLORTERM='${COLORTERM:-}' TERN_SUBRUN=1 TERN_IN_NEW_SYSTEM=1 TERN_YES=1 TERN_COSMIC=$cosmic TERN_GREETER=1 TERN_FIREWALL=1 TERN_NIRI=1 bash /var/tmp/tern-install.sh" \
         </dev/tty || status=$?
     rm -f "$nopasswd" /mnt/var/tmp/tern-install.sh
-    trap - ERR EXIT INT TERM HUP
-    if [ "$status" -ne 0 ]; then
-        warn "Arch is installed, but Tern's part stopped. Arch still starts (log in at the console as $name);"
-        warn "then run:  curl -fsSL $SCRIPT_URL | bash"
-    fi
+    trap - ERR
 
+    cp "$LOG" /mnt/var/log/tern-install.log 2>/dev/null || true
     sync
     umount -R /mnt
     [ "$encrypt" = 1 ] && cryptsetup close root
     echo
-    bold "Done. Remove the USB and restart."
-    if [ "$encrypt" = 1 ]; then
-        echo "  • Type the disk passphrase, then log in as $name on the login screen."
-    else
-        echo "  • Log in as $name on the login screen."
+    if [ "$status" -ne 0 ]; then
+        warn "Arch is installed, but Tern's part stopped. Arch still starts: log in at the console as"
+        warn "$name, then run:  curl -fsSL $SCRIPT_URL | bash"
+        echo
     fi
-    echo "  • For fingerprint login, enroll a finger once you're in:  fprintd-enroll"
+    steps=("Remove the USB and restart.")
+    [ "$encrypt" = 1 ] && steps+=("Type the disk passphrase when it asks.")
+    steps+=("Log in as $name on the login screen."
+        "For fingerprint login, enroll a finger once you're in:"
+        "    fprintd-enroll"
+        ""
+        "The install log is in /var/log/tern-install.log")
+    card "Done in $(elapsed $((SECONDS - STARTED))). Welcome to Tern." "${steps[@]}"
+    echo
     ask "Restart now?" && systemctl reboot
     exit "$status"
 fi
 
-# --- run as root: an account to install for -------------------------------------------------
+# ============================================================================================
+# Run as root: an account to install for
+# ============================================================================================
 # Tern is installed for a user (in ~/.local, as a systemd user session), not for root. On a
 # fresh minimal Arch install root is often the only account and there's no sudo, so make the
 # account (or use one that exists), give it sudo, and carry on as it. machinectl gives it a
 # real login session, which `tern update` needs (su and runuser don't start its user services).
 if [ "$(id -u)" -eq 0 ]; then
     have pacman || die "Run this as yourself, not as root (it asks for your password when it needs to)."
-    say "Tern is installed for a user account, not for root."
+    section "Choose an account"
+    note "Tern is installed for a user account, not for root."
+    echo
     name="${TERN_USER:-}"
     if [ -z "$name" ]; then
-        [ -r /dev/tty ] || die "Set TERN_USER to the account to install Tern for, or run this from a terminal."
-        accounts=$(awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd | xargs)
-        if [ -n "$accounts" ]; then
-            echo "    Accounts on this computer: $accounts"
-            read -r -p "Install Tern for which account (a new name makes a new account)? " name </dev/tty
-        else
-            read -r -p "Name for your new account (lowercase, e.g. alex): " name </dev/tty
+        [ "$INTERACTIVE" = 1 ] || die "Set TERN_USER to the account to install Tern for, or run this from a terminal."
+        mapfile -t accounts < <(awk -F: '$3 >= 1000 && $3 < 60000 && $7 !~ /(nologin|false)$/ {print $1}' /etc/passwd)
+        if [ ${#accounts[@]} -gt 0 ]; then
+            items=()
+            for a in "${accounts[@]}"; do items+=("$a"$'\t'"$(getent passwd "$a" | cut -d: -f5 | cut -d, -f1)"); done
+            items+=("A new account"$'\t'"make one")
+            choose n "Install Tern for which account?" "${items[@]}"
+            [ "$n" -lt ${#accounts[@]} ] && name="${accounts[$n]}"
         fi
+        [ -n "$name" ] || prompt name "Name for your new account" "" valid_name "Use lowercase letters, digits, - and _ (and not 'root'), e.g. alex."
     fi
-    [[ "$name" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "'$name' isn't a valid account name (lowercase letters, digits, - and _)."
-    [ "$name" != root ] || die "Pick an account other than root."
+    valid_name "$name" || die "'$name' isn't a valid account name (lowercase letters, digits, - and _, not root)."
     [ "$uninstall" != 1 ] || id "$name" >/dev/null 2>&1 || die "There's no account called $name."
 
     steps=()
     set_password=0
     if ! id "$name" >/dev/null 2>&1; then
-        steps+=("useradd -m -G wheel -s /bin/bash $name")
+        steps+=("Make the account $name")
         set_password=1
     elif [ "$(passwd -S "$name" 2>/dev/null | awk '{print $2}')" != P ]; then
         set_password=1 # an account with no usable password can't log in or use sudo
     fi
-    [ "$set_password" = 0 ] || steps+=("passwd $name")
-    have sudo || steps+=("pacman -S --needed sudo")
-    id -nG "$name" 2>/dev/null | grep -qw wheel || steps+=("usermod -aG wheel $name")
+    [ "$set_password" = 0 ] || steps+=("Choose a password for $name")
+    have sudo || steps+=("Install sudo")
+    id -nG "$name" 2>/dev/null | grep -qw wheel || steps+=("Add $name to the wheel group")
     wheel_rule=/etc/sudoers.d/10-wheel
     grep -Eqs '^[[:space:]]*%wheel[[:space:]]+ALL' /etc/sudoers /etc/sudoers.d/* ||
-        steps+=("echo '%wheel ALL=(ALL:ALL) ALL' > $wheel_rule   (lets wheel use sudo)")
+        steps+=("Let the wheel group use sudo ($wheel_rule)")
     if [ ${#steps[@]} -gt 0 ]; then
-        say "Setting up $name:"
-        printf '    %s\n' "${steps[@]}"
-        ask "Go ahead?" || die "Stopped: log in as a user with sudo and run this again."
-        id "$name" >/dev/null 2>&1 || useradd -m -G wheel -s /bin/bash "$name"
+        echo
+        for s in "${steps[@]}"; do todo "$s"; done
+        echo
+        ask "Set up $name like this?" || die "Stopped: log in as a user with sudo and run this again."
+        if ! id "$name" >/dev/null 2>&1; then run "Making the account $name" useradd -m -G wheel -s /bin/bash "$name"; fi
         if [ "$set_password" = 1 ]; then
-            echo "Choose a password for $name (you'll log in with it, and sudo asks for it):"
+            note "Choose a password for $name: you'll log in with it, and sudo asks for it."
             tries=0
             until passwd "$name" </dev/tty; do
                 tries=$((tries + 1))
@@ -426,7 +870,7 @@ if [ "$(id -u)" -eq 0 ]; then
                 warn "Try again."
             done
         fi
-        have sudo || pacman -S --needed --noconfirm sudo
+        have sudo || run "Installing sudo" pacman -S --needed --noconfirm sudo
         usermod -aG wheel "$name"
         if ! grep -Eqs '^[[:space:]]*%wheel[[:space:]]+ALL' /etc/sudoers /etc/sudoers.d/*; then
             tmp=$(mktemp)
@@ -440,22 +884,24 @@ if [ "$(id -u)" -eq 0 ]; then
 
     # Carry on as the account, with a copy of this script it can read (/root is private).
     script=$(mktemp /tmp/tern-install.XXXXXX)
+    EXIT_HOOKS+=('rm -f "$script"')
     if [ -f "${BASH_SOURCE[0]:-}" ]; then
         cp "${BASH_SOURCE[0]}" "$script"
     else
         curl -fsSL "$SCRIPT_URL" -o "$script"
     fi
     chmod 755 "$script"
-    pass=()
+    pass=(-E TERN_SUBRUN=1 -E "TERM=${TERM:-linux}")
+    [ -n "${COLORTERM:-}" ] && pass+=(-E "COLORTERM=$COLORTERM")
     TERN_REINSTALL="$reinstall" TERN_UNINSTALL="$uninstall"
-    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_REINSTALL TERN_UNINSTALL; do
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_REINSTALL TERN_UNINSTALL NO_COLOR; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
-    say "Continuing as $name (sudo will ask for $name's password)"
+    echo
+    say "Carrying on as $name"
     status=0
     # Its keyboard input is the terminal: through `curl | bash`, stdin is the script download.
-    machinectl shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/tty || status=$?
-    rm -f "$script"
+    machinectl -q shell "${pass[@]}" "$name@.host" /bin/bash "$script" </dev/tty || status=$?
     if [ "$status" -ne 0 ]; then
         warn "Couldn't finish as $name. Log in as $name and run:"
         warn "    curl -fsSL $SCRIPT_URL | bash"
@@ -465,7 +911,9 @@ fi
 
 have sudo || die "This installer needs sudo. Run it as root once, and it sets up an account with sudo for you."
 
-# --- reinstall and uninstall ----------------------------------------------------------------
+# ============================================================================================
+# Reinstall and uninstall
+# ============================================================================================
 # What Tern puts in your home folder, and the three system files that put it on the login screen.
 # Packages, drivers, the login screen and services the installer set up stay: other desktops
 # may use them. COSMIC default apps and ~/.config/niri are yours and stay too.
@@ -502,40 +950,53 @@ remove_tern() { # remove_tern KEEP_SETTINGS KEEP_NIRI
     systemctl --user daemon-reload 2>/dev/null || true
 }
 if [ "$uninstall" = 1 ]; then
+    section "Uninstall Tern"
     if systemctl --user -q is-active tern.service 2>/dev/null; then
         die "You're in the Tern session. Log in to another desktop (or a text console), then run this again."
     fi
-    say "Removing Tern: its code and build, programs in ~/.local/bin, services and login screen entry."
-    echo "    Packages, drivers, the login screen and the services it set up stay."
-    ask "Uninstall Tern?" || die "Stopped: nothing was removed."
+    todo "Tern's code and build, its programs in ~/.local/bin and its services"
+    todo "Tern on the login screen"
+    note "Packages, drivers, the login screen and the services it set up stay."
+    echo
+    ask "Uninstall Tern?" n || die "Stopped: nothing was removed."
     keep=1
-    ask "Remove your Tern settings too ($conf_dir/tern)?" && keep=0
-    remove_tern "$keep" 0
-    for f in "${profiles[@]}"; do
-        if grep -qsF "$path_marker" "$f"; then sed -i "\\|^$path_marker\$|,+1d" "$f"; fi
-    done
+    ask "Remove your settings too (${conf_dir/#$HOME/\~}/tern)?" n && keep=0
+    echo
+    unpath() {
+        local f
+        for f in "${profiles[@]}"; do
+            if grep -qsF "$path_marker" "$f"; then sed -i "\\|^$path_marker\$|,+1d" "$f"; fi
+        done
+    }
+    run "Removing Tern" remove_tern "$keep" 0
+    run "Taking ~/.local/bin off your PATH" unpath
     present=()
     for f in "${tern_system_files[@]}"; do
         if [ -e "$f" ] || [ -L "$f" ]; then present+=("$f"); fi
     done
     if [ ${#present[@]} -gt 0 ]; then
-        sudo rm -f "${present[@]}"
+        sudo_start
+        run "Taking Tern off the login screen" sudo rm -f "${present[@]}"
     fi
-    ok "Tern is uninstalled$([ "$keep" = 1 ] && echo ". Your settings are still in $conf_dir/tern")."
+    echo
+    card "Tern is uninstalled" "$([ "$keep" = 1 ] && echo "Your settings are still in ${conf_dir/#$HOME/\~}/tern." || echo "Your Tern settings are gone too.")" \
+        "Thanks for trying it."
     exit 0
 fi
 if [ "$reinstall" = 1 ]; then
-    say "Reinstalling: Tern's code, build and settings ($conf_dir/tern) are deleted first (the niri it built stays)."
-    ask "Go ahead?" || die "Stopped: nothing was changed."
-    remove_tern 0 1
-    ok "Old Tern removed; installing it fresh"
+    section "Reinstall Tern"
+    note "Tern's code, build and settings (${conf_dir/#$HOME/\~}/tern) are deleted first."
+    note "The niri it built stays, so it needn't build again."
     echo
+    ask "Delete them and install Tern fresh?" n || die "Stopped: nothing was changed."
+    run "Removing the old Tern" remove_tern 0 1
 fi
 
-# Set later: whether a reboot is needed to finish (new graphics driver, login screen, services).
-reboot=0
+# ============================================================================================
+# Check this computer
+# ============================================================================================
+section "Checking this computer"
 
-# --- packages -------------------------------------------------------------------------------
 # Needed: niri (the compositor), Rust (to build), git, and the libraries Tern builds against.
 # Recommended: what the bar, menus and settings use (sound, network, Bluetooth, battery...).
 # Each entry is "command:arch-package".
@@ -550,82 +1011,41 @@ want=(
 # cosmic-screenshot, which brings COSMIC's desktop portal along. Not COSMIC Store either: apps
 # come from Flathub through Bazaar (below).
 cosmic_apps=(cosmic-files cosmic-text-editor cosmic-terminal cosmic-player cosmic-viewer cosmic-monitor)
-cosmic=0
-echo "Tern can install the COSMIC apps alongside it: Files, Text Editor, Terminal, Media Player,"
-echo "Image Viewer and System Monitor (from System76). Only the apps, not the COSMIC desktop."
-if [ -n "${TERN_COSMIC:-}" ]; then
-    cosmic="$TERN_COSMIC"
-elif ask "Install the COSMIC apps?"; then
-    cosmic=1
-fi
-if [ "$cosmic" = 1 ]; then
-    # COSMIC Terminal stands in for Alacritty, Tern's terminal otherwise
-    want=("${want[@]/alacritty:alacritty/}")
-fi
-echo
+
+PACMAN=0
+have pacman && PACMAN=1
+# rustup installs cargo outside PATH until a new shell starts
+[ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 
 missing_need=()
 missing_want=()
 for e in "${need[@]}"; do have "${e%%:*}" || missing_need+=("$e"); done
-for e in "${want[@]}"; do [ -n "$e" ] && ! have "${e%%:*}" && missing_want+=("$e"); done
+for e in "${want[@]}"; do have "${e%%:*}" || missing_want+=("$e"); done
 missing_cosmic=()
-if [ "$cosmic" = 1 ]; then
-    for p in "${cosmic_apps[@]}"; do
-        if have pacman; then pacman -Q "$p" >/dev/null 2>&1 || missing_cosmic+=("$p"); else missing_cosmic+=("$p"); fi
-    done
-fi
-
-if [ ${#missing_need[@]} -gt 0 ] || [ ${#missing_want[@]} -gt 0 ] || [ ${#missing_cosmic[@]} -gt 0 ]; then
-    [ ${#missing_need[@]} -gt 0 ] && say "Needed and not found: ${missing_need[*]%%:*}"
-    [ ${#missing_want[@]} -gt 0 ] && say "Recommended and not found: ${missing_want[*]%%:*}"
-    if have pacman; then
-        pkgs=()
-        for e in "${missing_need[@]}" "${missing_want[@]}"; do pkgs+=("${e#*:}"); done
-        pkgs+=("${missing_cosmic[@]}")
-        if ask "Install them with pacman (sudo pacman -S --needed ${pkgs[*]})?"; then
-            pacman_s "${pkgs[@]}"
-        fi
-    else
-        warn "Install them with your package manager. On Debian/Ubuntu the build also needs:"
-        warn "    libpam0g-dev libxkbcommon-dev libwayland-dev libfontconfig-dev pkg-config build-essential"
-        warn "Rust comes from https://rustup.rs if your distribution's is old."
-        [ ${#missing_cosmic[@]} -gt 0 ] && warn "The COSMIC apps (${missing_cosmic[*]}) come from your distribution's repositories, where it has them."
-    fi
-fi
-# rustup installs cargo outside PATH until a new shell starts
-[ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
-for e in "${need[@]}"; do
-    have "${e%%:*}" || die "Still missing ${e%%:*}: install it and run this again."
+for p in "${cosmic_apps[@]}"; do
+    if [ "$PACMAN" = 1 ]; then pacman -Q "$p" >/dev/null 2>&1 || missing_cosmic+=("$p"); else missing_cosmic+=("$p"); fi
 done
-ok "$(niri --version 2>/dev/null | head -1), $(cargo --version)"
 
-# --- Flatpak, Flathub and Bazaar -------------------------------------------------------------
-# Apps come from Flathub, system-wide (for every account), browsed and installed with Bazaar,
-# a Flathub app store. Both are only added when missing, so a run to update changes nothing.
-flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
-bazaar_id="io.github.kolunmi.Bazaar"
-if have flatpak; then
-    if ! flatpak remotes --system --columns=name 2>/dev/null | grep -qx flathub; then
-        say "Adding Flathub, where Flatpak apps come from"
-        sudo flatpak remote-add --system --if-not-exists flathub "$flathub_url" ||
-            warn "Couldn't add Flathub. Add it later with: sudo flatpak remote-add --if-not-exists flathub $flathub_url"
-    fi
-    if flatpak info --system "$bazaar_id" >/dev/null 2>&1; then
-        ok "Flathub and Bazaar (the app store) are set up"
-    else
-        say "Installing Bazaar, an app store for Flathub (a few minutes the first time)"
-        if sudo flatpak install --system --noninteractive -y flathub "$bazaar_id"; then
-            ok "Bazaar installed: find it in the launcher after you log in to Tern"
-        else
-            warn "Couldn't install Bazaar. Install it later with: flatpak install flathub $bazaar_id"
-        fi
-    fi
+if [ ${#missing_need[@]} = 0 ]; then
+    ok "$(niri --version 2>/dev/null | head -1), $(cargo --version | cut -d' ' -f1-2) and the build tools"
 else
-    warn "Flatpak isn't installed, so Flathub and the Bazaar app store were skipped. Install flatpak and run this again."
+    todo "To build Tern: ${missing_need[*]%%:*}"
+fi
+if [ ${#missing_want[@]} = 0 ]; then
+    ok "Sound, network, Bluetooth and the other helpers the bar uses"
+else
+    todo "Helpers the bar uses: ${missing_want[*]%%:*}"
+fi
+if [ "$PACMAN" = 0 ]; then
+    if [ ${#missing_need[@]} -gt 0 ] || [ ${#missing_want[@]} -gt 0 ]; then
+        warn "This isn't Arch, so install those with your package manager. On Debian/Ubuntu the build"
+        warn "also needs: libpam0g-dev libxkbcommon-dev libwayland-dev libfontconfig-dev pkg-config build-essential"
+        warn "Rust comes from https://rustup.rs if your distribution's is old."
+    fi
+    [ ${#missing_need[@]} = 0 ] || die "Still missing ${missing_need[*]%%:*}: install them and run this again."
 fi
 
-# --- graphics drivers -----------------------------------------------------------------------
-# A minimal Arch install has no graphics drivers, so niri (and the login screen) have nothing
+# Graphics drivers. A minimal Arch install has none, so niri (and the login screen) have nothing
 # to draw with. Find the graphics cards in /sys (no lspci on a minimal install) and offer what
 # each needs. NVIDIA: Arch's driver (nvidia-open) covers RTX 20 / GTX 16 series and newer
 # (device IDs from 0x1e00); older cards get the open nouveau driver in Mesa.
@@ -637,16 +1057,19 @@ gpus() {
         esac
     done
 }
-if have pacman; then
+missing_gpu=()
+gpu_units=()
+nvidia_old=0
+gpu_names=()
+if [ "$PACMAN" = 1 ]; then
     gpu_pkgs=()
-    gpu_units=()
     nvidia=0
-    nvidia_old=0
     while read -r vendor device; do
         case "$vendor" in
-        0x8086) gpu_pkgs+=(mesa vulkan-intel intel-media-driver) ;;
-        0x1002) gpu_pkgs+=(mesa vulkan-radeon) ;;
+        0x8086) gpu_pkgs+=(mesa vulkan-intel intel-media-driver) gpu_names+=(Intel) ;;
+        0x1002) gpu_pkgs+=(mesa vulkan-radeon) gpu_names+=(AMD) ;;
         0x10de)
+            gpu_names+=(NVIDIA)
             if ((device >= 0x1e00)); then
                 nvidia=1
             else
@@ -654,7 +1077,7 @@ if have pacman; then
                 gpu_pkgs+=(mesa vulkan-nouveau)
             fi
             ;;
-        *) gpu_pkgs+=(mesa) ;; # virtual machines and the rest
+        *) gpu_pkgs+=(mesa) gpu_names+=(virtual) ;; # virtual machines and the rest
         esac
     done < <(gpus)
     if [ "$nvidia" = 1 ]; then
@@ -674,24 +1097,14 @@ if have pacman; then
             systemctl is-enabled -q "$u.service" 2>/dev/null || gpu_units+=("$u.service")
         done
     fi
-    missing_gpu=()
     for p in $(printf '%s\n' "${gpu_pkgs[@]}" | sort -u); do
         pacman -Q "$p" >/dev/null 2>&1 || missing_gpu+=("$p")
     done
+    gpu_label="$(printf '%s\n' "${gpu_names[@]}" | sort -u | xargs | sed 's/ / and /g')"
     if [ ${#missing_gpu[@]} -gt 0 ] || [ ${#gpu_units[@]} -gt 0 ]; then
-        say "Graphics drivers for this computer:"
-        [ ${#missing_gpu[@]} -gt 0 ] && echo "    sudo pacman -S --needed ${missing_gpu[*]}"
-        [ ${#gpu_units[@]} -gt 0 ] && echo "    sudo systemctl enable ${gpu_units[*]}"
-        if ask "Install them?"; then
-            [ ${#missing_gpu[@]} -gt 0 ] && pacman_s "${missing_gpu[@]}"
-            [ ${#gpu_units[@]} -gt 0 ] && sudo systemctl enable "${gpu_units[@]}"
-            ok "Graphics drivers installed"
-            reboot=1
-        else
-            warn "Skipped: without graphics drivers, Tern may not start."
-        fi
-    elif [ -n "$(gpus)" ]; then
-        ok "Graphics drivers"
+        todo "Graphics drivers for $gpu_label graphics"
+    elif [ ${#gpu_names[@]} -gt 0 ]; then
+        ok "Graphics drivers for $gpu_label graphics"
     fi
     if [ "$nvidia_old" = 1 ]; then
         warn "This NVIDIA card (GTX 10 series or older) isn't supported by Arch's NVIDIA driver, so it"
@@ -699,124 +1112,376 @@ if have pacman; then
     fi
 fi
 
-# --- the code -------------------------------------------------------------------------------
-# Run from a copy of the code: use it. Piped from curl: fetch (or update) it in TERN_DIR.
+# Where the code comes from: run from a copy of it, use it; piped from curl, TERN_DIR.
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 if [ -n "$here" ] && [ -x "$here/bin/tern" ] && [ -f "$here/Cargo.toml" ]; then
     src="$here"
-    ok "Using the code in $src"
+    ok "Tern's code in ${src/#$HOME/\~}"
 elif [ -d "$TERN_DIR/.git" ]; then
     src="$TERN_DIR"
-    say "Updating the code in $src"
-    git -C "$src" pull --ff-only
+    ok "Tern is installed: this updates it"
 else
     src="$TERN_DIR"
-    say "Downloading Tern to $src"
-    mkdir -p "$(dirname "$src")"
-    git clone --depth 1 "$REPO_URL" "$src"
+    todo "Tern itself"
 fi
 
-# --- build and install ----------------------------------------------------------------------
-say "Building and installing (the first build takes a few minutes)"
-"$src/bin/tern" update --force
-
-# --- the latest niri --------------------------------------------------------------------------
-# Live window previews in the overview and switcher need window capture, which niri's main
-# branch has and the released niri doesn't yet. Build it (into ~/.local/bin/niri-tern) for the
-# Tern session only; the system's niri stays for everything else. Run again, this pulls niri's
-# latest and rebuilds when it changed. ~/Projects/niri, if you have one, is used as it is.
+# The latest niri: live window previews in the overview and switcher need window capture,
+# which niri's main branch has and the released niri doesn't yet.
 niri_src="${NIRI_SRC:-}"
 if [ -z "$niri_src" ]; then
     niri_src="$HOME/Projects/niri"
     [ -d "$niri_src" ] || niri_src="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
 fi
 niri_tern="$HOME/.local/bin/niri-tern"
-build_niri=0
-if [ -n "${TERN_NIRI:-}" ]; then
-    build_niri="$TERN_NIRI"
-elif [ -x "$niri_tern" ]; then
-    build_niri=1 # built before: keep it current
+if [ -x "$niri_tern" ]; then
+    ok "The latest niri, built for Tern"
 else
-    echo "Tern can build the latest niri for live window previews in the overview and switcher"
-    echo "(the released niri shows app icons there instead). It takes about 10 minutes."
-    ask "Build the latest niri?" && build_niri=1
+    todo "The latest niri, for live window previews"
 fi
-if [ "$build_niri" = 1 ]; then
+
+# The login screen entry, and a launcher for tern-session where login screens look for programs
+# (they usually don't search ~/.local/bin). The launcher is root's own small file, not a link to
+# yours: an older install's link is replaced. (Compared with the code once it's downloaded.)
+session_file=/usr/share/wayland-sessions/tern.desktop
+launcher=/usr/local/bin/tern-session
+portal_file=/usr/share/xdg-desktop-portal/portals/tern.portal
+session_current() {
+    cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null &&
+        [ ! -L "$launcher" ] && cmp -s "$src/session/tern-session-launcher" "$launcher" 2>/dev/null &&
+        cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null
+}
+session_needed=1
+if [ -f "$src/session/tern.desktop" ] && session_current; then
+    session_needed=0
+    ok "Tern is on the login screen"
+fi
+
+# A login screen. A minimal install has no login screen (display manager), so offer greetd with
+# ReGreet: a small GTK login screen shown by cage (a kiosk compositor), with no desktop
+# environment behind it. It lists Tern from the session file above. Fingerprint login goes
+# through greetd's PAM stack: touch the sensor, or type the password after 10 seconds (or right
+# away with no finger enrolled). A login screen that's already set up is left alone.
+dm_link=/etc/systemd/system/display-manager.service
+greeter_offer=0
+if [ -e "$dm_link" ]; then
+    ok "Login screen: $(basename "$(readlink -f "$dm_link")" .service)"
+elif [ "$PACMAN" = 1 ]; then
+    greeter_offer=1
+    todo "A login screen: there's none, only a text console at boot"
+else
+    warn "No login screen (display manager) is set up. Install and enable one (greetd, GDM, SDDM...)"
+    warn "to log in to Tern, or start it from the console with:  tern-session"
+fi
+
+# Network and Bluetooth: the bar's menus need NetworkManager and bluetoothd running, which
+# installing them doesn't do. (Worked out in full after the packages are in.)
+bt_hw=0
+[ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] && bt_hw=1
+services_offer=0
+if ! systemctl is-enabled -q NetworkManager.service 2>/dev/null ||
+    { [ "$bt_hw" = 1 ] && ! systemctl is-enabled -q bluetooth.service 2>/dev/null; }; then
+    services_offer=1
+    todo "Network$([ "$bt_hw" = 1 ] && echo ' and Bluetooth') services, for the bar's menus"
+else
+    ok "NetworkManager$([ "$bt_hw" = 1 ] && echo ' and Bluetooth') start with the computer"
+fi
+
+# A firewall. A minimal install doesn't filter incoming connections. firewalld works with
+# NetworkManager: each connection gets a zone, and the default (public) lets in replies and DHCP
+# but blocks new incoming connections. A firewall that's already on is left alone.
+fw_on=""
+for u in firewalld ufw nftables iptables ip6tables; do
+    if systemctl is-enabled -q "$u.service" 2>/dev/null; then
+        fw_on="$u"
+        break
+    fi
+done
+firewall_offer=0
+if [ -n "$fw_on" ]; then
+    ok "Firewall: $fw_on"
+elif [ "$PACMAN" = 1 ]; then
+    firewall_offer=1
+    todo "A firewall: nothing blocks incoming connections"
+else
+    warn "No firewall is turned on. Your distribution's firewall (firewalld, ufw...) is worth enabling."
+fi
+
+# Flatpak with Flathub, system-wide, and Bazaar, a Flathub app store.
+flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
+bazaar_id="io.github.kolunmi.Bazaar"
+flathub_offer=1
+if have flatpak && flatpak remotes --system --columns=name 2>/dev/null | grep -qx flathub &&
+    flatpak info --system "$bazaar_id" >/dev/null 2>&1; then
+    flathub_offer=0
+    ok "Flathub and the Bazaar app store"
+else
+    todo "Flathub and the Bazaar app store"
+fi
+
+# ============================================================================================
+# The plan: one checklist
+# ============================================================================================
+CL_KEY=() CL_LABEL=() CL_DETAIL=() CL_ON=() CL_LOCK=()
+plan_add() { CL_KEY+=("$1") CL_LABEL+=("$2") CL_DETAIL+=("$3") CL_ON+=("$4") CL_LOCK+=("${5:-0}"); }
+chosen() {
+    local i
+    for i in "${!CL_KEY[@]}"; do
+        if [ "${CL_KEY[$i]}" = "$1" ]; then [ "${CL_ON[$i]}" = 1 ] && return 0 || return 1; fi
+    done
+    return 1
+}
+# The starting choice: what the environment says, else on when there's someone to ask (as each
+# question's default was yes) and off when there isn't (each question then answered no).
+default_on() {
+    if [ -n "${1:-}" ]; then
+        [ "$1" = 1 ] && echo 1 || echo 0
+    elif [ "${TERN_YES:-0}" = 1 ] || [ "$INTERACTIVE" = 1 ]; then echo 1; else echo 0; fi
+}
+
+if [ -d "$src/.git" ] || [ "$src" = "$here" ]; then
+    plan_add tern "Tern Desktop" "update and rebuild it in ~/.local" 1 1
+else
+    plan_add tern "Tern Desktop" "download and build it into ~/.local" 1 1
+fi
+if [ ${#missing_need[@]} -gt 0 ]; then
+    plan_add need "Build tools" "${missing_need[*]#*:}" 1 1
+fi
+if [ "$PACMAN" = 1 ] && [ ${#missing_want[@]} -gt 0 ]; then
+    plan_add want "Sound, network and the rest" "${missing_want[*]#*:}" "$(default_on)"
+fi
+if [ "$PACMAN" = 1 ]; then
+    if [ ${#missing_cosmic[@]} -gt 0 ]; then
+        # updating a Tern installed without them: they were turned down then, so start off
+        cosmic_on=$(default_on "${TERN_COSMIC:-}")
+        [ -z "${TERN_COSMIC:-}" ] && [ -x "$HOME/.local/bin/tern-shell" ] && cosmic_on=0
+        plan_add cosmic "COSMIC apps" "Files, Text Editor, Terminal, Player, Viewer, Monitor (as your defaults)" "$cosmic_on"
+    else
+        plan_add cosmic "COSMIC apps" "installed: Tern uses COSMIC Terminal" "$(default_on "${TERN_COSMIC:-}")"
+    fi
+fi
+if [ ${#missing_gpu[@]} -gt 0 ] || [ ${#gpu_units[@]} -gt 0 ]; then
+    plan_add gpu "Graphics drivers" "${missing_gpu[*]}${gpu_units[*]:+ (and ${#gpu_units[@]} services)}" "$(default_on)"
+fi
+if [ -x "$niri_tern" ]; then
+    plan_add niri "Latest niri" "keep it up to date for live window previews" "$(default_on "${TERN_NIRI:-1}")"
+else
+    plan_add niri "Latest niri" "live window previews in the overview (about 10 minutes)" "$(default_on "${TERN_NIRI:-}")"
+fi
+if [ "$session_needed" = 1 ]; then
+    plan_add session "Tern on the login screen" "its session entry and app permission prompts" "$(default_on)"
+fi
+if [ "$greeter_offer" = 1 ]; then
+    plan_add greeter "Login screen" "greetd with ReGreet, and fingerprint login" "$(default_on "${TERN_GREETER:-${TERN_GDM:-}}")"
+fi
+if [ "$services_offer" = 1 ]; then
+    plan_add services "Network$([ "$bt_hw" = 1 ] && echo ' and Bluetooth')" "start them with the computer (from the next boot)" "$(default_on)"
+fi
+if [ "$firewall_offer" = 1 ]; then
+    plan_add firewall "Firewall" "firewalld: blocks incoming connections (from the next boot)" "$(default_on "${TERN_FIREWALL:-}")"
+fi
+if [ "$flathub_offer" = 1 ]; then
+    plan_add flathub "Flathub and Bazaar" "apps from Flathub, with an app store to browse them" 1
+fi
+
+plan_summary() {
+    local i w=0
+    for i in "${!CL_KEY[@]}"; do [ ${#CL_LABEL[$i]} -gt "$w" ] && w=${#CL_LABEL[$i]}; done
+    for i in "${!CL_KEY[@]}"; do
+        if [ "${CL_ON[$i]}" = 1 ]; then
+            printf '   %s%s%s %s  %s%s%s\n' "$OKC" "$G_OK" "$RST" "$(pad "${CL_LABEL[$i]}" "$w")" "$DIM" "${CL_DETAIL[$i]}" "$RST"
+        else
+            printf '   %s%s %s  skipped%s\n' "$DIM" "$G_SKIP" "$(pad "${CL_LABEL[$i]}" "$w")" "$RST"
+        fi
+    done
+}
+checklist() {
+    local n=${#CL_KEY[@]} sel=0 i w=0 drawn=0 mark cur label detail avail
+    if [ "${TERN_YES:-0}" = 1 ] || [ "$INTERACTIVE" != 1 ]; then
+        plan_summary
+        return
+    fi
+    if [ "$FANCY" != 1 ]; then
+        for i in "${!CL_KEY[@]}"; do
+            [ "${CL_LOCK[$i]}" = 1 ] && continue
+            if ask "${CL_LABEL[$i]} (${CL_DETAIL[$i]})?" "$([ "${CL_ON[$i]}" = 1 ] && echo y || echo n)"; then
+                CL_ON[$i]=1
+            else
+                CL_ON[$i]=0
+            fi
+        done
+        return
+    fi
+    for i in "${!CL_KEY[@]}"; do [ ${#CL_LABEL[$i]} -gt "$w" ] && w=${#CL_LABEL[$i]}; done
+    printf '   %sUp/Down to move, Space to turn on or off, Enter to start, q to quit%s\n\n' "$DIM" "$RST"
+    printf '%s' "$HIDE"
+    while :; do
+        [ "$drawn" = 1 ] && printf '\r\033[%dA' "$n"
+        for i in "${!CL_KEY[@]}"; do
+            if [ "${CL_LOCK[$i]}" = 1 ]; then
+                mark="$DIM$G_ON$RST"
+            elif [ "${CL_ON[$i]}" = 1 ]; then
+                mark="$ACC$G_ON$RST"
+            else
+                mark="$DIM$G_OFF$RST"
+            fi
+            [ "$i" = "$sel" ] && cur="$ACC$G_ARROW$RST" || cur=" "
+            if [ "${CL_ON[$i]}" = 1 ]; then label="$BOLD$(pad "${CL_LABEL[$i]}" "$w")$RST"; else label="$DIM$(pad "${CL_LABEL[$i]}" "$w")$RST"; fi
+            detail=${CL_DETAIL[$i]}
+            [ "${CL_LOCK[$i]}" = 1 ] && detail="$detail (needed)"
+            avail=$(($(cols) - w - ${#G_ON} - 10))
+            [ "$avail" -lt 0 ] && avail=0
+            [ ${#detail} -gt "$avail" ] && detail="${detail:0:$((avail > 1 ? avail - 1 : 0))}$G_ELL"
+            printf '\r\033[K   %s %s %s  %s%s%s\n' "$cur" "$mark" "$label" "$DIM" "$detail" "$RST"
+        done
+        drawn=1
+        read_key
+        case "$KEY" in
+        up | k) sel=$(((sel - 1 + n) % n)) ;;
+        down | j | tab) sel=$(((sel + 1) % n)) ;;
+        space | x | right | left)
+            [ "${CL_LOCK[$sel]}" = 1 ] || CL_ON[$sel]=$((1 - CL_ON[sel]))
+            ;;
+        enter) break ;;
+        q | esc) printf '%s\n' "$SHOW" && die "Stopped: nothing was changed." ;;
+        esac
+    done
+    printf '%s\r\033[%dA\033[J' "$SHOW" $((n + 2))
+    plan_summary
+}
+
+section "What to set up"
+checklist
+
+cosmic=0
+chosen cosmic && cosmic=1
+if [ "$cosmic" = 1 ]; then
+    # COSMIC Terminal stands in for Alacritty, Tern's terminal otherwise
+    want=("${want[@]/alacritty:alacritty/}")
+fi
+
+# ============================================================================================
+# Install
+# ============================================================================================
+section "Installing"
+sudo_start
+
+# Set later: whether a reboot is needed to finish (new graphics driver, login screen, services).
+reboot=0
+pacman_s() { sudo pacman -S --needed --noconfirm "$@"; }
+
+# --- packages ---
+pkgs=()
+for e in "${missing_need[@]}"; do pkgs+=("${e#*:}"); done
+if chosen want; then
+    for e in "${missing_want[@]}"; do
+        [ "$cosmic" = 1 ] && [ "$e" = alacritty:alacritty ] && continue
+        pkgs+=("${e#*:}")
+    done
+fi
+[ "$cosmic" = 1 ] && pkgs+=("${missing_cosmic[@]}")
+if [ "$PACMAN" = 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
+    run "Installing ${#pkgs[@]} packages" pacman_s "${pkgs[@]}"
+fi
+for e in "${need[@]}"; do
+    have "${e%%:*}" || die "Still missing ${e%%:*}: install it and run this again."
+done
+
+# --- graphics drivers ---
+if chosen gpu; then
+    gpu_install() {
+        [ ${#missing_gpu[@]} -gt 0 ] && pacman_s "${missing_gpu[@]}"
+        [ ${#gpu_units[@]} -gt 0 ] && sudo systemctl enable "${gpu_units[@]}"
+        return 0
+    }
+    run "Installing graphics drivers" gpu_install
+    reboot=1
+elif [ ${#missing_gpu[@]} -gt 0 ]; then
+    warn "Skipped graphics drivers: without them, Tern may not start."
+fi
+
+# --- Flatpak, Flathub and Bazaar ---
+# Apps come from Flathub, system-wide (for every account), browsed and installed with Bazaar,
+# a Flathub app store. Both are only added when missing, so a run to update changes nothing.
+if chosen flathub; then
+    if ! have flatpak; then
+        warn "Flatpak isn't installed, so Flathub and the Bazaar app store were skipped."
+    else
+        if ! flatpak remotes --system --columns=name 2>/dev/null | grep -qx flathub; then
+            try "Adding Flathub" sudo flatpak remote-add --system --if-not-exists flathub "$flathub_url"
+            [ "$RC" = 0 ] || warn "Add it later with: sudo flatpak remote-add --if-not-exists flathub $flathub_url"
+        fi
+        if ! flatpak info --system "$bazaar_id" >/dev/null 2>&1; then
+            try "Installing the Bazaar app store" sudo flatpak install --system --noninteractive -y flathub "$bazaar_id"
+            [ "$RC" = 0 ] || warn "Install it later with: flatpak install flathub $bazaar_id"
+        fi
+    fi
+fi
+
+# --- the code ---
+if [ "$src" = "$here" ]; then
+    :
+elif [ -d "$src/.git" ]; then
+    run "Updating Tern's code" git -C "$src" pull --ff-only
+else
+    mkdir -p "$(dirname "$src")"
+    run "Downloading Tern" git clone --depth 1 "$REPO_URL" "$src"
+fi
+
+# --- build and install ---
+run "Building Tern (a few minutes the first time)" "$src/bin/tern" update --force
+
+# --- the latest niri ---
+# Built into ~/.local/bin/niri-tern for the Tern session only; the system's niri stays for
+# everything else. Run again, this pulls niri's latest and rebuilds when it changed.
+# ~/Projects/niri, if you have one, is used as it is.
+if chosen niri; then
     rebuild=0
     if [ -d "$niri_src/.git" ]; then
         before=$(git -C "$niri_src" rev-parse HEAD)
         if [ "$niri_src" != "$HOME/Projects/niri" ]; then
-            git -C "$niri_src" pull -q --ff-only || warn "Couldn't update niri's code; building what's there"
+            try "Updating niri's code" git -C "$niri_src" pull --ff-only
+            [ "$RC" = 0 ] || warn "Couldn't update niri's code; building what's there"
         fi
         [ "$(git -C "$niri_src" rev-parse HEAD)" != "$before" ] && rebuild=1
     else
-        say "Downloading niri to $niri_src"
-        git clone -q --depth 1 https://github.com/niri-wm/niri.git "$niri_src"
+        run "Downloading niri" git clone --depth 1 https://github.com/niri-wm/niri.git "$niri_src"
         rebuild=1
     fi
     [ -x "$niri_tern" ] || rebuild=1
     if [ "$rebuild" = 1 ]; then
         # PipeWire's Rust bindings are generated with libclang
-        if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null && have pacman; then
-            pacman_s clang
+        if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null && [ "$PACMAN" = 1 ]; then
+            run "Installing clang, which niri's build needs" pacman_s clang
         fi
-        if NIRI_SRC="$niri_src" "$src/bin/tern" niri; then
-            ok "The Tern session uses niri from $niri_src from your next login"
-        else
-            warn "Building niri didn't work, so Tern keeps the system's niri (app icons, not window previews)."
-        fi
+        try "Building niri (about 10 minutes)" env NIRI_SRC="$niri_src" "$src/bin/tern" niri
+        [ "$RC" = 0 ] || warn "Tern keeps the system's niri (app icons in the overview, not window previews)."
     else
-        ok "niri for Tern is up to date ($("$niri_tern" --version 2>/dev/null))"
+        ok "niri for Tern is up to date  $DIM$("$niri_tern" --version 2>/dev/null)$RST"
     fi
 fi
 
-# The login screen entry, and a launcher for tern-session where login screens look for programs
-# (they usually don't search ~/.local/bin). The launcher is root's own small file, not a link to
-# yours: an older install's link is replaced.
-session_file=/usr/share/wayland-sessions/tern.desktop
-launcher=/usr/local/bin/tern-session
-portal_file=/usr/share/xdg-desktop-portal/portals/tern.portal
-if ! cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null || ! { [ ! -L "$launcher" ] && cmp -s "$src/session/tern-session-launcher" "$launcher" 2>/dev/null; } || ! cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null; then
-    say "Adding Tern to the login screen, and its permission prompts for apps (needs your password):"
-    echo "    sudo install -Dm644 $src/session/tern.desktop $session_file"
-    echo "    sudo install -Dm755 $src/session/tern-session-launcher $launcher"
-    echo "    sudo install -Dm644 $src/session/tern.portal $portal_file"
-    if ask "Go ahead?"; then
+# --- Tern on the login screen ---
+if chosen session && ! session_current; then
+    session_install() {
         sudo install -Dm644 "$src/session/tern.desktop" "$session_file"
         sudo rm -f "$launcher" # an older install's link, which install would write through
         sudo install -Dm755 "$src/session/tern-session-launcher" "$launcher"
         sudo install -Dm644 "$src/session/tern.portal" "$portal_file"
         "$HOME/.local/bin/tern-settings" --privacy-prompts on || true
-        ok "Tern is on the login screen"
-    else
-        warn "Skipped: run those commands yourself to log in to Tern."
-    fi
+    }
+    run "Putting Tern on the login screen" session_install
+elif ! session_current; then
+    warn "Skipped: Tern isn't on the login screen. Run this again to add it."
 fi
 
-# --- a login screen --------------------------------------------------------------------------
-# A minimal install has no login screen (display manager), so offer greetd with ReGreet: a small
-# GTK login screen shown by cage (a kiosk compositor), with no desktop environment behind it.
-# It lists Tern from the session file above. Fingerprint login goes through greetd's PAM stack:
-# touch the sensor, or type the password after 10 seconds (or right away with no finger
-# enrolled). A login screen that's already set up is left alone.
-dm_link=/etc/systemd/system/display-manager.service
-greeter_pkgs=(greetd greetd-regreet cage fprintd)
-# GTK needs at least one font; a minimal install may have none.
-[ -n "$(fc-list 2>/dev/null | head -1)" ] || greeter_pkgs+=(noto-fonts)
+# --- a login screen ---
 greeter=0
-if [ -e "$dm_link" ]; then
-    ok "Login screen: $(basename "$(readlink -f "$dm_link")" .service)"
-elif have pacman; then
-    say "No login screen (display manager) is set up, so you'd only get a text console at boot."
-    echo "    sudo pacman -S --needed ${greeter_pkgs[*]}"
-    echo "    /etc/greetd/config.toml: ReGreet in cage; /etc/pam.d/greetd: fingerprint first"
-    echo "    sudo systemctl enable greetd.service"
-    if [ -n "${TERN_GREETER:-${TERN_GDM:-}}" ]; then
-        greeter="${TERN_GREETER:-${TERN_GDM:-}}"
-    elif ask "Install greetd with ReGreet as the login screen (with fingerprint login)?"; then
-        greeter=1
-    fi
-    if [ "$greeter" = 1 ]; then
+if chosen greeter; then
+    greeter=1
+    greeter_pkgs=(greetd greetd-regreet cage fprintd)
+    # GTK needs at least one font; a minimal install may have none.
+    [ -n "$(fc-list 2>/dev/null | head -1)" ] || greeter_pkgs+=(noto-fonts)
+    greeter_install() {
         pacman_s "${greeter_pkgs[@]}"
         printf '%s\n' '[terminal]' 'vt = 1' '' '[default_session]' \
             'command = "cage -s -mlast -- regreet"' 'user = "greeter"' |
@@ -826,22 +1491,18 @@ elif have pacman; then
             sudo sed -i -E '0,/^auth[[:space:]]+include/s//auth       sufficient   pam_fprintd.so max-tries=1 timeout=10\n&/' /etc/pam.d/greetd
         fi
         sudo systemctl enable greetd.service
-        ok "ReGreet is the login screen from the next boot"
-        reboot=1
-    else
-        warn "Skipped: without a login screen, start Tern from the console with:  tern-session"
-    fi
-else
-    warn "No login screen (display manager) is set up. Install and enable one (greetd, GDM, SDDM...)"
-    warn "to log in to Tern, or start it from the console with:  tern-session"
+    }
+    run "Setting up the ReGreet login screen" greeter_install
+    reboot=1
+elif [ "$greeter_offer" = 1 ]; then
+    warn "Skipped the login screen: start Tern from the console with:  tern-session"
 fi
 
-# --- network and Bluetooth --------------------------------------------------------------------
-# The bar's network and Bluetooth menus need NetworkManager and bluetoothd running, which
-# installing them doesn't do. Other network tools (often set up by a minimal install) would
-# fight NetworkManager over the connection, so they're turned off, from the next boot only, so
-# the connection this installer is using stays up.
-if have systemctl; then
+# --- network and Bluetooth ---
+# Other network tools (often set up by a minimal install) would fight NetworkManager over the
+# connection, so they're turned off, from the next boot only, so the connection this installer
+# is using stays up.
+if chosen services; then
     enable_units=()
     disable_units=()
     if have nmcli && ! systemctl is-enabled -q NetworkManager.service 2>/dev/null; then
@@ -850,90 +1511,68 @@ if have systemctl; then
             systemctl is-enabled -q "$u" 2>/dev/null && disable_units+=("$u")
         done
     fi
-    if [ -f /usr/lib/systemd/system/bluetooth.service ] && [ -n "$(ls -A /sys/class/bluetooth 2>/dev/null)" ] &&
+    if [ -f /usr/lib/systemd/system/bluetooth.service ] && [ "$bt_hw" = 1 ] &&
         ! systemctl is-enabled -q bluetooth.service 2>/dev/null; then
         enable_units+=(bluetooth.service)
     fi
     if [ ${#enable_units[@]} -gt 0 ]; then
-        say "Turning on at startup what the bar's network and Bluetooth menus use:"
-        echo "    sudo systemctl enable ${enable_units[*]}"
-        if [ ${#disable_units[@]} -gt 0 ]; then
-            echo "    sudo systemctl disable ${disable_units[*]}"
-            echo "  (${disable_units[*]%.service} would fight NetworkManager over the connection. You'll"
-            echo "  join Wi-Fi again from the bar after the reboot; wired connections just work.)"
-        fi
-        if ask "Go ahead?"; then
+        services_install() {
             sudo systemctl enable "${enable_units[@]}"
             if [ ${#disable_units[@]} -gt 0 ]; then sudo systemctl disable "${disable_units[@]}"; fi
-            ok "${enable_units[*]%.service} start with the computer"
-            reboot=1
-        else
-            warn "Skipped: the bar's network and Bluetooth menus won't work until they're running."
+        }
+        units_text=$(printf '%s\n' "${enable_units[@]%.service}" | sed 's/^bluetooth$/Bluetooth/' | paste -sd, | sed 's/,/ and /')
+        run "Starting $units_text with the computer" services_install
+        if [ ${#disable_units[@]} -gt 0 ]; then
+            note "${disable_units[*]%.service} turned off (it would fight NetworkManager): join Wi-Fi"
+            note "again from the bar after the reboot. Wired connections just work."
         fi
+        reboot=1
     fi
+elif [ "$services_offer" = 1 ]; then
+    warn "Skipped: the bar's network and Bluetooth menus won't work until those services run."
 fi
 
-# --- a firewall -----------------------------------------------------------------------------
-# A minimal install doesn't filter incoming connections. firewalld works with NetworkManager:
-# each connection gets a zone, and the default (public) lets in replies and DHCP but blocks new
-# incoming connections. A firewall that's already on is left alone. Like the services above, it
-# starts from the next boot, so it can't cut off the connection this installer is using.
-fw_on=""
-for u in firewalld ufw nftables iptables ip6tables; do
-    if systemctl is-enabled -q "$u.service" 2>/dev/null; then
-        fw_on="$u"
-        break
-    fi
-done
-if [ -n "$fw_on" ]; then
-    ok "Firewall: $fw_on"
-elif have pacman; then
-    say "No firewall is turned on, so nothing blocks incoming connections."
-    pacman -Q firewalld >/dev/null 2>&1 || echo "    sudo pacman -S --needed firewalld"
-    echo "    sudo systemctl enable firewalld.service"
-    firewall=0
-    if [ -n "${TERN_FIREWALL:-}" ]; then
-        firewall="$TERN_FIREWALL"
-    elif ask "Turn on firewalld?"; then
-        firewall=1
-    fi
-    if [ "$firewall" = 1 ]; then
+# --- a firewall ---
+# Like the services above, it starts from the next boot, so it can't cut off the connection this
+# installer is using.
+if chosen firewall; then
+    firewall_install() {
         pacman -Q firewalld >/dev/null 2>&1 || pacman_s firewalld
         sudo systemctl enable firewalld.service
-        ok "firewalld starts with the computer"
-        reboot=1
-    else
-        warn "Skipped: no firewall."
-    fi
-else
-    warn "No firewall is turned on. Your distribution's firewall (firewalld, ufw...) is worth enabling."
+    }
+    run "Turning on the firewall" firewall_install
+    reboot=1
 fi
 
-# --- the COSMIC apps as your defaults --------------------------------------------------------
-# The desktop entry each package installs (looked up, as the names vary).
-desktop_of() { pacman -Qlq "$1" 2>/dev/null | grep -m1 '/applications/[^/]*\.desktop$' | xargs -r basename; }
-if [ "$cosmic" = 1 ] && have pacman && have xdg-mime && ask "Make the COSMIC apps your default apps (files, text, images, video, music)?"; then
+# --- the COSMIC apps as your defaults ---
+# Set when the apps are first installed, so a later run to update keeps your own choices.
+if [ "$cosmic" = 1 ] && [ ${#missing_cosmic[@]} -gt 0 ] && [ "$PACMAN" = 1 ] && have xdg-mime; then
+    # The desktop entry each package installs (looked up, as the names vary).
+    desktop_of() { pacman -Qlq "$1" 2>/dev/null | grep -m1 '/applications/[^/]*\.desktop$' | xargs -r basename || true; }
     set_default() {
         local app
         app=$(desktop_of "$1")
         [ -n "$app" ] || return 0
         shift
-        xdg-mime default "$app" "$@" && ok "$app opens $*"
+        xdg-mime default "$app" "$@"
     }
-    set_default cosmic-files inode/directory
-    set_default cosmic-text-editor text/plain text/markdown application/x-shellscript
-    set_default cosmic-viewer image/png image/jpeg image/webp image/gif image/avif
-    set_default cosmic-player video/mp4 video/x-matroska video/webm audio/mpeg audio/flac audio/ogg
-    # Tern's terminal (tern-terminal, Tern Settings > Apps), unless you've chosen one
-    terms="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-terminals.list"
-    term=$(desktop_of cosmic-terminal)
-    if [ -n "$term" ] && ! grep -qv -e '^#' -e '^[[:space:]]*$' "$terms" 2>/dev/null; then
-        echo "$term" >"$terms"
-        ok "$term is your terminal"
-    fi
+    cosmic_defaults() {
+        set_default cosmic-files inode/directory
+        set_default cosmic-text-editor text/plain text/markdown application/x-shellscript
+        set_default cosmic-viewer image/png image/jpeg image/webp image/gif image/avif
+        set_default cosmic-player video/mp4 video/x-matroska video/webm audio/mpeg audio/flac audio/ogg
+        # Tern's terminal (tern-terminal, Tern Settings > Apps), unless you've chosen one
+        local terms term
+        terms="${XDG_CONFIG_HOME:-$HOME/.config}/xdg-terminals.list"
+        term=$(desktop_of cosmic-terminal)
+        if [ -n "$term" ] && ! grep -qv -e '^#' -e '^[[:space:]]*$' "$terms" 2>/dev/null; then
+            echo "$term" >"$terms"
+        fi
+    }
+    run "Making the COSMIC apps your defaults" cosmic_defaults
 fi
 
-# --- ~/.local/bin on PATH --------------------------------------------------------------------
+# --- ~/.local/bin on PATH ---
 # Tern's programs are in ~/.local/bin, and its key bindings, menus and the 'tern' command find
 # them by name. A fresh Arch install doesn't put that folder on PATH, so add it to your login
 # shell's profile (read at every login, including the Tern session's), once.
@@ -968,15 +1607,28 @@ case ":$PATH:" in
     ;;
 esac
 
+# ============================================================================================
+# Done
+# ============================================================================================
 echo
-bold "Tern is installed."
+next=()
 if [ "$greeter" = 1 ]; then
-    echo "  • For fingerprint login, enroll a finger first with:  fprintd-enroll"
-    echo "  • Reboot, choose \"Tern\" in the session list on the login screen, and log in."
+    next+=("For fingerprint login, enroll a finger first:" "    fprintd-enroll"
+        "Restart, choose \"Tern\" on the login screen and log in.")
 elif [ "$reboot" = 1 ]; then
-    echo "  • Reboot, pick \"Tern\" on the login screen, and log in."
+    next+=("Restart, choose \"Tern\" on the login screen and log in.")
+elif systemctl --user -q is-active tern.service 2>/dev/null; then
+    next+=("You're in Tern: it has restarted with the update.")
 else
-    echo "  • Log out, pick \"Tern\" on the login screen, and log in."
+    next+=("Log out, choose \"Tern\" on the login screen and log in.")
 fi
-echo "  • Super+Tab or tap Super for the overview, Super+Space to search, Super+, for Tern Settings."
-echo "  • Update later with:  tern update   (or run this installer again)"
+next+=("" "Super+Tab or tap Super     the overview"
+    "Super+Space                search"
+    "Super+,                    Tern Settings"
+    "" "Update any time with  tern update  (or run this again).")
+if [ "${TERN_SUBRUN:-0}" = 1 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" = 1 ]; then
+    ok "Tern is installed  $DIM$(elapsed $((SECONDS - STARTED)))$RST"
+else
+    card "Tern is installed. Done in $(elapsed $((SECONDS - STARTED)))." "${next[@]}"
+fi
+echo
