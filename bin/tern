@@ -10,7 +10,8 @@
 #   tern nested     open a Tern session in a window, for testing
 #   tern comp       build tern-comp and run it in a window with UniBar and a terminal
 #   tern status     show what is installed and running
-#   tern niri       build niri from source (NIRI_SRC, default ~/Projects/niri) and use it for the
+#   tern niri       build niri from source (NIRI_SRC, default ~/Projects/niri, else the installer's
+#                   copy in ~/.local/share/tern/niri) and use it for the
 #                   Tern session from the next login (for window pictures in the switcher)
 #   tern niri-remove  go back to the system's niri at the next login
 set -euo pipefail
@@ -24,7 +25,11 @@ NIRI_CONF="$CONF/niri/config.kdl"
 SESSION_FILE=/usr/share/wayland-sessions/tern.desktop
 # A niri built by 'tern niri', used by the Tern session in place of the system's.
 NIRI_TERN="$BIN/niri-tern"
-NIRI_SRC="${NIRI_SRC:-$HOME/Projects/niri}"
+# The niri source: yours in ~/Projects/niri, else the copy the installer keeps.
+if [ -z "${NIRI_SRC:-}" ]; then
+    NIRI_SRC="$HOME/Projects/niri"
+    [ -d "$NIRI_SRC" ] || NIRI_SRC="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
+fi
 
 niri_bin() { if [ -x "$NIRI_TERN" ]; then echo "$NIRI_TERN"; else command -v niri; fi; }
 
@@ -271,7 +276,7 @@ niri)
     }
     install -Dm755 "$NIRI_SRC/target/release/niri" "$NIRI_TERN"
     install -Dm644 "$REPO/session/tern.service" "$UNITS/tern.service"
-    systemctl --user daemon-reload
+    systemctl --user daemon-reload 2>/dev/null || true # no user session when installed from the Arch USB
     say "Installed $("$NIRI_TERN" --version). The Tern session uses it from your next login;"
     say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
     ;;
