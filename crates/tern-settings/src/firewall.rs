@@ -51,16 +51,21 @@ fn words(s: Option<String>) -> Vec<String> {
 /// What's installed and how it's set (blocking: firewall-cmd takes a moment).
 pub fn read() -> Firewall {
     if let Some(fc) = which("firewall-cmd") {
-        let running = out(&fc, &["--state"]).is_some_and(|s| s == "running");
+        // Not `firewall-cmd --state`: it reads a firewalld property, which firewalld guards with
+        // its admin permission, so on systems using its "server" policy (Arch does) it asks
+        // for a password. Reading must never ask; only changes do.
+        let running = Command::new("systemctl").args(["is-active", "--quiet", "firewalld.service"]).status().is_ok_and(|s| s.success());
         let at_boot = Command::new("systemctl").args(["is-enabled", "--quiet", "firewalld.service"]).status().is_ok_and(|s| s.success());
         let mut f = Firewalld { running, at_boot, ..Default::default() };
         if running {
+            // These three need only firewalld's "info" permission, which never asks.
             f.zone = out(&fc, &["--get-default-zone"]).unwrap_or_default();
             f.zones = words(out(&fc, &["--get-zones"]));
-            let z = format!("--zone={}", f.zone);
-            f.services = words(out(&fc, &[&z, "--list-services"]));
-            f.ports = words(out(&fc, &[&z, "--list-ports"]));
             f.known = words(out(&fc, &["--get-services"]));
+            // What the zone lets in comes from its file rather than firewall-cmd: under the
+            // "server" policy reading a zone's services or ports over D-Bus needs an admin
+            // password too. Tern makes each change both now and permanent, so the file matches.
+            (f.services, f.ports) = zone_allows(&f.zone);
         }
         return Firewall::Firewalld(f);
     }
@@ -71,6 +76,47 @@ pub fn read() -> Firewall {
         });
     }
     Firewall::None(install_command())
+}
+
+/// The services and ports a zone lets in, from its file: yours in /etc/firewalld, else firewalld's.
+fn zone_allows(zone: &str) -> (Vec<String>, Vec<String>) {
+    if zone.is_empty() || zone.contains('/') {
+        return Default::default();
+    }
+    ["/etc/firewalld/zones", "/usr/lib/firewalld/zones"]
+        .iter()
+        .find_map(|d| std::fs::read_to_string(Path::new(d).join(format!("{zone}.xml"))).ok())
+        .map(|xml| parse_zone(&xml))
+        .unwrap_or_default()
+}
+
+/// `<service name="ssh"/>` and `<port port="8080" protocol="tcp"/>` in a zone file (not those in a
+/// `<rule>`, which let them in only from somewhere in particular).
+fn parse_zone(xml: &str) -> (Vec<String>, Vec<String>) {
+    let attr = |tag: &str, name: &str| -> Option<String> {
+        let start = tag.find(&format!("{name}="))? + name.len() + 1;
+        let q = tag[start..].chars().next()?;
+        let rest = &tag[start + 1..];
+        Some(rest[..rest.find(q)?].to_string())
+    };
+    let (mut services, mut ports) = (Vec::new(), Vec::new());
+    let mut in_rule = false;
+    for tag in xml.split('<').skip(1).map(|t| t.split('>').next().unwrap_or_default()) {
+        if tag == "rule" || tag.starts_with("rule ") {
+            in_rule = !tag.ends_with('/');
+        } else if tag == "/rule" {
+            in_rule = false;
+        } else if in_rule {
+            continue;
+        } else if let Some(t) = tag.strip_prefix("service ") {
+            services.extend(attr(t, "name"));
+        } else if let Some(t) = tag.strip_prefix("port ") {
+            if let (Some(port), Some(proto)) = (attr(t, "port"), attr(t, "protocol")) {
+                ports.push(format!("{port}/{proto}"));
+            }
+        }
+    }
+    (services, ports)
 }
 
 /// `KEY=value` (or `KEY="value"`) in a shell-style settings file.
@@ -201,6 +247,14 @@ pub fn zone_about(zone: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_file() {
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<zone>\n  <short>Public</short>\n  <description>Only selected <b>incoming</b>.</description>\n  <service name=\"ssh\"/>\n  <service name='dhcpv6-client'/>\n  <port port=\"8080\" protocol=\"tcp\"/>\n  <port protocol=\"udp\" port=\"5000-5010\"/>\n  <rule><source address=\"10.0.0.0/8\"/><service name=\"http\"/><accept/></rule>\n  <forward/>\n</zone>\n";
+        let (services, ports) = parse_zone(xml);
+        assert_eq!(services, ["ssh", "dhcpv6-client"]);
+        assert_eq!(ports, ["8080/tcp", "5000-5010/udp"]);
+    }
 
     #[test]
     fn ufw_text() {
