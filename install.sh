@@ -60,10 +60,10 @@ have systemctl || die "Tern needs systemd (it runs as a systemd user session)."
 # Booted from the Arch install USB (archiso): put Arch on a disk, then Tern in it, in one run.
 # Every question comes first; after the last (typing the disk's name to erase it) it runs on
 # its own. UEFI only (systemd-boot), a whole disk, ext4, and LUKS encryption if you want it.
-# (Not when this script runs again inside the new system for Tern's part: arch-chroot shares
-# the USB's /run, so /run/archiso is there too. TERN_IN_NEW_SYSTEM marks that run.)
-if [ -d /run/archiso ] && [ "${TERN_IN_NEW_SYSTEM:-0}" != 1 ]; then
-    [ "$(id -u)" -eq 0 ] || die "On the Arch install USB, run this as root."
+# Only as root: the USB has no other account, so a non-root run that sees /run/archiso is this
+# script's second run, inside the new system for Tern's part (arch-chroot shares the USB's /run).
+# TERN_IN_NEW_SYSTEM marks that run too.
+if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" != 1 ]; then
     [ -d /sys/firmware/efi/efivars ] || die "This computer started the USB in legacy BIOS mode, and Tern's installer needs UEFI.
    Turn off CSM / legacy boot in the firmware settings, then boot the USB again."
     [ -r /dev/tty ] || die "Run this from the computer's console, so it can ask questions."
