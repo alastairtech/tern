@@ -23,6 +23,7 @@
 # TERN_GREETER=1 or 0 (the login screen, offered only when none is set up),
 # TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
 # TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
+# TERN_KEYRING=1 or 0 (GNOME Keyring, unlocked at login; on unless 0),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
 # TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options), TERN_LOG (the log file),
 # NO_COLOR=1 (plain output).
@@ -1196,6 +1197,41 @@ else
     warn "to log in to Tern, or start it from the console with:  tern-session"
 fi
 
+# A keyring: where apps keep saved passwords and tokens (browsers, mail, Git credentials, Wi-Fi
+# secrets), encrypted with your login password. GNOME Keyring, which needs none of GNOME: it starts
+# when an app first asks. Its PAM module unlocks it with the password you log in with, so apps
+# don't ask for it again, and changes its password along with yours. Without that, the first app
+# to want a secret asks for your password in a window of its own. Checked in the login screen's
+# PAM file, the console's (/etc/pam.d/login) and passwd's.
+keyring_pam_file() { # the PAM file of a login screen's service name
+    case "$1" in
+    gdm) echo /etc/pam.d/gdm-password ;;
+    *) echo "/etc/pam.d/$1" ;;
+    esac
+}
+keyring_has() { grep -Eqs "^[[:space:]]*-?$2[[:space:]].*pam_gnome_keyring" "$1"; } # FILE TYPE
+keyring_logins=(/etc/pam.d/login)
+[ -e "$dm_link" ] && keyring_logins+=("$(keyring_pam_file "$(basename "$(readlink -f "$dm_link")" .service)")")
+keyring_missing=()
+[ "$PACMAN" = 1 ] && ! pacman -Q gnome-keyring >/dev/null 2>&1 && keyring_missing+=("install it")
+for f in "${keyring_logins[@]}"; do
+    [ -f "$f" ] || continue
+    if ! keyring_has "$f" auth || ! keyring_has "$f" session; then
+        keyring_missing+=("unlock it at login")
+        break
+    fi
+done
+keyring_has /etc/pam.d/passwd password || keyring_missing+=("follow password changes")
+keyring_offer=0
+if [ ${#keyring_missing[@]} = 0 ]; then
+    ok "Keyring: GNOME Keyring, unlocked when you log in"
+elif [ "$PACMAN" = 1 ]; then
+    keyring_offer=1
+    todo "A keyring for saved passwords, unlocked when you log in"
+else
+    warn "Saved passwords: install GNOME Keyring and add pam_gnome_keyring to your login screen's PAM file"
+fi
+
 # Network and Bluetooth: the bar's menus need NetworkManager and bluetoothd running, which
 # installing them doesn't do. (Worked out in full after the packages are in.)
 bt_hw=0
@@ -1295,6 +1331,10 @@ if [ "$session_needed" = 1 ]; then
 fi
 if [ "$greeter_offer" = 1 ]; then
     plan_add greeter "Login screen" "greetd with ReGreet, and fingerprint login" "$(default_on "${TERN_GREETER:-${TERN_GDM:-}}")"
+fi
+if [ "$keyring_offer" = 1 ]; then
+    keyring_detail="GNOME Keyring for saved passwords: $(printf '%s\n' "${keyring_missing[@]}" | paste -sd, | sed 's/,/, /g')"
+    plan_add keyring "Keyring" "$keyring_detail" "$(default_on "${TERN_KEYRING:-1}")"
 fi
 if [ "$services_offer" = 1 ]; then
     plan_add services "Network$([ "$bt_hw" = 1 ] && echo ' and Bluetooth')" "start them with the computer (from the next boot)" "$(default_on)"
@@ -1584,6 +1624,51 @@ if chosen firewall; then
     try "Turning on the firewall" firewall_install
     [ "$RC" = 0 ] || warn "Turn it on later with: sudo pacman -S firewalld && sudo systemctl enable firewalld"
     reboot=1
+fi
+
+# --- a keyring ---
+# After the login screen, so a ReGreet set up just now gets it too. Each line goes at the end of
+# its kind (auth, session, password), after the includes: optional, so a keyring that can't be
+# unlocked never stops a login. Lines already there (Arch's GDM, SDDM and LightDM files have
+# them) are left as they are.
+if chosen keyring; then
+    pam_add() { # pam_add FILE TYPE [ARGS…]
+        local f=$1 type=$2 line tmp
+        shift 2
+        [ -f "$f" ] || return 0
+        keyring_has "$f" "$type" && return 0
+        line=$(printf '%-10s %-12s %s' "$type" optional "pam_gnome_keyring.so${*:+ $*}")
+        tmp=$(mktemp)
+        awk -v t="$type" -v l="$line" '
+            { a[NR] = $0; if ($0 ~ "^[[:space:]]*-?" t "[[:space:]]") last = NR }
+            END { for (i = 1; i <= NR; i++) { print a[i]; if (i == last) print l } if (!last) print l }' "$f" >"$tmp"
+        # cp onto the file keeps its owner and mode
+        sudo cp "$tmp" "$f"
+        rm -f "$tmp"
+    }
+    keyring_install() {
+        pacman -Q gnome-keyring >/dev/null 2>&1 || pacman_s gnome-keyring
+        local f
+        [ "$greeter" = 1 ] && keyring_logins+=(/etc/pam.d/greetd)
+        for f in "${keyring_logins[@]}"; do
+            pam_add "$f" auth
+            pam_add "$f" session auto_start
+        done
+        pam_add /etc/pam.d/passwd password
+        # it starts when an app first asks for a secret
+        sys_units --global enable gnome-keyring-daemon.socket
+    }
+    try "Setting up the keyring" keyring_install
+    if [ "$RC" = 0 ]; then
+        if grep -qs pam_fprintd "${keyring_logins[@]}" || [ "$greeter" = 1 ]; then
+            note "Logging in with a fingerprint can't unlock it (there's no password to unlock it"
+            note "with): the first app to need a saved password asks for yours once."
+        fi
+    else
+        warn "Set it up later: install gnome-keyring and see wiki.archlinux.org/title/GNOME/Keyring"
+    fi
+elif [ "$keyring_offer" = 1 ]; then
+    warn "Skipped the keyring: apps keep asking for your password, or save passwords unencrypted."
 fi
 
 # --- the COSMIC apps as your defaults ---
