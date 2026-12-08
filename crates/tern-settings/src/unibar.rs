@@ -12,6 +12,7 @@ const DEFAULT_FONT: &str = "Default";
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Automount(bool),
     BarHeight(f32),
     Accent(Accent),
     CustomAccent(String),
@@ -71,6 +72,7 @@ impl UniBar {
     pub fn update(&mut self, msg: Msg) {
         let c = &mut self.cfg;
         match msg {
+            Msg::Automount(b) => c.drives_automount = b,
             Msg::DragStart(item) => {
                 self.drag = Some(item);
                 return;
@@ -171,6 +173,7 @@ impl UniBar {
                     notify_muted_apps: old.notify_muted_apps,
                     notify_wifi: old.notify_wifi,
                     notify_bluetooth: old.notify_bluetooth,
+                    notify_drives: old.notify_drives,
                     notify_power: old.notify_power,
                     osd: old.osd,
                     osd_position: old.osd_position,
@@ -441,6 +444,13 @@ impl UniBar {
             ui::card(fonts),
             ui::section("SEARCH"),
             search,
+            ui::section("DRIVES"),
+            ui::card(ui::toggle_row(
+                "Mount drives when they're plugged in",
+                "USB drives and SD cards open by themselves, ready in the bar's Drives menu. Not while the screen is locked: one plugged in then waits until you unlock",
+                c.drives_automount,
+                |b| m(Msg::Automount(b)),
+            )),
             row![
                 text(config::path().display().to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
                 ui::action("Reset UniBar to defaults", Some(m(Msg::Reset))),

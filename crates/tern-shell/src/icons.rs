@@ -37,6 +37,8 @@ pub struct Glyphs {
     /// Screenshots and the clipboard history (bar items and side panel headings).
     pub camera: &'static [u8],
     pub clipboard: &'static [u8],
+    /// Removable drives (bar item and its menu).
+    pub drive: &'static [u8],
 }
 
 macro_rules! glyphs {
@@ -76,6 +78,7 @@ macro_rules! glyphs {
             activity: include_bytes!(concat!("../icons/", $dir, "/activity.svg")),
             camera: include_bytes!(concat!("../icons/", $dir, "/camera.svg")),
             clipboard: include_bytes!(concat!("../icons/", $dir, "/clipboard.svg")),
+            drive: include_bytes!(concat!("../icons/", $dir, "/drive.svg")),
         }
     };
 }

@@ -169,16 +169,19 @@ pub enum BarItem {
     Screenshot,
     /// What you've copied.
     Clipboard,
+    /// Removable drives, while one is plugged in.
+    Drives,
 }
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 12] = [
+    pub const ALL: [BarItem; 13] = [
         BarItem::Workspaces,
         BarItem::Search,
         BarItem::Tray,
         BarItem::Screenshot,
         BarItem::Clipboard,
+        BarItem::Drives,
         BarItem::Network,
         BarItem::Bluetooth,
         BarItem::Weather,
@@ -202,6 +205,7 @@ impl BarItem {
             BarItem::Tray => "Tray",
             BarItem::Screenshot => "Screenshot",
             BarItem::Clipboard => "Clipboard",
+            BarItem::Drives => "Drives",
         }
     }
 
@@ -214,6 +218,7 @@ impl BarItem {
             BarItem::Tray => "Apps' icons; right-click one for its menu",
             BarItem::Screenshot => "Screen, window or area, and the latest screenshots",
             BarItem::Clipboard => "What you've copied; click one to copy it again (Super+V)",
+            BarItem::Drives => "USB drives and SD cards, while one is plugged in; click to open or remove one",
             _ => "",
         }
     }
@@ -229,6 +234,7 @@ impl BarItem {
             BarItem::Volume => Some("Volume level"),
             BarItem::Battery => Some("Charge percentage"),
             BarItem::Clock => Some("Date and time"),
+            BarItem::Drives => Some("Drive name"),
             BarItem::Power | BarItem::Tray | BarItem::Screenshot | BarItem::Clipboard => None,
         }
     }
@@ -437,6 +443,10 @@ pub struct Config {
     /// Tern's own toasts: Wi-Fi, Bluetooth, power.
     pub notify_wifi: bool,
     pub notify_bluetooth: bool,
+    /// A drive mounted by itself, or ready to pull out.
+    pub notify_drives: bool,
+    /// Mount removable drives when they're plugged in (not while the screen is locked).
+    pub drives_automount: bool,
     pub notify_power: bool,
     /// The volume and brightness level.
     pub osd: bool,
@@ -500,6 +510,8 @@ impl Default for Config {
             notify_muted_apps: Vec::new(),
             notify_wifi: true,
             notify_bluetooth: true,
+            notify_drives: true,
+            drives_automount: true,
             notify_power: true,
             osd: true,
             osd_position: OsdPosition::Bottom,
@@ -605,6 +617,7 @@ impl Config {
                     BarItem::Tray => out.iter().position(|o| o.item == BarItem::Search).map_or(out.len(), |i| i + 1),
                     BarItem::Screenshot => out.iter().position(|o| o.item == BarItem::Tray).map_or(out.len(), |i| i + 1),
                     BarItem::Clipboard => out.iter().position(|o| o.item == BarItem::Screenshot).map_or(out.len(), |i| i + 1),
+                    BarItem::Drives => out.iter().position(|o| o.item == BarItem::Clipboard).map_or(out.len(), |i| i + 1),
                     _ => out.len(),
                 };
                 let show = match item {
@@ -671,11 +684,11 @@ mod tests {
         let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
         // Weather (newer than a saved order) goes just before the clock, hidden until turned on
         assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 12);
-        assert_eq!(order[11], BarItem::Power);
-        // the tray, screenshots and clipboard (newer too) go just after the search, before the
-        // status icons
-        assert_eq!(order[3..6], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard]);
+        assert_eq!(order.len(), 13);
+        assert_eq!(order[12], BarItem::Power);
+        // the tray, screenshots, clipboard and drives (newer too) go just after the search, before
+        // the status icons
+        assert_eq!(order[3..7], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives]);
         assert!(!new.item(BarItem::Weather).show);
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();

@@ -22,7 +22,8 @@ else. Tern adds the rest of a desktop around it:
   controls, weather, battery, Wi-Fi, Bluetooth, volume, brightness, and CPU, memory, GPU and network graphs for the last five
   minutes.
 - **UniBar** is the bar, at the top or bottom of the screen. Most items open a menu when clicked: Wi-Fi networks,
-  sound devices and per-app volume, battery details, the calendar, and the power menu. Apps that put an icon in
+  sound devices and per-app volume, battery details, the calendar, and the power menu. A USB drive or SD card
+  mounts when you plug it in (not while the screen is locked) and shows in the bar until you safely remove it. Apps that put an icon in
   the tray (chat apps, Steam, Nextcloud, VPN clients) show up there too; right-click one for its menu.
 - **Screenshots and clipboard history**, in the bar and the overview's side panel: take a screenshot of the
   screen, a window or an area, see your latest ones, and copy anything you copied earlier again (`Super+V`).

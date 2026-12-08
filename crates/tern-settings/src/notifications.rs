@@ -21,6 +21,7 @@ pub enum Msg {
     Mute(String, bool),
     Wifi(bool),
     Bluetooth(bool),
+    Drives(bool),
     Power(bool),
     Osd(bool),
     OsdPosition(OsdPosition),
@@ -69,6 +70,7 @@ pub fn update(c: &mut Config, msg: Msg) -> bool {
         }
         Msg::Wifi(b) => c.notify_wifi = b,
         Msg::Bluetooth(b) => c.notify_bluetooth = b,
+        Msg::Drives(b) => c.notify_drives = b,
         Msg::Power(b) => c.notify_power = b,
         Msg::Osd(b) => c.osd = b,
         Msg::OsdPosition(p) => c.osd_position = p,
@@ -88,6 +90,7 @@ pub fn update(c: &mut Config, msg: Msg) -> bool {
             c.notify_muted_apps = d.notify_muted_apps;
             c.notify_wifi = d.notify_wifi;
             c.notify_bluetooth = d.notify_bluetooth;
+            c.notify_drives = d.notify_drives;
             c.notify_power = d.notify_power;
             c.osd = d.osd;
             c.osd_position = d.osd_position;
@@ -132,6 +135,8 @@ pub fn view(c: &Config) -> El {
         ui::toggle_row("Wi-Fi", "Connected to a network, or disconnected", c.notify_wifi, |b| m(Msg::Wifi(b))),
         ui::divider(),
         ui::toggle_row("Bluetooth", "A device connected or disconnected (when Bluetooth is in the bar)", c.notify_bluetooth, |b| m(Msg::Bluetooth(b))),
+        ui::divider(),
+        ui::toggle_row("Drives", "A USB drive or SD card ready to use, or safe to unplug", c.notify_drives, |b| m(Msg::Drives(b))),
         ui::divider(),
         ui::toggle_row("Power", "Charger plugged in or out. The low battery warning always shows", c.notify_power, |b| m(Msg::Power(b))),
     ]);

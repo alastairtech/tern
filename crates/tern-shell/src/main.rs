@@ -33,6 +33,7 @@ mod polkit;
 mod access;
 mod fingerprint;
 mod clipboard;
+mod drives;
 mod screenshot;
 
 use std::path::PathBuf;
@@ -382,6 +383,12 @@ struct Shell {
     /// The latest screenshots, and the bar's screenshot menu.
     shots: Vec<screenshot::Shot>,
     shot_menu: Option<window::Id>,
+    /// Removable drives plugged in now, and the bar's menu of them.
+    drives: Vec<drives::Volume>,
+    drives_menu: Option<window::Id>,
+    /// The drive being mounted, unmounted or powered off, and the last thing that went wrong.
+    drives_busy: Option<String>,
+    drives_error: Option<String>,
 }
 
 /// The password dialog for the request showing.
@@ -999,6 +1006,17 @@ enum Message {
     ClipClear,
     ToggleClipMenu,
     CloseClipMenu,
+    Drives(drives::Event),
+    ToggleDrivesMenu,
+    CloseDrivesMenu,
+    /// Open a mounted drive's folder.
+    DriveOpen(String),
+    DriveMount(String),
+    /// Unmount everything on a drive and power it off (by the drive's path).
+    DriveRemove(String),
+    DriveUnmount(String),
+    /// A mount, unmount or removal finished: what it was done to, and how it went.
+    DriveDone(String, Result<(), String>),
     Screenshot(screenshot::Kind),
     ShotsRead(Vec<screenshot::Shot>),
     ShotOpen(std::path::PathBuf),
@@ -1096,6 +1114,7 @@ impl Shell {
             Subscription::run(polkit::stream).map(Message::Polkit),
             Subscription::run(access::stream).map(Message::Access),
             Subscription::run(clipboard::stream).map(Message::Clipboard),
+            Subscription::run(drives::stream).map(Message::Drives),
             if self.switcher.is_some() && self.pane.media.is_some() {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::MediaTick)
             } else {
@@ -1734,6 +1753,58 @@ impl Shell {
                     return Task::done(Message::RemoveWindow(id));
                 }
             }
+            Message::Drives(e) => return self.on_drives(e),
+            Message::ToggleDrivesMenu => {
+                if self.drives_menu.is_some() {
+                    return self.update(Message::CloseDrivesMenu);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-drives");
+                self.drives_menu = Some(id);
+                self.drives_error = None;
+                return Task::batch([close, open]);
+            }
+            Message::CloseDrivesMenu => {
+                if let Some(id) = self.drives_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::DriveOpen(at) => {
+                spawn(&["xdg-open", &at]);
+                return self.update(Message::CloseDrivesMenu);
+            }
+            Message::DriveMount(path) => {
+                self.drives_busy = Some(path.clone());
+                self.drives_error = None;
+                let p = path.clone();
+                return Task::perform(async move { drives::mount(p).await.map(|_| ()) }, move |r| Message::DriveDone(path.clone(), r));
+            }
+            Message::DriveUnmount(path) => {
+                self.drives_busy = Some(path.clone());
+                self.drives_error = None;
+                return Task::perform(drives::unmount(path.clone()), move |r| Message::DriveDone(path.clone(), r));
+            }
+            Message::DriveRemove(drive) => {
+                self.drives_busy = Some(drive.clone());
+                self.drives_error = None;
+                return Task::perform(drives::remove(drive.clone()), move |r| Message::DriveDone(drive.clone(), r));
+            }
+            Message::DriveDone(what, r) => {
+                self.drives_busy = None;
+                match r {
+                    Ok(()) => {
+                        // a drive taken away: say it's safe to pull out
+                        let gone = self.drives.iter().find(|v| v.drive == what).cloned();
+                        if let Some(v) = gone.filter(|v| v.power_off || v.eject) {
+                            if self.config.notify_drives {
+                                let g = icons::of(self.config.icons);
+                                return self.tern_toast(format!("{} can be removed", v.name), "It's safe to unplug it now".to_string(), g.drive);
+                            }
+                        }
+                    }
+                    Err(e) => self.drives_error = Some(e),
+                }
+            }
             Message::Screenshot(kind) => {
                 // the overview and menus get out of the way first
                 let delay = if self.switcher.is_some() { self.config.switcher_anim_ms as u64 + 150 } else { 200 };
@@ -1822,7 +1893,7 @@ impl Shell {
                 }
             }
             Message::WindowOpened(id) => {
-                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.shot_menu].contains(&Some(id));
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
                 if menu {
                     // iced_layershell can skip a new surface's first frame when the data it shows
                     // arrived before the surface was configured; keep redrawing briefly so it appears
@@ -1927,6 +1998,9 @@ impl Shell {
                 if self.shot_menu == Some(id) {
                     self.shot_menu = None;
                 }
+                if self.drives_menu == Some(id) {
+                    self.drives_menu = None;
+                }
                 self.bars.retain(|b| *b != id);
             }
             Message::Query(q) => {
@@ -1984,6 +2058,9 @@ impl Shell {
                 }
                 if Some(id) == self.shot_menu && named == Named::Escape {
                     return self.update(Message::CloseShotMenu);
+                }
+                if Some(id) == self.drives_menu && named == Named::Escape {
+                    return self.update(Message::CloseDrivesMenu);
                 }
                 if Some(id) == self.pk_window && named == Named::Escape {
                     return self.update(Message::PkCancel);
@@ -3354,6 +3431,8 @@ impl Shell {
             self.view_clip_menu()
         } else if Some(id) == self.shot_menu {
             self.view_shot_menu()
+        } else if Some(id) == self.drives_menu {
+            self.view_drives_menu()
         } else if Some(id) == self.pk_window {
             self.view_polkit()
         } else if Some(id) == self.access_window {
@@ -3463,6 +3542,12 @@ impl Shell {
                 BarItem::Tray if it.show => self.tray_icons(is),
                 BarItem::Screenshot if it.show => Some(status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu)),
                 BarItem::Clipboard if it.show => Some(status(icon(glyphs.clipboard, theme::accent()), None, Message::ToggleClipMenu)),
+                // only while a drive is plugged in
+                BarItem::Drives if it.show && !self.drives.is_empty() => {
+                    let drives = self.drives.iter().map(|v| &v.drive).collect::<std::collections::HashSet<_>>().len();
+                    let label = it.text.then(|| if drives == 1 { truncate(&self.drives[0].name, 18) } else { format!("{drives} drives") });
+                    Some(status(icon(glyphs.drive, theme::accent()), label.map(dim), Message::ToggleDrivesMenu))
+                }
                 BarItem::Clock if it.show => {
                     let now = chrono::Local::now().format(self.config.clock_format()).to_string();
                     Some(status(icon(glyphs.calendar, theme::accent()), it.text.then(|| dim(now)), Message::ToggleCalendar))
@@ -3527,6 +3612,7 @@ impl Shell {
             self.update(Message::CloseTrayMenu),
             self.update(Message::CloseClipMenu),
             self.update(Message::CloseShotMenu),
+            self.update(Message::CloseDrivesMenu),
         ])
     }
 
@@ -5375,6 +5461,102 @@ impl Shell {
         ]
         .spacing(4);
         self.popup(body.into(), 380.0, Message::CloseClipMenu)
+    }
+
+    /// What UDisks says about the drives: the list, and a toast for one mounted by itself.
+    fn on_drives(&mut self, e: drives::Event) -> Task<Message> {
+        let g = icons::of(self.config.icons);
+        match e {
+            drives::Event::Volumes(v) => {
+                self.drives = v;
+                // the menu closes with the last drive
+                if self.drives.is_empty() && self.drives_menu.is_some() {
+                    return self.update(Message::CloseDrivesMenu);
+                }
+                Task::none()
+            }
+            drives::Event::Mounted(v) if self.config.notify_drives => {
+                self.tern_toast(format!("{} is ready", v.name), format!("{}, {}: open it from the drive in the bar", v.kind, drives::size(v.size)), g.drive)
+            }
+            drives::Event::Mounted(_) => Task::none(),
+            drives::Event::Failed(name, err) => self.tern_toast(format!("Couldn't open {name}"), err, g.drive),
+        }
+    }
+
+    /// The bar's drives menu: each drive with its volumes, to open, mount or remove.
+    fn view_drives_menu(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let g = icons::of(self.config.icons);
+        let flat = |label: &'static str, on: Option<Message>, accent: bool| {
+            button(text(label).size(small + 1.0).color(if on.is_none() { theme::DIM } else if accent { theme::accent() } else { theme::TEXT }))
+                .padding([4, 10])
+                .on_press_maybe(on)
+                .style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                })
+        };
+        let busy = self.drives_busy.is_some();
+        let mut list = column![].spacing(8);
+        let mut drive_order: Vec<&str> = Vec::new();
+        for v in &self.drives {
+            if !drive_order.contains(&v.drive.as_str()) {
+                drive_order.push(&v.drive);
+            }
+        }
+        for d in drive_order {
+            let vols: Vec<&drives::Volume> = self.drives.iter().filter(|v| v.drive == d).collect();
+            let first = vols[0];
+            let working = self.drives_busy.as_deref() == Some(d) || vols.iter().any(|v| self.drives_busy.as_deref() == Some(v.path.as_str()));
+            let mut card = column![].spacing(8);
+            for v in &vols {
+                let sub = match &v.mount {
+                    Some(at) => format!("{} · {}", drives::size(v.size), at),
+                    None => format!("{} · not mounted", drives::size(v.size)),
+                };
+                let mut line = row![
+                    svg(svg::Handle::from_memory(g.drive)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }),
+                    column![
+                        text(truncate(&v.name, 32)).color(theme::TEXT),
+                        text(truncate_middle(&sub, 44)).font(theme::mono()).size(small).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                line = match &v.mount {
+                    Some(at) => line.push(flat("Open", (!busy).then(|| Message::DriveOpen(at.clone())), true)),
+                    None => line.push(flat("Mount", (!busy).then(|| Message::DriveMount(v.path.clone())), true)),
+                };
+                card = card.push(line);
+            }
+            // the drive as a whole: take it away safely
+            let can_remove = first.power_off || first.eject;
+            let any_mounted = vols.iter().any(|v| v.mount.is_some());
+            let action: Element<'_, Message> = if working {
+                text("Working…").size(small).color(theme::DIM).into()
+            } else if can_remove {
+                flat(if first.eject && !first.power_off { "Eject" } else { "Safely remove" }, (!busy).then(|| Message::DriveRemove(d.to_string())), false).into()
+            } else if any_mounted {
+                let p = vols.iter().find(|v| v.mount.is_some()).map(|v| v.path.clone()).unwrap_or_default();
+                flat("Unmount", (!busy).then(|| Message::DriveUnmount(p)), false).into()
+            } else {
+                Space::new().into()
+            };
+            card = card.push(row![text(first.kind).font(theme::mono()).size(small).color(theme::DIM).width(Length::Fill), action].align_y(Alignment::Center));
+            list = list.push(container(card).padding(12).width(Length::Fill).style(|_| container::Style {
+                background: Some(theme::SURFACE.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 10.0.into() },
+                ..Default::default()
+            }));
+        }
+        let mut body = column![text("DRIVES").font(theme::mono()).size(small).color(theme::DIM), list].spacing(10);
+        if let Some(e) = &self.drives_error {
+            body = body.push(text(e.clone()).size(small).color(theme::ERROR));
+        }
+        self.popup(body.into(), 380.0, Message::CloseDrivesMenu)
     }
 
     fn view_shot_menu(&self) -> Element<'_, Message> {
