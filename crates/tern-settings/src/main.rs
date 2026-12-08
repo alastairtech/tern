@@ -24,6 +24,7 @@ mod look;
 mod niri;
 mod overview;
 mod firewall;
+mod input;
 mod privacy;
 mod portal;
 mod displays;
@@ -54,6 +55,7 @@ pub enum Page {
     /// The summary Tern Settings opens on (the sidebar's title, not one of the list).
     System,
     Displays,
+    Input,
     Wallpaper,
     UniBar,
     Windows,
@@ -69,12 +71,13 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 13] = [Page::Displays, Page::Wallpaper, Page::UniBar, Page::Windows, Page::Overview, Page::Notifications, Page::Power, Page::TimeWeather, Page::Users, Page::Privacy, Page::Shortcuts, Page::Apps, Page::About];
+    const ALL: [Page; 14] = [Page::Displays, Page::Input, Page::Wallpaper, Page::UniBar, Page::Windows, Page::Overview, Page::Notifications, Page::Power, Page::TimeWeather, Page::Users, Page::Privacy, Page::Shortcuts, Page::Apps, Page::About];
 
     fn name(self) -> &'static str {
         match self {
             Page::System => "System",
             Page::Displays => "Displays",
+            Page::Input => "Keyboard & mouse",
             Page::Wallpaper => "Wallpaper",
             Page::UniBar => "UniBar",
             Page::Windows => "Windows",
@@ -94,6 +97,7 @@ impl Page {
         match self {
             Page::System => "This computer at a glance",
             Page::Displays => "Arrangement, resolution, refresh rate and scale",
+            Page::Input => "Keyboard layout and repeat, the mouse and the touchpad",
             Page::Wallpaper => "The desktop and lock screen backgrounds",
             Page::UniBar => "The bar, its items, look and search",
             Page::Windows => "Borders, gaps, shadows and app rules",
@@ -114,6 +118,7 @@ impl Page {
         match self {
             Page::System => "This computer at a glance",
             Page::Displays => "Layout, resolution, scale",
+            Page::Input => "Keyboard, mouse, touchpad",
             Page::Wallpaper => "Desktop and lock screen",
             Page::UniBar => "Bar items, look and search",
             Page::Windows => "Borders, gaps, app rules",
@@ -133,6 +138,7 @@ impl Page {
         match s.to_lowercase().as_str() {
             "system" | "home" | "summary" => Some(Page::System),
             "displays" | "display" | "monitors" | "screens" => Some(Page::Displays),
+            "input" | "keyboard" | "mouse" | "touchpad" | "trackpad" => Some(Page::Input),
             "wallpaper" | "background" | "lock" => Some(Page::Wallpaper),
             "unibar" | "bar" => Some(Page::UniBar),
             "windows" | "appearance" | "niri" | "look" => Some(Page::Windows),
@@ -158,6 +164,7 @@ pub enum Message {
     Wall(wall::Msg),
     Bar(unibar::Msg),
     Look(look::Msg),
+    Input(input::Msg),
     Overview(overview::Msg),
     Notifications(notifications::Msg),
     Power(powerpage::Msg),
@@ -183,6 +190,7 @@ struct Settings {
     wall: wall::Wall,
     bar: unibar::UniBar,
     windows: look::Windows,
+    input: input::InputPage,
     keys: keys::Keys,
     power: powerpage::PowerPage,
     timeweather: timeweather::TimeWeather,
@@ -225,7 +233,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy]))
@@ -256,6 +264,7 @@ impl Settings {
                 }
             }
             Message::Look(m) => self.windows.update(m),
+            Message::Input(m) => self.input.update(m),
             Message::Notifications(m) => {
                 if notifications::update(&mut self.bar.cfg, m) {
                     self.bar.cfg.save();
@@ -556,6 +565,7 @@ impl Settings {
         let body: El = match self.page {
             Page::System => system::view(&self.system),
             Page::Displays => self.displays.view(),
+            Page::Input => self.input.view(),
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),
             Page::Windows => self.windows.view(),

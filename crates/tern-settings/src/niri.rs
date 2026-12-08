@@ -15,11 +15,12 @@ pub fn dir() -> PathBuf {
 /// The config the Tern session runs, or your niri config before `tern update` has made one.
 pub fn root() -> PathBuf {
     let tern = dir().join("niri.kdl");
-    if tern.exists() {
-        tern
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| tern_common::home().join(".config")).join("niri/config.kdl")
-    }
+    if tern.exists() { tern } else { user_config() }
+}
+
+/// Your own niri config, which `tern update` copies into the Tern session's.
+pub fn user_config() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| tern_common::home().join(".config")).join("niri/config.kdl")
 }
 
 /// Does the Tern session's niri config include the Windows page's file?
@@ -371,6 +372,150 @@ fn load_into(path: &Path, out: &mut Vec<(Node, PathBuf)>, depth: u32) {
     }
 }
 
+/// Where one node is in a config's text: all of it, and the inside of its braces if it has them.
+/// A slashdashed (commented out) node is named `/-name`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    pub name: String,
+    pub range: std::ops::Range<usize>,
+    pub body: Option<std::ops::Range<usize>>,
+}
+
+/// The nodes of a piece of config, where they are in its text, so they can be moved or taken out
+/// without touching anything else (comments, spacing).
+pub fn spans(src: &str) -> Vec<Span> {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    loop {
+        // between nodes: space, ends and comments
+        while i < n {
+            match b[i] {
+                b' ' | b'\t' | b'\r' | b'\n' | b';' => i += 1,
+                b'/' if b.get(i + 1) == Some(&b'/') => i = line_end(b, i),
+                b'/' if b.get(i + 1) == Some(&b'*') => i = block_comment_end(b, i),
+                _ => break,
+            }
+        }
+        if i >= n || b[i] == b'}' {
+            break;
+        }
+        let start = i;
+        let slashdash = b[i] == b'/' && b.get(i + 1) == Some(&b'-');
+        let mut j = if slashdash { i + 2 } else { i };
+        while j < n && (b[j] == b' ' || b[j] == b'\t') {
+            j += 1;
+        }
+        let name_start = j;
+        let name = if b.get(j) == Some(&b'"') {
+            j = string_end(b, j);
+            src[name_start + 1..j.saturating_sub(1).max(name_start + 1)].to_string()
+        } else {
+            while j < n && !b[j].is_ascii_whitespace() && !matches!(b[j], b'{' | b';' | b'}') {
+                j += 1;
+            }
+            src[name_start..j].to_string()
+        };
+        let (mut depth, mut body, mut open) = (0usize, None, 0usize);
+        while j < n {
+            match b[j] {
+                b'"' => j = string_end(b, j),
+                b'r' if matches!(b.get(j + 1), Some(b'"' | b'#')) && j > 0 && (b[j - 1].is_ascii_whitespace() || b[j - 1] == b'=') => j = raw_end(b, j),
+                b'/' if b.get(j + 1) == Some(&b'/') => j = line_end(b, j),
+                b'/' if b.get(j + 1) == Some(&b'*') => j = block_comment_end(b, j),
+                // a line continuation
+                b'\\' => j = (line_end(b, j) + 1).min(n),
+                b'{' => {
+                    if depth == 0 {
+                        open = j + 1;
+                    }
+                    depth += 1;
+                    j += 1;
+                }
+                b'}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                    j += 1;
+                    if depth == 0 {
+                        body = Some(open..j - 1);
+                        break;
+                    }
+                }
+                b'\n' | b';' if depth == 0 => break,
+                _ => j += 1,
+            }
+        }
+        out.push(Span { name: if slashdash { format!("/-{name}") } else { name }, range: start..j, body });
+        i = j;
+    }
+    out
+}
+
+/// The end of a line (where its newline is).
+fn line_end(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+/// Just after a /* comment */, which may nest.
+fn block_comment_end(b: &[u8], mut i: usize) -> usize {
+    let mut depth = 0;
+    while i < b.len() {
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            depth += 1;
+            i += 2;
+        } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+/// Just after a "string" starting at `i`.
+fn string_end(b: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Just after a raw string, r"…" or r#"…"#, starting at `i` (the r).
+fn raw_end(b: &[u8], i: usize) -> usize {
+    let mut j = i + 1;
+    let mut hashes = 0;
+    while b.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if b.get(j) != Some(&b'"') {
+        return i + 1;
+    }
+    j += 1;
+    while j < b.len() {
+        if b[j] == b'"' && b[j + 1..].iter().take(hashes).filter(|c| **c == b'#').count() == hashes && b.len() >= j + 1 + hashes {
+            return j + 1 + hashes;
+        }
+        j += 1;
+    }
+    j
+}
+
 /// An `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` colour, as red, green, blue and alpha.
 pub fn parse_rgba(s: &str) -> Option<[u8; 4]> {
     let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
@@ -416,12 +561,24 @@ pub fn apply_saved() -> Result<(), String> {
     for (p, t) in files {
         std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    Ok(())
+    // last: it changes niri.kdl, which tern update has just made
+    crate::input::apply_saved()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_spans() {
+        let src = "// head\ninput {\n    keyboard { numlock; }\n    /-mouse { off }\n    tap // c }\n}\nlayout { gaps 4; }\nname \"a}b\" r#\"}\"# x=1\n";
+        let s = spans(src);
+        assert_eq!(s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["input", "layout", "name"]);
+        assert!(src[s[0].range.clone()].starts_with("input {") && src[s[0].range.clone()].ends_with('}'));
+        let inner = spans(&src[s[0].body.clone().unwrap()]);
+        assert_eq!(inner.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["keyboard", "/-mouse", "tap"]);
+        assert_eq!(&src[s[2].range.clone()], "name \"a}b\" r#\"}\"# x=1");
+    }
 
     #[test]
     fn parses_niri_kdl() {
