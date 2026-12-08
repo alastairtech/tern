@@ -17,6 +17,7 @@ pub enum Msg {
     Hold(f32),
     CycleSwitches(bool),
     SuperQ(bool),
+    TypeToSearch(bool),
     Wallpaper(bool),
     /// The panel opacity slider moved; saved on release.
     PanelOpacity(f32),
@@ -78,6 +79,7 @@ pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
         }
         Msg::CycleSwitches(b) => c.switcher_cycle_switches = b,
         Msg::SuperQ(b) => c.switcher_super_q = b,
+        Msg::TypeToSearch(b) => c.overview_type_to_search = b,
         Msg::Wallpaper(b) => c.switcher_wallpaper = b,
         Msg::PanelWidth(w) => c.switcher_panel_width = w,
         Msg::Anim(v) => {
@@ -100,6 +102,7 @@ pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
             c.switcher_cycle_switches = d.switcher_cycle_switches;
             c.overview_on_super = d.overview_on_super;
             c.switcher_super_q = d.switcher_super_q;
+            c.overview_type_to_search = d.overview_type_to_search;
             c.switcher_wallpaper = d.switcher_wallpaper;
             c.switcher_panel_opacity = d.switcher_panel_opacity;
             c.switcher_card_opacity = d.switcher_card_opacity;
@@ -204,6 +207,12 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
         c.switcher_super_q,
         |b| m(Msg::SuperQ(b)),
     )]);
+    let typing = ui::card(column![ui::toggle_row(
+        "Type to search",
+        "Start typing with the overview open and it closes, opening the UniBar search with what you typed",
+        c.overview_type_to_search,
+        |b| m(Msg::TypeToSearch(b)),
+    )]);
     let mut card = column![ui::toggle_row(
         "Stay open",
         "A quick press of Super+Tab leaves the overview open: pick a window with a click, the arrows or Enter, or close it with Esc",
@@ -219,6 +228,8 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
             look,
             ui::section("SIDE PANEL"),
             cards(c, drag),
+            ui::section("SEARCH"),
+            typing,
             ui::section("CLOSING WINDOWS"),
             closing,
         ]
@@ -261,6 +272,8 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
         look,
         ui::section("SIDE PANEL"),
         cards(c, drag),
+        ui::section("SEARCH"),
+        typing,
         ui::section("CLOSING WINDOWS"),
         closing,
     ]

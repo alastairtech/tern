@@ -153,6 +153,7 @@ impl UniBar {
                     switcher_cycle_switches: old.switcher_cycle_switches,
                     overview_on_super: old.overview_on_super,
                     switcher_super_q: old.switcher_super_q,
+                    overview_type_to_search: old.overview_type_to_search,
                     switcher_wallpaper: old.switcher_wallpaper,
                     switcher_panel_opacity: old.switcher_panel_opacity,
                     switcher_card_opacity: old.switcher_card_opacity,

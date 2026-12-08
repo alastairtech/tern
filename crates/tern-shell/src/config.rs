@@ -401,6 +401,8 @@ pub struct Config {
     pub overview_on_super: bool,
     /// Super+Q closes the window selected in the overview (not the one behind it).
     pub switcher_super_q: bool,
+    /// Typing in the overview closes it and opens the search with what was typed.
+    pub overview_type_to_search: bool,
     /// Show the desktop wallpaper behind the overview instead of the dimmed windows.
     pub switcher_wallpaper: bool,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
@@ -474,6 +476,7 @@ impl Default for Config {
             switcher_cycle_switches: true,
             overview_on_super: true,
             switcher_super_q: true,
+            overview_type_to_search: true,
             switcher_wallpaper: false,
             switcher_panel_opacity: 95,
             switcher_card_opacity: 20,

@@ -1852,6 +1852,19 @@ impl Shell {
                 }
             }
             Message::TypeAhead(id, t) => {
+                // typing in the overview: it closes and the search opens with what was typed
+                // (keys that reach the overview while it closes join the query)
+                if self.switcher == Some(id) && self.config.overview_type_to_search && self.net_password_for.is_none() {
+                    if let Some(search) = self.overlay {
+                        return self.update(Message::TypeAhead(search, t));
+                    }
+                    if self.sw_leaving.is_some() || t.trim().is_empty() {
+                        return Task::none();
+                    }
+                    let close = self.update(Message::SwitcherClose);
+                    let open = self.update(Message::OpenSearch(t));
+                    return Task::batch([close, open]);
+                }
                 if self.overlay == Some(id) {
                     self.query.push_str(&t);
                     self.selected = 0;
