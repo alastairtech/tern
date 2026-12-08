@@ -161,6 +161,8 @@ impl UniBar {
                     switcher_anim_ms: old.switcher_anim_ms,
                     switcher_hidden_apps: old.switcher_hidden_apps.clone(),
                     panel_cards: old.panel_cards.clone(),
+                    panel_gpu: old.panel_gpu.clone(),
+                    panel_net: old.panel_net.clone(),
                     notify_position: old.notify_position,
                     notify_seconds: old.notify_seconds,
                     notify_max: old.notify_max,

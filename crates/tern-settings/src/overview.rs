@@ -2,12 +2,35 @@
 //! file (unibar.toml), so this page edits the UniBar page's copy of it, and tern-shell picks the
 //! change up on its own.
 
-use iced::widget::{button, column, container, mouse_area, row, text};
+use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
 use crate::config::{Config, PanelCard};
 use crate::ui::{self, El};
+
+/// The side panel list's own state: the card being dragged, and the one whose settings (its
+/// cog) are open, with the GPUs and network interfaces found when it opened.
+#[derive(Default)]
+pub struct State {
+    drag: Option<PanelCard>,
+    open: Option<PanelCard>,
+    gpus: Vec<crate::hw::Gpu>,
+    nets: Vec<String>,
+}
+
+/// A choice in a list: what's saved, and what's shown.
+#[derive(Debug, Clone, PartialEq)]
+struct Opt {
+    value: String,
+    label: String,
+}
+
+impl std::fmt::Display for Opt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -31,6 +54,11 @@ pub enum Msg {
     CardDragStart(PanelCard),
     CardDragOver(usize),
     CardDragEnd,
+    /// A card's cog: open or close its settings.
+    CardSettings(PanelCard),
+    /// The System card's GPU and network interface ("" for the usual one, "none" for none).
+    PanelGpu(String),
+    PanelNet(String),
     Save,
     Reset,
 }
@@ -45,8 +73,19 @@ pub fn rebind() -> Result<(), String> {
 }
 
 /// Apply a change; true when the settings should be saved now.
-pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
+pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
+    let drag = &mut st.drag;
     match msg {
+        Msg::CardSettings(card) => {
+            st.open = if st.open == Some(card) { None } else { Some(card) };
+            if st.open == Some(PanelCard::System) {
+                st.gpus = crate::hw::gpus();
+                st.nets = crate::hw::interfaces();
+            }
+            return false;
+        }
+        Msg::PanelGpu(v) => c.panel_gpu = v,
+        Msg::PanelNet(v) => c.panel_net = v,
         Msg::CardShow(card, b) => {
             let mut v = c.cards();
             v.iter_mut().filter(|x| x.card == card).for_each(|x| x.show = b);
@@ -109,13 +148,16 @@ pub fn update(c: &mut Config, drag: &mut Option<PanelCard>, msg: Msg) -> bool {
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_anim_ms = d.switcher_anim_ms;
             c.panel_cards = d.panel_cards;
+            c.panel_gpu = d.panel_gpu;
+            c.panel_net = d.panel_net;
         }
     }
     true
 }
 
 /// The side panel's cards, dragged into order, each shown or hidden.
-fn cards(c: &Config, drag: Option<PanelCard>) -> El {
+fn cards(c: &Config, st: &State) -> El {
+    let drag = st.drag;
     let mut rows = column![text("Drag to reorder. Hidden cards are left out of the panel.").size(ui::SIZE - 2.0).color(ui::DIM)]
         .padding(iced::Padding { top: 10.0, bottom: 6.0, ..Default::default() });
     for (i, it) in c.cards().into_iter().enumerate() {
@@ -139,14 +181,31 @@ fn cards(c: &Config, drag: Option<PanelCard>) -> El {
                 border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
-        let line = row![
+        let mut line = row![
             text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::DIM }).width(18),
             column![text(card.name()).color(if on { ui::TEXT } else { ui::DIM }), text(card.about()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
-            pill,
         ]
         .spacing(8)
         .align_y(Alignment::Center)
         .padding([8, 8]);
+        if card == PanelCard::System {
+            let open = st.open == Some(card);
+            let cog = svg(svg::Handle::from_memory(crate::icons::of(c.icons).settings))
+                .width(16)
+                .height(16)
+                .style(move |_, s| svg::Style { color: Some(if open || matches!(s, svg::Status::Hovered) { ui::TEXT } else { ui::DIM }) });
+            line = line.push(
+                button(cog)
+                    .padding(6)
+                    .on_press(m(Msg::CardSettings(card)))
+                    .style(move |_, s| button::Style {
+                        background: (open || matches!(s, button::Status::Hovered)).then(|| ui::SURFACE2.into()),
+                        border: Border { color: if open { ui::LINE } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
+                        ..Default::default()
+                    }),
+            );
+        }
+        let line = line.push(pill);
         let line = container(line).width(Length::Fill).style(move |_| container::Style {
             background: held.then(|| ui::SURFACE2.into()),
             border: Border { color: if held { ui::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
@@ -159,11 +218,50 @@ fn cards(c: &Config, drag: Option<PanelCard>) -> El {
                 .on_release(m(Msg::CardDragEnd))
                 .interaction(if drag.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Grab }),
         );
+        if card == PanelCard::System && st.open == Some(card) {
+            rows = rows.push(system_settings(c, st));
+        }
     }
     ui::card(rows)
 }
 
-pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, String>>) -> El {
+/// Under the System card's row, when its cog is open: which GPU and network interface it shows.
+fn system_settings(c: &Config, st: &State) -> El {
+    let opt = |value: &str, label: String| Opt { value: value.to_string(), label };
+    let list = |chosen: &str, auto: &str, found: Vec<Opt>| {
+        let mut v = vec![opt("", auto.to_string())];
+        v.extend(found);
+        if !chosen.is_empty() && chosen != "none" && !v.iter().any(|o| o.value == chosen) {
+            v.push(opt(chosen, format!("{chosen} (not found)")));
+        }
+        v.push(opt("none", "Don't show".into()));
+        let sel = v.iter().find(|o| o.value == chosen).cloned();
+        (v, sel)
+    };
+    let gpus = st.gpus.iter().map(|g| opt(&g.id, format!("{} ({})", g.name, g.id))).collect();
+    let (gpu_opts, gpu_sel) = list(&c.panel_gpu, "Automatic: the one drawing the desktop", gpus);
+    let nets = st.nets.iter().map(|n| opt(n, n.clone())).collect();
+    let (net_opts, net_sel) = list(&c.panel_net, "Automatic: the one the internet is on", nets);
+    let body = column![
+        ui::row_with(
+            "GPU",
+            "How busy it is. Intel cards report the time they're awake, which runs a little above their real use",
+            ui::pick(gpu_opts, gpu_sel, |o: Opt| m(Msg::PanelGpu(o.value)), 300.0, ui::font()),
+        ),
+        ui::divider(),
+        ui::row_with(
+            "Network",
+            "What comes in and goes out, together on one graph",
+            ui::pick(net_opts, net_sel, |o: Opt| m(Msg::PanelNet(o.value)), 300.0, ui::font()),
+        ),
+    ];
+    container(body)
+        .padding(iced::Padding { top: 0.0, right: 12.0, bottom: 4.0, left: 34.0 })
+        .width(Length::Fill)
+        .into()
+}
+
+pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> El {
     let supported = crate::niri::release_binds();
     let tap_hint = if supported {
         "Press and let go of Super by itself to open the overview; it stays open until you pick a window. Super+Tab is then a plain switcher"
@@ -227,7 +325,7 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
             ui::section("BACKGROUND"),
             look,
             ui::section("SIDE PANEL"),
-            cards(c, drag),
+            cards(c, st),
             ui::section("SEARCH"),
             typing,
             ui::section("CLOSING WINDOWS"),
@@ -271,7 +369,7 @@ pub fn view(c: &Config, drag: Option<PanelCard>, status: &Option<Result<String, 
         ui::section("BACKGROUND"),
         look,
         ui::section("SIDE PANEL"),
-        cards(c, drag),
+        cards(c, st),
         ui::section("SEARCH"),
         typing,
         ui::section("CLOSING WINDOWS"),

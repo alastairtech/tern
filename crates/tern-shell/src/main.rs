@@ -15,6 +15,7 @@ mod notify;
 mod toasts;
 #[allow(dead_code)]
 mod fonts;
+mod hw;
 mod icons;
 mod idle;
 mod locker;
@@ -105,6 +106,8 @@ mod theme {
         *FONTS.write().unwrap() = (crate::fonts::font(&cfg.font, Font::DEFAULT), crate::fonts::font(&cfg.mono_font, Font::MONOSPACE));
     }
     pub const ACCENT2: Color = rgb(0x6cc3c9);
+    /// The side panel's GPU graph.
+    pub const ACCENT3: Color = rgb(0xb48ead);
     pub const ERROR: Color = rgb(0xe86868);
     pub const SCRIM: Color = Color { a: 0.55, ..rgb(0x05080c) };
     pub const SIZE: f32 = 13.0;
@@ -2169,7 +2172,7 @@ impl Shell {
                 }
                 return self.sw_finish_close();
             }
-            Message::SysSample => self.sysmon.sample(),
+            Message::SysSample => self.sysmon.sample(&self.config.panel_gpu, &self.config.panel_net),
             Message::SwitcherPlaced(snap) => {
                 if self.switcher.is_some() {
                     self.sw_place = match_placed(&self.sw_list, snap.windows);
@@ -4525,11 +4528,12 @@ impl Shell {
 }
 
 impl Shell {
-    /// CPU and memory: the use now, a line under it, and a graph of the last five minutes, as
-    /// two cards side by side.
-    fn sys_cards(&self) -> Element<'_, Message> {
+    /// CPU, memory, GPU and network: the use now, a line under it, and a graph of the last five
+    /// minutes, as cards two by two. The GPU or network can be left out in the settings.
+    fn sys_cards<'a>(&'a self) -> Element<'a, Message> {
         let m = &self.sysmon;
-        let card = |label: &'static str, now: Option<f32>, sub: String, data, cache, color: Color| -> Element<'_, Message> {
+        let guide = Color { a: 0.5, ..theme::LINE };
+        let card = |label: &'static str, sub: String, now: Element<'a, Message>, graph: sysmon::Graph<'a>| -> Element<'a, Message> {
             let head = row![
                 column![
                     text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
@@ -4537,13 +4541,15 @@ impl Shell {
                 ]
                 .spacing(1)
                 .width(Length::Fill),
-                text(now.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(20).color(color),
+                now,
             ]
+            .spacing(6)
             .align_y(Alignment::Center);
-            let graph = iced::widget::canvas(sysmon::Graph { data, color, guide: Color { a: 0.5, ..theme::LINE }, cache }).width(Length::Fill).height(38);
+            let graph = iced::widget::canvas(graph).width(Length::Fill).height(38);
             container(column![head, graph].spacing(8))
                 .padding(iced::Padding { top: 10.0, right: 12.0, bottom: 8.0, left: 12.0 })
                 .width(Length::Fill)
+                .clip(true)
                 .style(|_| container::Style {
                     background: Some(theme::SURFACE.into()),
                     border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
@@ -4551,15 +4557,30 @@ impl Shell {
                 })
                 .into()
         };
-        let avg = if m.cpu.is_empty() { "5 min".to_string() } else { format!("avg {:.0}% · 5 min", m.cpu.iter().sum::<f32>() / m.cpu.len() as f32) };
+        let pct = |now: Option<f32>, color: Color| -> Element<'a, Message> {
+            text(now.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(20).color(color).into()
+        };
+        let plain = |label: &'static str, sub: String, data: &'a std::collections::VecDeque<f32>, cache: &'a iced::widget::canvas::Cache, color: Color| {
+            card(label, sub, pct(data.back().copied(), color), sysmon::Graph { data, color, second: None, max: None, guide, cache })
+        };
+        let avg = |v: &std::collections::VecDeque<f32>| if v.is_empty() { "5 min".to_string() } else { format!("avg {:.0}% · 5 min", v.iter().sum::<f32>() / v.len() as f32) };
         let gib = |kib: u64| kib as f64 / 1024.0 / 1024.0;
         let mem_sub = if m.mem_total > 0 { format!("{:.1} of {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { String::new() };
-        row![
-            card("CPU", m.cpu.back().copied(), avg, &m.cpu, &m.cpu_cache, theme::accent()),
-            card("MEMORY", m.mem.back().copied(), mem_sub, &m.mem, &m.mem_cache, theme::ACCENT2),
-        ]
-        .spacing(10)
-        .into()
+        let mut grid = column![row![plain("CPU", avg(&m.cpu), &m.cpu, &m.cpu_cache, theme::accent()), plain("MEMORY", mem_sub, &m.mem, &m.mem_cache, theme::ACCENT2)].spacing(10)].spacing(10);
+        let mut second = row![].spacing(10);
+        if let Some(name) = &m.gpu_name {
+            second = second.push(plain("GPU", name.clone(), &m.gpu, &m.gpu_cache, theme::ACCENT3));
+        }
+        if let Some(iface) = &m.net_iface {
+            let rate = |arrow: &str, v: Option<&f32>, color: Color| text(format!("{arrow} {}", v.map_or("–".into(), |b| sysmon::rate(*b)))).font(theme::mono()).size(theme::SIZE - 1.0).color(color).wrapping(iced::widget::text::Wrapping::None);
+            let now = column![rate("↓", m.rx.back(), theme::accent()), rate("↑", m.tx.back(), theme::ACCENT2)].spacing(1).align_x(Alignment::End).into();
+            let graph = sysmon::Graph { data: &m.rx, color: theme::accent(), second: Some((&m.tx, theme::ACCENT2)), max: Some(sysmon::rate_scale(&m.rx, &m.tx)), guide, cache: &m.net_cache };
+            second = second.push(card("NETWORK", iface.clone(), now, graph));
+        }
+        if m.gpu_name.is_some() || m.net_iface.is_some() {
+            grid = grid.push(second);
+        }
+        grid.into()
     }
 
     /// The battery menu: a card next to the battery in the bar, over a click-anywhere-to-close layer.

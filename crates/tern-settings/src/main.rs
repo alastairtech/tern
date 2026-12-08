@@ -11,6 +11,9 @@ mod config;
 #[path = "../../tern-shell/src/fonts.rs"]
 mod fonts;
 #[allow(dead_code)]
+#[path = "../../tern-shell/src/hw.rs"]
+mod hw;
+#[allow(dead_code)]
 #[path = "../../tern-shell/src/icons.rs"]
 mod icons;
 
@@ -190,8 +193,8 @@ struct Settings {
     apps: Option<apps::Apps>,
     apps_status: Option<Result<String, String>>,
     overview_status: Option<Result<String, String>>,
-    /// The side panel card being dragged on the Overview page.
-    overview_drag: Option<config::PanelCard>,
+    /// The Overview page's side panel list: the card being dragged, and the one whose settings are open.
+    overview: overview::State,
     show_crates: bool,
     bar_modified: Option<std::time::SystemTime>,
 }
@@ -222,7 +225,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview_drag: None, show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy]))
@@ -265,7 +268,7 @@ impl Settings {
             Message::Privacy(m) => return self.privacy.update(m),
             Message::Overview(m) => {
                 let binds = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
-                if overview::update(&mut self.bar.cfg, &mut self.overview_drag, m) {
+                if overview::update(&mut self.bar.cfg, &mut self.overview, m) {
                     self.bar.cfg.save();
                     self.bar_modified = bar_modified();
                     let now = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
@@ -556,7 +559,7 @@ impl Settings {
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),
             Page::Windows => self.windows.view(),
-            Page::Overview => overview::view(&self.bar.cfg, self.overview_drag, &self.overview_status),
+            Page::Overview => overview::view(&self.bar.cfg, &self.overview, &self.overview_status),
             Page::Notifications => notifications::view(&self.bar.cfg),
             Page::Power => self.power.view(),
             Page::TimeWeather => self.timeweather.view(),

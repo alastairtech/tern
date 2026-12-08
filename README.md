@@ -19,7 +19,7 @@ else. Tern adds the rest of a desktop around it:
 
 - **The overview** (`Super+Tab`) shows your open windows as live previews. Click one to switch to it, or drag it
   onto one of the workspaces down the left edge to move it there, or start typing to search instead. The panel on the right has notifications, media
-  controls, weather, battery, Wi-Fi, Bluetooth, volume, brightness, and CPU and memory graphs for the last five
+  controls, weather, battery, Wi-Fi, Bluetooth, volume, brightness, and CPU, memory, GPU and network graphs for the last five
   minutes.
 - **UniBar** is the bar, at the top or bottom of the screen. Most items open a menu when clicked: Wi-Fi networks,
   sound devices and per-app volume, battery details, the calendar, and the power menu. Apps that put an icon in

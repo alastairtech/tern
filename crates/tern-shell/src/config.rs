@@ -268,7 +268,7 @@ impl PanelCard {
             PanelCard::Weather => "Now and the next days (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
             PanelCard::Settings => "Wi-Fi, Bluetooth, screenshots, clipboard, volume and brightness",
-            PanelCard::System => "CPU and memory over the last five minutes",
+            PanelCard::System => "CPU, memory, GPU and network over the last five minutes",
         }
     }
 }
@@ -419,6 +419,12 @@ pub struct Config {
     pub switcher_hidden_apps: Vec<String>,
     /// The side panel's cards in order, and which show (Overview page); see [`Config::cards`].
     pub panel_cards: Vec<PanelCardCfg>,
+    /// The GPU the System card shows, by PCI address: empty for the one drawing the desktop,
+    /// "none" to leave it out.
+    pub panel_gpu: String,
+    /// The network interface the System card shows: empty for the one the internet is on,
+    /// "none" to leave it out.
+    pub panel_net: String,
     /// Notifications (Settings → Notifications): where toasts appear, how long they stay
     /// (seconds, when the app doesn't say), how many at once, do not disturb, keeping them in
     /// the side panel, and apps whose notifications don't pop up.
@@ -484,6 +490,8 @@ impl Default for Config {
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),
             panel_cards: Vec::new(),
+            panel_gpu: String::new(),
+            panel_net: String::new(),
             notify_position: NotifyPosition::TopRight,
             notify_seconds: 6,
             notify_max: 4,
