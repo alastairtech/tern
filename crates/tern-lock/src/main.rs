@@ -315,6 +315,7 @@ impl Lock {
             let hint = match &self.finger {
                 Some(fingerprint::Event::Ready | fingerprint::Event::NoMatch) => "Touch the fingerprint reader, or type your password",
                 Some(fingerprint::Event::Retry) => "Didn't catch that: touch the reader again",
+                Some(fingerprint::Event::NextFinger) => "Touch the reader again to try your other fingers",
                 Some(fingerprint::Event::GaveUp) => "Too many tries with your finger: type your password",
                 _ => "Enter to unlock · Esc to clear",
             };
