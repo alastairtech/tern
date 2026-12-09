@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # tern: build, install and run the Tern desktop from this checkout.
 #
+#   tern pull       get the latest code from GitHub, then update (--force as for update)
 #   tern update     build, install, refresh session files, restart the shell
 #                   (--no-build skips the build; --force restarts even if apps would be killed)
 #   tern restart    restart the running shell (UniBar)
@@ -260,6 +261,41 @@ update)
     restart_settings
     say "Done"
     ;;
+pull)
+    [ "$NO_BUILD" = 0 ] || {
+        warn "pull always builds: use 'tern update --no-build' to install without building"
+        exit 1
+    }
+    [ -d "$REPO/.git" ] || {
+        warn "$REPO isn't a git checkout, so there's nothing to pull"
+        exit 1
+    }
+    branch=$(git -C "$REPO" symbolic-ref --short -q HEAD) || {
+        warn "$REPO isn't on a branch (a detached checkout): check one out first"
+        exit 1
+    }
+    git -C "$REPO" rev-parse -q --verify '@{upstream}' >/dev/null || {
+        warn "$branch doesn't follow a branch on GitHub: set one with git -C $REPO branch -u origin/main"
+        exit 1
+    }
+    before=$(git -C "$REPO" rev-parse HEAD)
+    say "Getting the latest code for $branch"
+    # only moving forward: local changes or commits stop it rather than being merged or lost
+    git -C "$REPO" pull -q --ff-only || {
+        warn "Couldn't update to the latest code. If you've changed files here, commit or stash them first."
+        exit 1
+    }
+    if [ "$(git -C "$REPO" rev-parse HEAD)" = "$before" ]; then
+        say "Already up to date"
+        exit 0
+    fi
+    git -C "$REPO" log --oneline --no-decorate "$before..HEAD" | sed 's/^/   /'
+    if ! git -C "$REPO" diff --quiet "$before" HEAD -- install.sh; then
+        say "The installer changed too: run $REPO/install.sh for what tern update doesn't do (system files, packages)"
+    fi
+    # the new tern, which may update differently
+    exec "$REPO/bin/tern" update "$@"
+    ;;
 restart) restart_shell ;;
 start) systemctl --user start tern-shell.service ;;
 stop) confirm_restart && systemctl --user stop tern-shell.service ;;
@@ -307,7 +343,7 @@ status)
     echo "niri:     $(niri_bin) ($("$(niri_bin)" --version 2>/dev/null))"
     echo "shell:    $(systemctl --user is-active tern-shell.service) (service)$(shell_running && echo ', process running' || true)"
     ;;
-help | -h | --help) sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+help | -h | --help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
 *)
     warn "unknown command: $CMD"
     exit 1

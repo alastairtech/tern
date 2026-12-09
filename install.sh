@@ -1759,7 +1759,7 @@ fi
 next+=("" "Super+Tab or tap Super     the overview"
     "Super+Space                search"
     "Super+,                    Tern Settings"
-    "" "Update any time with  tern update  (or run this again).")
+    "" "Update any time with  tern pull  (or run this again).")
 if [ "${TERN_SUBRUN:-0}" = 1 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" = 1 ]; then
     ok "Tern is installed  $DIM$(elapsed $((SECONDS - STARTED)))$RST"
 else

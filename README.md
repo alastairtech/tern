@@ -142,11 +142,12 @@ You can change any of these in Tern Settings → Shortcuts.
 ### Updating
 
 ```bash
-tern update
+tern pull
 ```
 
-`tern update` rebuilds the code you already have; it doesn't download anything. To get the latest version, run
-the install command again, or run `git pull` in `~/.local/share/tern/src` before `tern update`.
+`tern pull` gets the latest code from GitHub, then builds and installs it. `tern update` only rebuilds the code you
+already have. Some changes (system files, new packages) need the installer: `tern pull` says when the installer has
+changed, and running the install command again does both.
 
 ### Removing Tern
 
@@ -176,6 +177,7 @@ This leaves your settings in `~/.config/tern`. Delete that folder as well if you
 | `bin/tern` | the dev command |
 
 ```bash
+tern pull              # get the latest code from GitHub, then update
 tern update            # build, install, restart the shell
 tern update --no-build # reinstall session files and restart
 tern restart           # restart the shell
