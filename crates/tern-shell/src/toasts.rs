@@ -9,7 +9,7 @@ use iced::{Alignment, Border, Color, Element, Length, Task, window};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 
 use crate::config::{NotifyPosition, OsdPosition};
-use crate::notegroups::{app_key, group_notes};
+use crate::notegroups::{NoteGroup, app_key, group_notes};
 use crate::notify::{self, Icon, Note, Reason};
 use crate::{Message, Shell, text, theme};
 
@@ -366,7 +366,13 @@ impl Shell {
         // one app's list
         if let Some(g) = self.notes_group.as_ref().and_then(|k| groups.iter().find(|g| &g.key == k)) {
             let back = button(
-                row![text("‹").size(theme::SIZE + 2.0).color(theme::DIM), text(format!("{} · {}", g.name, g.notes.len())).color(theme::TEXT)].spacing(8).align_y(Alignment::Center),
+                row![
+                    text("‹").size(theme::SIZE + 2.0).color(theme::DIM),
+                    container(self.group_icon(g, 20.0)).center_x(20).center_y(20),
+                    text(format!("{} · {}", g.name, g.notes.len())).color(theme::TEXT),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             )
             .padding([2, 6])
             .on_press(Message::NotesOpenGroup(None))
@@ -378,24 +384,20 @@ impl Shell {
             });
             let mut col = column![container(row![back, Space::new().width(Length::Fill), clear].align_y(Alignment::Center)).padding([6, 6])];
             for n in &g.notes {
-                col = col.push(rule()).push(self.note_full(n, false));
+                col = col.push(rule()).push(self.note_full(n, false, Some(g)));
             }
             return container(col).width(Length::Fill).style(panel_card).into();
         }
         // the newest in full, then one row per app
         let Some(latest) = self.notes.last() else { return Space::new().into() };
-        let mut col = column![container(self.note_full(latest, true)).width(Length::Fill).style(panel_card)].spacing(6);
+        let mut col = column![container(self.note_full(latest, true, groups.first())).width(Length::Fill).style(panel_card)].spacing(6);
         if self.notes.len() > 1 {
-            let bell = crate::icons::of(self.config.icons).bell;
             let mut rows = column![];
             for (i, g) in groups.iter().enumerate() {
                 if i > 0 {
                     rows = rows.push(rule());
                 }
-                let icon = match g.notes.iter().find(|n| n.icon.is_some()) {
-                    Some(n) => note_icon(&n.icon, 20.0),
-                    None => svg(svg::Handle::from_memory(bell)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::DIM) }).into(),
-                };
+                let icon = self.group_icon(g, 20.0);
                 let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NotesClearGroup(g.key.clone())).style(hover_btn);
                 let line = row![
                     container(icon).center_x(20).center_y(20),
@@ -418,9 +420,20 @@ impl Shell {
         col.into()
     }
 
-    /// One notification in full: app and time (or just the time), summary, body, actions; clicking
-    /// it opens it.
-    fn note_full<'a>(&self, n: &'a Note, show_app: bool) -> Element<'a, Message> {
+    /// An app's icon in the side panel: from its newest notification that has one, or a bell.
+    fn group_icon<'a>(&self, g: &NoteGroup<'a>, size: f32) -> Element<'a, Message> {
+        match g.notes.iter().find(|n| n.icon.is_some()) {
+            Some(n) => note_icon(&n.icon, size),
+            None => {
+                let bell = crate::icons::of(self.config.icons).bell;
+                svg(svg::Handle::from_memory(bell)).width(size * 0.8).height(size * 0.8).style(|_, _| svg::Style { color: Some(theme::DIM) }).into()
+            }
+        }
+    }
+
+    /// One notification in full: icon, app and time (or just the time), summary, body, actions;
+    /// clicking it opens it. With no icon of its own it shows its app's.
+    fn note_full<'a>(&self, n: &'a Note, show_app: bool, group: Option<&NoteGroup<'a>>) -> Element<'a, Message> {
         let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NoteRemove(n.id)).style(hover_btn);
         let time = n.time.format("%H:%M");
         let (head, title) = if show_app {
@@ -440,7 +453,11 @@ impl Shell {
         if !actions.is_empty() {
             words = words.push(Space::new().height(4)).push(action_row(n.id, actions));
         }
-        let body: Element<'a, Message> = if show_app { row![note_icon(&n.icon, 32.0), words].spacing(10).into() } else { words.into() };
+        let icon = match group {
+            Some(g) if n.icon.is_none() => self.group_icon(g, 32.0),
+            _ => note_icon(&n.icon, 32.0),
+        };
+        let body = row![container(icon).center_x(32).center_y(32), words].spacing(10);
         let item = container(body).padding([8, 10]).width(Length::Fill);
         mouse_area(item).on_press(Message::ToastClick(n.id)).interaction(iced::mouse::Interaction::Pointer).into()
     }

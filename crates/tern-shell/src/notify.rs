@@ -16,9 +16,10 @@ const IFACE: &str = "org.freedesktop.Notifications";
 /// A notification's picture.
 #[derive(Debug, Clone)]
 pub enum Icon {
-    /// A file: SVG or a raster image.
+    /// An SVG file (raster files are read into `Pixels` when the notification comes).
     File(PathBuf),
-    /// Pixels the app sent.
+    /// Pixels the app sent, or a raster file read when the notification came (apps like Chrome
+    /// send temporary files with no extension, which they delete later).
     Pixels(image::Handle),
     /// One of Tern's own glyphs (for Tern's notifications).
     Glyph(&'static [u8]),
@@ -140,12 +141,12 @@ impl Server {
             .iter()
             .find_map(|k| hints.get(*k).and_then(|v| pixels(v)))
             .map(Icon::Pixels)
-            .or_else(|| string("image-path").or_else(|| string("image_path")).and_then(|p| icon_file(&p)).map(Icon::File))
-            .or_else(|| icon_file(&app_icon).map(Icon::File))
+            .or_else(|| string("image-path").or_else(|| string("image_path")).and_then(|p| icon_file(&p)).and_then(file_icon))
+            .or_else(|| icon_file(&app_icon).and_then(file_icon))
             .or_else(|| hints.get("icon_data").and_then(|v| pixels(v)).map(Icon::Pixels))
-            .or_else(|| string("desktop-entry").and_then(|d| icon_file(&d)).map(Icon::File))
+            .or_else(|| string("desktop-entry").and_then(|d| icon_file(&d)).and_then(file_icon))
             // "Google Chrome" → google-chrome
-            .or_else(|| icon_file(&app_name.trim().to_lowercase().replace(' ', "-")).map(Icon::File));
+            .or_else(|| icon_file(&app_name.trim().to_lowercase().replace(' ', "-")).and_then(file_icon));
         let note = Note {
             id,
             app: app_name,
@@ -180,6 +181,15 @@ fn icon_file(name: &str) -> Option<PathBuf> {
         return None;
     }
     crate::search::find_icon(name, None)
+}
+
+/// An icon file as a picture: SVGs stay files, raster pictures are read now, so ones without an
+/// extension still load and ones the app deletes later still show.
+fn file_icon(p: PathBuf) -> Option<Icon> {
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        return Some(Icon::File(p));
+    }
+    std::fs::read(&p).ok().map(|bytes| Icon::Pixels(image::Handle::from_bytes(bytes)))
 }
 
 /// The spec's image-data, (iiibiiay): width, height, rowstride, alpha, bits, channels, bytes.
