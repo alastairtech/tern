@@ -140,7 +140,9 @@ impl Server {
             .or_else(|| string("image-path").or_else(|| string("image_path")).and_then(|p| icon_file(&p)).map(Icon::File))
             .or_else(|| icon_file(&app_icon).map(Icon::File))
             .or_else(|| hints.get("icon_data").and_then(|v| pixels(v)).map(Icon::Pixels))
-            .or_else(|| string("desktop-entry").and_then(|d| icon_file(&d)).map(Icon::File));
+            .or_else(|| string("desktop-entry").and_then(|d| icon_file(&d)).map(Icon::File))
+            // "Google Chrome" → google-chrome
+            .or_else(|| icon_file(&app_name.trim().to_lowercase().replace(' ', "-")).map(Icon::File));
         let note = Note {
             id,
             app: app_name,

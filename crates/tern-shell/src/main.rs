@@ -321,6 +321,9 @@ struct Shell {
     /// Notifications: kept for the side panel (oldest first), showing as toasts, and the
     /// connection to tell apps what happened to them.
     notes: Vec<notify::Note>,
+    /// The app whose notifications the side panel is showing (its group key), or `None` for the
+    /// summary: latest notification and one row per app.
+    notes_group: Option<String>,
     toasts: Vec<toasts::Toast>,
     toast_window: Option<window::Id>,
     toast_hover: Option<u32>,
@@ -1032,6 +1035,10 @@ enum Message {
     ToastTick,
     NoteRemove(u32),
     NotesClear,
+    /// Show one app's notifications in the side panel, or `None` for the summary.
+    NotesOpenGroup(Option<String>),
+    /// Clear one app's notifications (by group key).
+    NotesClearGroup(String),
     ToggleDnd,
     /// The volume, read alone straight after a sound event.
     VolumeNow(Option<(u8, bool)>),
@@ -2489,12 +2496,16 @@ impl Shell {
             Message::ToastTick => return self.toast_tick(),
             Message::NoteRemove(id) => {
                 self.notes.retain(|n| n.id != id);
+                self.fix_notes_group();
                 return self.drop_toast(id, Some(notify::Reason::Dismissed));
             }
             Message::NotesClear => {
                 let ids: Vec<u32> = self.notes.drain(..).map(|n| n.id).collect();
+                self.notes_group = None;
                 return Task::batch(ids.into_iter().map(|id| self.drop_toast(id, Some(notify::Reason::Dismissed))).collect::<Vec<_>>());
             }
+            Message::NotesOpenGroup(g) => self.notes_group = g,
+            Message::NotesClearGroup(key) => return self.clear_note_group(&key),
             Message::ToggleDnd => {
                 self.config.notify_dnd = !self.config.notify_dnd;
                 self.config.save();
@@ -3364,6 +3375,7 @@ impl Shell {
         self.sw_anim_at = None;
         self.sw_open_at = None;
         self.sw_opened = false;
+        self.notes_group = None;
         if let Some(c) = &self.capture {
             c.stop();
         }

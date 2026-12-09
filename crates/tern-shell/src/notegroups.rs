@@ -1,8 +1,5 @@
 //! Side-panel notifications grouped by app: the newest one in full, then one row per app.
 
-// the panel starts using these in the next change
-#![allow(dead_code)]
-
 use crate::notify::Note;
 
 /// One app's notifications in the side panel.
