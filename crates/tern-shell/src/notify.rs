@@ -41,6 +41,8 @@ pub struct Note {
     pub transient: bool,
     /// Stays after an action is used.
     pub resident: bool,
+    /// The app's desktop entry name, if it said (the `desktop-entry` hint).
+    pub desktop_entry: Option<String>,
     pub time: chrono::DateTime<chrono::Local>,
 }
 
@@ -58,6 +60,7 @@ impl Note {
             timeout: -1,
             transient: true,
             resident: false,
+            desktop_entry: None,
             time: chrono::Local::now(),
         }
     }
@@ -154,6 +157,7 @@ impl Server {
             timeout: expire_timeout,
             transient: flag("transient"),
             resident: flag("resident"),
+            desktop_entry: string("desktop-entry"),
             time: chrono::Local::now(),
         };
         let _ = self.tx.send(Event::Notify(note));

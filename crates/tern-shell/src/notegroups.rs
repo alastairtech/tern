@@ -1,6 +1,7 @@
 //! Side-panel notifications grouped by app: the newest one in full, then one row per app.
 
 use crate::notify::Note;
+use crate::toplevels::Window;
 
 /// One app's notifications in the side panel.
 pub struct NoteGroup<'a> {
@@ -39,6 +40,26 @@ pub fn group_notes(notes: &[Note]) -> Vec<NoteGroup<'_>> {
     groups
 }
 
+/// The window a notification most likely came from: its app's desktop entry, then the app name
+/// as an app id ("Google Chrome" → google-chrome), then an app id containing the app name.
+pub fn window_for(n: &Note, windows: &[Window]) -> Option<u32> {
+    let app = n.app.trim().to_lowercase();
+    // Tern's own (Wi-Fi, power…) aren't about a window
+    if app == "tern" {
+        return None;
+    }
+    let find = |f: &dyn Fn(&str) -> bool| windows.iter().find(|w| !w.app_id.is_empty() && f(&w.app_id.to_lowercase())).map(|w| w.id);
+    let entry = n.desktop_entry.as_deref().map(|d| d.trim().trim_end_matches(".desktop").to_lowercase()).filter(|d| !d.is_empty());
+    if let Some(id) = entry.and_then(|d| find(&|a| a == d)) {
+        return Some(id);
+    }
+    if app.is_empty() {
+        return None;
+    }
+    let dashed = app.replace(' ', "-");
+    find(&|a| a == dashed).or_else(|| find(&|a| a.contains(&app) || a.contains(&dashed)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,6 +80,7 @@ mod tests {
                 timeout: -1,
                 transient: false,
                 resident: false,
+                desktop_entry: None,
                 time: start + chrono::Duration::minutes(i as i64),
             })
             .collect()
@@ -113,5 +135,28 @@ mod tests {
     #[test]
     fn no_notes() {
         assert!(group_notes(&[]).is_empty());
+    }
+
+    fn windows(ids: &[&str]) -> Vec<Window> {
+        ids.iter().enumerate().map(|(i, a)| Window { id: i as u32 + 1, title: String::new(), app_id: a.to_string(), activated: false }).collect()
+    }
+
+    #[test]
+    fn finds_the_app_window() {
+        let ws = windows(&["Alacritty", "google-chrome", "org.mozilla.firefox", "proton-mail"]);
+        let mut n = notes(&["Google Chrome"]).remove(0);
+        assert_eq!(window_for(&n, &ws), Some(2));
+        n.app = "Firefox".into();
+        assert_eq!(window_for(&n, &ws), Some(3));
+        // the desktop entry wins over the name
+        n.desktop_entry = Some("proton-mail.desktop".into());
+        assert_eq!(window_for(&n, &ws), Some(4));
+        n.desktop_entry = None;
+        n.app = "Slack".into();
+        assert_eq!(window_for(&n, &ws), None);
+        n.app = "".into();
+        assert_eq!(window_for(&n, &ws), None);
+        n.app = "Tern".into();
+        assert_eq!(window_for(&n, &windows(&["tern-settings"])), None);
     }
 }

@@ -2485,6 +2485,15 @@ impl Shell {
                 if default {
                     return self.invoke(id, "default".into());
                 }
+                // no action to send: bring the app's window forward instead, if it has one
+                let note = self.notes.iter().chain(self.toasts.iter().map(|t| &t.note)).find(|n| n.id == id);
+                if let (Some(w), Some(t)) = (note.and_then(|n| notegroups::window_for(n, &self.windows)), &self.toplevels) {
+                    t.activate(w);
+                    self.notes.retain(|n| n.id != id);
+                    self.fix_notes_group();
+                    let close = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                    return Task::batch([close, self.drop_toast(id, Some(notify::Reason::Dismissed))]);
+                }
                 return self.drop_toast(id, Some(notify::Reason::Dismissed));
             }
             Message::ToastAction(id, key) => return self.invoke(id, key),
