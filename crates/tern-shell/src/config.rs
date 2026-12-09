@@ -304,7 +304,7 @@ impl PanelCard {
         match self {
             PanelCard::Notifications => "Notifications you've had, and do not disturb",
             PanelCard::NowPlaying => "The music or video playing, with its controls",
-            PanelCard::Weather => "Now and the next days (set the place on the Time & weather page)",
+            PanelCard::Weather => "Beside the clock at the top; click it for the next days (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
             PanelCard::Settings => "Wi-Fi, Bluetooth, screenshots, clipboard, volume and brightness",
             PanelCard::System => "CPU, memory, GPU and network over the last five minutes",

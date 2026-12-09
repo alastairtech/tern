@@ -62,7 +62,13 @@ mod theme {
     pub const SURFACE2: Color = rgb(0x232c38);
     pub const LINE: Color = rgb(0x2e3947);
     pub const TEXT: Color = rgb(0xc9d2de);
-    pub const DIM: Color = rgb(0x6f7d8f);
+    /// Labels and quieter text (light enough to read at small sizes on a card).
+    pub const DIM: Color = rgb(0x8b98aa);
+    /// Secondary text on the side panel's cards: between TEXT and DIM.
+    pub const SOFT: Color = rgb(0xa3aebd);
+    /// The side panel's cards, a step above the panel, and their edge.
+    pub const CARD: Color = rgb(0x161c25);
+    pub const CARD_LINE: Color = rgb(0x232c38);
     static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xf0a64a);
     static BAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
     /// Accent colour from the settings.
@@ -565,17 +571,21 @@ pub enum PaneSection {
 }
 
 /// A tile in the side panel's settings: click it for its options; its pill (Wi-Fi and Bluetooth
-/// have one: `Some((state, message))`) turns it on or off.
-fn tile(label: &'static str, sub: String, power: Option<(Option<bool>, Message)>, open: bool, section: PaneSection) -> Element<'static, Message> {
+/// have one: `Some((state, message))`) turns it on or off. A tile that's on is tinted.
+fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Option<bool>, Message)>, open: bool, section: PaneSection) -> Element<'static, Message> {
+    let on = power.as_ref().is_some_and(|(on, _)| *on == Some(true));
     let pill = power.map(|(on, power)| pill(on, power));
-    let mut line = row![column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill)]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut line = row![
+        svg(svg::Handle::from_memory(icon)).width(16).height(16).style(move |_, _| svg::Style { color: Some(if on { theme::accent() } else { theme::DIM }) }),
+        column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(if on { theme::SOFT } else { theme::DIM })].spacing(2).width(Length::Fill)
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
     if let Some(p) = pill {
         line = line.push(p);
     }
     line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }));
-    tile_button(line.into(), open, section)
+    tile_button(line.into(), on, open, section)
 }
 
 /// A tile's on/off pill.
@@ -608,15 +618,15 @@ fn pill(on: Option<bool>, power: Message) -> Element<'static, Message> {
     .into()
 }
 
-fn tile_button(content: Element<'static, Message>, open: bool, section: PaneSection) -> Element<'static, Message> {
+fn tile_button(content: Element<'static, Message>, on: bool, open: bool, section: PaneSection) -> Element<'static, Message> {
     button(content)
     .padding([10, 12])
     .width(Length::FillPortion(1))
     .on_press(Message::PaneExpand(if open { None } else { Some(section) }))
     .style(move |_, s| button::Style {
         background: Some(
-            if open {
-                Color { a: 0.14, ..theme::accent() }
+            if on || open {
+                Color { a: 0.12, ..theme::accent() }
             } else if matches!(s, button::Status::Hovered) {
                 theme::SURFACE2
             } else {
@@ -625,7 +635,67 @@ fn tile_button(content: Element<'static, Message>, open: bool, section: PaneSect
             .into(),
         ),
         text_color: theme::TEXT,
-        border: Border { color: if open { Color { a: 0.5, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+        border: Border {
+            color: if open { theme::accent() } else if on { Color { a: 0.55, ..theme::accent() } } else { theme::LINE },
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// One of the side panel's cards: notifications, now playing, settings, battery, system.
+fn panel_card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(body)
+        .padding([14, 16])
+        .width(Length::Fill)
+        .style(|_| container::Style { background: Some(theme::CARD.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 14.0.into() }, ..Default::default() })
+        .into()
+}
+
+/// A side panel card's heading: its icon and name in small capitals.
+fn section_head(icon: &'static [u8], label: &'static str) -> Element<'static, Message> {
+    row![
+        svg(svg::Handle::from_memory(icon)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::DIM) }),
+        text(label).size(theme::SIZE - 1.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::DIM),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// Do not disturb, as a switch in the notifications card's heading.
+fn dnd_switch(on: bool) -> Element<'static, Message> {
+    let knob = container(Space::new().width(10).height(10))
+        .style(move |_| container::Style { background: Some(if on { theme::PANEL } else { theme::DIM }.into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() });
+    let track = container(if on { row![Space::new().width(12), knob] } else { row![knob, Space::new().width(12)] })
+        .padding(2)
+        .style(move |_| container::Style { background: Some(if on { theme::accent() } else { theme::LINE }.into()), border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() });
+    let fg = if on { theme::TEXT } else { theme::SOFT };
+    button(
+        row![
+            svg(svg::Handle::from_memory(MOON.as_bytes())).width(13).height(13).style(move |_, _| svg::Style { color: Some(fg) }),
+            text("Do not disturb").size(theme::SIZE - 1.0).color(fg),
+            track,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([5, 10])
+    .on_press(Message::ToggleDnd)
+    .style(move |_, st| button::Style {
+        background: Some(
+            if on {
+                Color { a: 0.12, ..theme::accent() }
+            } else if matches!(st, button::Status::Hovered) {
+                theme::SURFACE2
+            } else {
+                Color::TRANSPARENT
+            }
+            .into(),
+        ),
+        border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 14.0.into() },
         ..Default::default()
     })
     .into()
@@ -2983,62 +3053,53 @@ impl Shell {
         row![me, container(middle).center_x(Length::Fill), right].spacing(10).align_y(Alignment::Center).padding([4, 6]).into()
     }
 
-    /// Now Playing: cover art, the track, a progress bar to seek with, and round controls.
+    /// The side panel's now playing card: the cover, the track, where it's at and the controls
+    /// under it.
     fn media_card(&self) -> Element<'_, Message> {
         let glyphs = icons::of(self.config.icons);
         let Some(m) = &self.pane.media else {
-            return container(
+            return panel_card(
                 row![
                     container(svg(svg::Handle::from_memory(glyphs.music)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::DIM) }))
                         .center_x(44)
                         .center_y(44)
-                        .style(|_| container::Style { background: Some(theme::SURFACE2.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }),
+                        .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }),
                     column![text("Nothing playing").color(theme::TEXT), text("Music and videos show up here").size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
-            .into();
+            );
         };
         const ART: f32 = 76.0;
         let art: Element<'_, Message> = match &self.art {
-            Some((url, h)) if *url == m.art_url => image(h.clone()).width(ART).height(ART).border_radius(10.0).content_fit(iced::ContentFit::Cover).into(),
+            Some((url, h)) if *url == m.art_url => image(h.clone()).width(ART).height(ART).border_radius(12.0).content_fit(iced::ContentFit::Cover).into(),
             _ => container(svg(svg::Handle::from_memory(glyphs.music)).width(30).height(30).style(|_, _| svg::Style { color: Some(theme::accent()) }))
                 .center_x(ART)
                 .center_y(ART)
-                .style(|_| container::Style { background: Some(theme::SURFACE2.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() })
+                .style(|_| container::Style { background: Some(Color { a: 0.14, ..theme::accent() }.into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() })
                 .into(),
         };
-        let mut sub = m.source();
-        if !m.album.is_empty() {
-            sub = format!("{} · {sub}", m.album);
-        }
+        let artist = if m.artist.is_empty() { "Unknown artist" } else { &m.artist };
         let info = column![
-            text(truncate(&m.title, 60)).size(theme::SIZE + 3.0).color(theme::TEXT),
-            text(truncate(if m.artist.is_empty() { "Unknown artist" } else { &m.artist }, 60)).color(theme::accent()),
-            text(truncate(&sub, 60)).size(theme::SIZE - 2.0).color(theme::DIM),
+            text(truncate(&m.title, 60)).size(theme::SIZE + 2.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::TEXT),
+            text(truncate(&format!("{artist} · {}", m.source()), 60)).color(theme::SOFT),
         ]
-        .spacing(4)
-        .width(Length::Fill);
-        // the controls are built below and go at the top right, beside the track
-        let mut body = column![].spacing(12);
+        .spacing(2);
+        let mut body = column![info].spacing(8).width(Length::Fill);
 
         // progress: where the player said it was, moved on by the time since (while playing)
+        let mut times = String::new();
         if let Some(len) = m.length_us {
             let at = m.position_us.unwrap_or(0) + if m.playing { self.media_at.map_or(0, |t| t.elapsed().as_micros() as u64) } else { 0 };
             let pos = self.media_seek.map_or(at.min(len), |s| (s as f64 * 1e6) as u64);
-            let bar = slider(0.0..=(len as f64 / 1e6) as f32, (pos as f64 / 1e6) as f32, Message::MediaSeek).step(1.0_f32).on_release(Message::MediaSeekDone).style(|_, _| slider::Style {
+            body = body.push(slider(0.0..=(len as f64 / 1e6) as f32, (pos as f64 / 1e6) as f32, Message::MediaSeek).step(1.0_f32).on_release(Message::MediaSeekDone).style(|_, _| slider::Style {
                 rail: slider::Rail { backgrounds: (theme::accent().into(), theme::LINE.into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
-                handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 6.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::PANEL },
-            });
-            let small = |s: String| text(s).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM);
-            body = body.push(column![bar, row![small(pane::clock(pos)), Space::new().width(Length::Fill), small(pane::clock(len))]].spacing(2));
+                handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 6.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::CARD },
+            }));
+            times = format!("{} / {}", pane::clock(pos), pane::clock(len));
         }
 
-        // controls: a big play/pause between smaller skip buttons
+        // the times, then a big play/pause between smaller skip buttons
         let round = |icon: &'static str, size: f32, main: bool, cmd: &'static str| {
             button(
                 container(svg(svg::Handle::from_memory(icon.as_bytes())).width(size * 0.45).height(size * 0.45).style(move |_, _| svg::Style {
@@ -3062,30 +3123,25 @@ impl Shell {
                         }
                         .into(),
                     ),
-                    border: Border { color: if main { Color::TRANSPARENT } else { theme::LINE }, width: 1.0, radius: (size / 2.0).into() },
+                    border: Border { radius: (size / 2.0).into(), ..Default::default() },
                     ..Default::default()
                 }
             })
         };
-        let controls = row![
-            round(MEDIA_PREV, 30.0, false, "previous"),
-            round(if m.playing { MEDIA_PAUSE } else { MEDIA_PLAY }, 38.0, true, "play-pause"),
-            round(MEDIA_NEXT, 30.0, false, "next"),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        let top = row![row![art, info].spacing(14).align_y(Alignment::Center).width(Length::Fill), controls].spacing(10).align_y(Alignment::Start);
-        body = column![top].push(body).spacing(12);
-
-        let tint = Color { a: 0.16, ..theme::accent() };
-        container(body)
+        body = body.push(
+            row![
+                text(times).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill),
+                round(MEDIA_PREV, 30.0, false, "previous"),
+                round(if m.playing { MEDIA_PAUSE } else { MEDIA_PLAY }, 34.0, true, "play-pause"),
+                round(MEDIA_NEXT, 30.0, false, "next"),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        container(row![art, body].spacing(14).align_y(Alignment::Center))
             .padding(16)
             .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(iced::gradient::Linear::new(iced::Radians(2.4)).add_stop(0.0, tint).add_stop(0.7, theme::SURFACE).into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() },
-                ..Default::default()
-            })
+            .style(|_| container::Style { background: Some(theme::CARD.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 14.0.into() }, ..Default::default() })
             .into()
     }
 
@@ -3133,62 +3189,6 @@ impl Shell {
         self.weather_at = Some(Instant::now());
         let c = c.clone();
         Task::perform(async move { tokio::task::spawn_blocking(move || tern_common::weather::fetch(&c)).await.unwrap_or_else(|e| Err(e.to_string())) }, Message::WeatherRead)
-    }
-
-    /// The current weather for the side panel: temperature, conditions, place, and the next days.
-    fn weather_card(&self) -> Option<Element<'_, Message>> {
-        use tern_common::weather::{describe, symbol};
-        let c = &self.weather_cfg;
-        if !c.enabled {
-            return None;
-        }
-        let place = c.place.as_ref()?;
-        let Some(Ok(w)) = &self.weather else {
-            let t = match &self.weather {
-                Some(Err(e)) => format!("No weather: {e}"),
-                _ => "Getting the weather…".into(),
-            };
-            return Some(container(text(t).size(theme::SIZE - 1.0).color(theme::DIM)).padding([10, 12]).width(Length::Fill).style(pane_card).into());
-        };
-        let open = self.weather_open;
-        // one line: symbol, temperature, conditions and place; click for the forecast
-        let head = button(
-            row![
-                text(symbol(w.code, w.is_day)).size(theme::SIZE + 6.0).color(theme::accent()),
-                text(format!("{:.0}{}", w.temperature, c.temp_symbol())).font(theme::mono()).size(theme::SIZE + 3.0).color(theme::TEXT),
-                text(format!("{} · {}", describe(w.code), place.name)).color(theme::DIM).width(Length::Fill),
-                text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .padding([10, 12])
-        .width(Length::Fill)
-        .on_press(Message::WeatherExpand(!open))
-        .style(move |_, st| button::Style {
-            background: Some(
-                if open {
-                    Color { a: 0.14, ..theme::accent() }
-                } else if matches!(st, button::Status::Hovered) {
-                    theme::SURFACE2
-                } else {
-                    theme::SURFACE
-                }
-                .into(),
-            ),
-            text_color: theme::TEXT,
-            border: Border { color: if open { Color { a: 0.5, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
-            ..Default::default()
-        });
-        if !open {
-            return Some(head.into());
-        }
-        let mut info = format!("Feels like {:.0}° · wind {:.0} {}", w.feels_like, w.wind, c.wind.label());
-        if let Some(h) = w.humidity {
-            info.push_str(&format!(" · humidity {h}%"));
-        }
-        let more = container(column![text(info).size(theme::SIZE - 1.0).color(theme::DIM), self.forecast_row(5, true)].spacing(12)).padding([12, 12]).width(Length::Fill).style(pane_card);
-        Some(column![head, more].spacing(6).into())
     }
 
     /// The next days, each as a short column: day, symbol, high and low. `big` for the side
@@ -4682,67 +4682,48 @@ impl Shell {
     }
 
     fn pane_view(&self) -> Element<'_, Message> {
-        let h = |s: &'static str| text(s).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM);
-        // a heading with its icon
-        let hi = |icon: &'static [u8], s: &'static str| {
-            row![svg(svg::Handle::from_memory(icon)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::DIM) }), h(s)].spacing(7).align_y(Alignment::Center)
-        };
-        let card_style = |_: &iced::Theme| container::Style {
-            background: Some(theme::SURFACE.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
-            ..Default::default()
-        };
-
-        let notes = self.notes_panel();
-        let small_btn = |t: &'static str, on: bool, m: Message| {
-            button(text(t).size(theme::SIZE - 2.0).color(if on { theme::accent() } else { theme::DIM })).padding([2, 8]).on_press(m).style(move |_, st| button::Style {
-                background: Some(if on { Color { a: 0.14, ..theme::accent() } } else if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { Color::TRANSPARENT }.into()),
-                border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 6.0.into() },
+        let glyphs = icons::of(self.config.icons);
+        let link = |t: &'static str, m: Message| {
+            button(text(t).size(theme::SIZE - 1.0).color(theme::DIM)).padding([2, 4]).on_press(m).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
                 ..Default::default()
             })
         };
-        let mut notes_head = row![hi(icons::of(self.config.icons).bell, "NOTIFICATIONS"), Space::new().width(Length::Fill), small_btn("Do not disturb", self.config.notify_dnd, Message::ToggleDnd)].spacing(6).align_y(Alignment::Center);
-        if !self.notes.is_empty() {
-            notes_head = notes_head.push(small_btn("Clear all", false, Message::NotesClear));
+
+        // Notifications: do not disturb in the heading, Clear all at the bottom of the summary
+        let dnd = self.config.notify_dnd;
+        let mut notes = column![row![section_head(glyphs.bell, "NOTIFICATIONS"), Space::new().width(Length::Fill), dnd_switch(dnd)].spacing(8).align_y(Alignment::Center)].spacing(12);
+        if dnd {
+            notes = notes.push(
+                container(text("Pop-ups are off. Notifications still collect here; urgent ones still show.").size(theme::SIZE - 1.0).color(theme::TEXT))
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(|_| container::Style { background: Some(Color { a: 0.12, ..theme::accent() }.into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }),
+            );
+        }
+        notes = notes.push(self.notes_panel());
+        if self.notes.len() > 1 && self.notes_group.is_none() {
+            notes = notes.push(row![Space::new().width(Length::Fill), link("Clear all", Message::NotesClear)]);
         }
 
-        // Media
-        let media = self.media_card();
-
-        // Sliders
-        let glyphs = icons::of(self.config.icons);
+        // Settings: the four tiles (a tile's options open under its row), then volume and brightness
         let slider_row = |icon: &'static [u8], value: Option<u8>, msg: fn(f32) -> Message| {
             let v = value.unwrap_or(0) as f32;
-            container(
-                row![
-                    container(svg(svg::Handle::from_memory(icon)).width(18).height(18).style(|_, _| svg::Style { color: Some(theme::DIM) })).width(32),
-                    slider(0.0..=100.0, v, msg).step(1.0_f32).style(|_, _| slider::Style {
-                        rail: slider::Rail {
-                            backgrounds: (theme::accent().into(), theme::LINE.into()),
-                            width: 4.0,
-                            border: Border { radius: 2.0.into(), ..Default::default() },
-                        },
-                        handle: slider::Handle {
-                            shape: slider::HandleShape::Circle { radius: 7.0 },
-                            background: theme::accent().into(),
-                            border_width: 2.0,
-                            border_color: theme::PANEL,
-                        },
-                    }),
-                    text(value.map(|v| v.to_string()).unwrap_or_else(|| "–".into())).font(theme::mono()).color(theme::TEXT).width(32),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 14])
-            .width(Length::Fill)
-            .style(card_style)
+            row![
+                svg(svg::Handle::from_memory(icon)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::DIM) }),
+                slider(0.0..=100.0, v, msg).step(1.0_f32).style(|_, _| slider::Style {
+                    rail: slider::Rail { backgrounds: (theme::TEXT.into(), theme::LINE.into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
+                    handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::TEXT.into(), border_width: 2.0, border_color: theme::CARD },
+                }),
+                text(value.map(|v| format!("{v}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM).align_x(iced::alignment::Horizontal::Right).width(36),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
         };
         let (v, muted) = self.status.volume.unwrap_or((0, false));
         let vol = slider_row(glyphs.volume(v, muted), self.status.volume.map(|(v, m)| if m { 0 } else { v }), Message::SetVolume);
         let bri = slider_row(glyphs.brightness, self.pane.brightness, Message::SetBrightness);
-
-        // Toggles
         let w = &self.status.wifi;
         let wifi_on = w.enabled;
         let wifi_sub = match (&w.connected, wifi_on) {
@@ -4758,27 +4739,27 @@ impl Shell {
             (None, None) => "Not available".into(),
         };
         let open = self.pane_open;
+        let wifi_icon = if wifi_on { glyphs.wifi[3] } else { glyphs.wifi_off };
+        let bt_icon = match bt_on {
+            Some(true) if self.bt.devices.iter().any(|d| d.connected) => glyphs.bluetooth_connected,
+            Some(true) => glyphs.bluetooth,
+            _ => glyphs.bluetooth_off,
+        };
         let toggles = row![
-            tile("Wi-Fi", wifi_sub, Some((Some(wifi_on), Message::NetCmd(network::Cmd::Radio(!wifi_on)))), open == Some(PaneSection::Wifi), PaneSection::Wifi),
-            tile(
-                "Bluetooth",
-                bt_sub,
-                Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))),
-                open == Some(PaneSection::Bluetooth),
-                PaneSection::Bluetooth
-            ),
+            tile(wifi_icon, "Wi-Fi", wifi_sub, Some((Some(wifi_on), Message::NetCmd(network::Cmd::Radio(!wifi_on)))), open == Some(PaneSection::Wifi), PaneSection::Wifi),
+            tile(bt_icon, "Bluetooth", bt_sub, Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))), open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth),
         ]
-        .spacing(10);
+        .spacing(8);
         let clip_sub = match self.clips.len() {
             0 => "Empty".to_string(),
             1 => "1 item".to_string(),
             n => format!("{n} items"),
         };
         let toggles2 = row![
-            tile("Screenshot", "Screen, window, area".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
-            tile("Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard),
+            tile(glyphs.camera, "Screenshot", "Screen, window, area".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
+            tile(glyphs.clipboard, "Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard),
         ]
-        .spacing(10);
+        .spacing(8);
         let section: Option<Element<'_, Message>> = match open {
             Some(PaneSection::Wifi) => Some(self.pane_wifi()),
             Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
@@ -4786,7 +4767,7 @@ impl Shell {
             Some(PaneSection::Clipboard) => {
                 let mut c = column![self.clip_list(6)].spacing(6);
                 if !self.clips.is_empty() {
-                    c = c.push(row![Space::new().width(Length::Fill), small_btn("Clear all", false, Message::ClipClear)]);
+                    c = c.push(row![Space::new().width(Length::Fill), link("Clear all", Message::ClipClear)]);
                 }
                 Some(c.into())
             }
@@ -4794,19 +4775,19 @@ impl Shell {
         };
         // the open tile's options go under its row
         let top_open = matches!(open, Some(PaneSection::Wifi | PaneSection::Bluetooth));
-        let section = section.map(|s| container(s).padding([12, 14]).width(Length::Fill).style(card_style));
-
-        // each card's parts, then the cards in the order chosen (Overview settings)
-        let mut cards: HashMap<config::PanelCard, Vec<Element<'_, Message>>> = HashMap::new();
-        cards.insert(config::PanelCard::Notifications, vec![notes_head.into(), notes.into()]);
-        cards.insert(config::PanelCard::NowPlaying, vec![hi(glyphs.music, "NOW PLAYING").into(), media.into()]);
-        if let Some(w) = self.weather_card() {
-            let sym = match &self.weather {
-                Some(Ok(x)) => tern_common::weather::symbol(x.code, x.is_day),
-                _ => "☁",
-            };
-            cards.insert(config::PanelCard::Weather, vec![row![text(sym).size(14).color(theme::DIM), h("WEATHER")].spacing(7).align_y(Alignment::Center).into(), w]);
+        let mut section = section.map(|s| -> Element<'_, Message> { container(s).padding([12, 14]).width(Length::Fill).style(pane_card).into() });
+        let mut tiles = column![toggles].spacing(8);
+        if top_open {
+            tiles = tiles.extend(section.take());
         }
+        tiles = tiles.push(toggles2).extend(section);
+        let settings = column![tiles, vol, bri].spacing(14);
+
+        // each card, then the cards in the order chosen (Overview settings); the weather is in
+        // the heading, beside the clock
+        let mut cards: HashMap<config::PanelCard, Element<'_, Message>> = HashMap::new();
+        cards.insert(config::PanelCard::Notifications, panel_card(notes));
+        cards.insert(config::PanelCard::NowPlaying, self.media_card());
         if let Some(b) = &self.power.battery {
             let plugged = b.state != "discharging";
             let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
@@ -4814,41 +4795,36 @@ impl Shell {
             let (state, when) = battery_state(b);
             let card = column![
                 row![
-                    text(format!("{shown:.0}%")).font(theme::mono()).size(24).color(if low { theme::ERROR } else { theme::accent() }),
-                    column![text(state).color(theme::TEXT), text(when.unwrap_or_default()).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2).width(Length::Fill),
+                    section_head(glyphs.battery(shown.round() as u8, plugged), "BATTERY"),
+                    Space::new().width(Length::Fill),
+                    text(format!("{shown:.0}%")).size(20).color(if low { theme::ERROR } else { theme::TEXT }),
+                    text(when.unwrap_or_else(|| state.to_string())).color(theme::SOFT),
                 ]
-                .spacing(12)
+                .spacing(8)
                 .align_y(Alignment::Center),
-                iced::widget::progress_bar(0.0..=100.0, shown).girth(5).style(move |_| iced::widget::progress_bar::Style {
+                iced::widget::progress_bar(0.0..=100.0, shown).girth(4).style(move |_| iced::widget::progress_bar::Style {
                     background: theme::LINE.into(),
-                    bar: if low { theme::ERROR } else { theme::accent() }.into(),
-                    border: Border { radius: 3.0.into(), ..Default::default() },
+                    bar: if low { theme::ERROR } else { theme::ACCENT2 }.into(),
+                    border: Border { radius: 2.0.into(), ..Default::default() },
                 }),
                 self.profile_buttons(),
             ]
-            .spacing(10);
-            cards.insert(
-                config::PanelCard::Battery,
-                vec![hi(glyphs.battery(shown.round() as u8, plugged), "BATTERY").into(), container(card).padding([12, 14]).width(Length::Fill).style(card_style).into()],
-            );
+            .spacing(12);
+            cards.insert(config::PanelCard::Battery, panel_card(card));
         }
-        let mut settings: Vec<Element<'_, Message>> = vec![hi(glyphs.settings, "SETTINGS").into(), toggles.into()];
-        let mut section = section;
-        if top_open {
-            settings.extend(section.take().map(Element::from));
-        }
-        settings.push(toggles2.into());
-        settings.extend(section.map(Element::from));
-        settings.push(vol.into());
-        settings.push(bri.into());
-        cards.insert(config::PanelCard::Settings, settings);
-        cards.insert(config::PanelCard::System, vec![hi(glyphs.activity, "SYSTEM").into(), self.sys_cards()]);
+        cards.insert(config::PanelCard::Settings, panel_card(settings));
+        cards.insert(
+            config::PanelCard::System,
+            panel_card(column![row![section_head(glyphs.activity, "SYSTEM"), Space::new().width(Length::Fill), text("last 5 min").size(theme::SIZE - 1.0).color(theme::DIM)].align_y(Alignment::Center), self.sys_cards()].spacing(12)),
+        );
 
-        let mut content = column![].spacing(10);
+        let show_weather = self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);
+        let mut content = column![self.panel_header(show_weather)].spacing(12);
+        if show_weather && self.weather_open {
+            content = content.extend(self.weather_more());
+        }
         for c in self.config.cards().into_iter().filter(|c| c.show) {
-            for part in cards.remove(&c.card).unwrap_or_default() {
-                content = content.push(part);
-            }
+            content = content.extend(cards.remove(&c.card));
         }
         let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::PANEL };
         mouse_area(
@@ -4865,119 +4841,165 @@ impl Shell {
                         s
                     }),
             )
-                .padding(iced::Padding { top: 28.0, left: 28.0, right: 16.0, bottom: 24.0 })
-                .width(Length::FillPortion(self.panel_width()))
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(panel.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }),
+            .padding(iced::Padding { top: 28.0, left: 24.0, right: 14.0, bottom: 24.0 })
+            .width(Length::FillPortion(self.panel_width()))
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(panel.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 0.0.into() },
+                ..Default::default()
+            }),
         )
         .on_press(Message::Noop)
         .into()
     }
+
+    /// The top of the side panel: the date and a big clock, and the weather beside them (click it
+    /// for the next days).
+    fn panel_header(&self, weather: bool) -> Element<'_, Message> {
+        use tern_common::weather::{describe, symbol};
+        let now = chrono::Local::now();
+        let clock = column![
+            text(now.format("%A %-d %B").to_string()).color(theme::DIM),
+            text(now.format(self.config.time_format()).to_string()).font(theme::mono()).size(48).color(theme::TEXT),
+        ]
+        .spacing(2)
+        .width(Length::Fill);
+        let mut r = row![clock].spacing(16).align_y(Alignment::End);
+        let c = &self.weather_cfg;
+        if weather && c.enabled && c.place.is_some() {
+            let w: Element<'_, Message> = match &self.weather {
+                Some(Ok(w)) => {
+                    let mut sub = describe(w.code).to_string();
+                    if let Some(d) = w.days.get(1) {
+                        sub.push_str(&format!(" · {:.0}° tomorrow", d.max));
+                    }
+                    let open = self.weather_open;
+                    button(
+                        column![
+                            row![
+                                text(symbol(w.code, w.is_day)).size(22).color(theme::accent()),
+                                text(format!("{:.0}{}", w.temperature, c.temp_symbol())).size(26).color(theme::TEXT),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            text(sub).size(theme::SIZE - 1.0).color(if open { theme::accent() } else { theme::DIM }),
+                        ]
+                        .spacing(2)
+                        .align_x(Alignment::End),
+                    )
+                    .padding([4, 8])
+                    .on_press(Message::WeatherExpand(!open))
+                    .style(move |_, st| button::Style {
+                        background: (open || matches!(st, button::Status::Hovered)).then(|| theme::CARD.into()),
+                        border: Border { radius: 10.0.into(), ..Default::default() },
+                        ..Default::default()
+                    })
+                    .into()
+                }
+                Some(Err(_)) => text("No weather").size(theme::SIZE - 1.0).color(theme::DIM).into(),
+                None => text("Getting the weather…").size(theme::SIZE - 1.0).color(theme::DIM).into(),
+            };
+            r = r.push(container(w).padding(iced::Padding { bottom: 6.0, ..Default::default() }));
+        }
+        container(r).padding(iced::Padding { left: 4.0, right: 2.0, bottom: 6.0, top: 0.0 }).into()
+    }
+
+    /// The weather in more detail, under the side panel's heading: feels like, wind, humidity
+    /// and the next days (or why there's no weather).
+    fn weather_more(&self) -> Option<Element<'_, Message>> {
+        let c = &self.weather_cfg;
+        if !c.enabled || c.place.is_none() {
+            return None;
+        }
+        let body: Element<'_, Message> = match &self.weather {
+            Some(Ok(w)) => {
+                let mut info = format!("Feels like {:.0}° · wind {:.0} {}", w.feels_like, w.wind, c.wind.label());
+                if let Some(h) = w.humidity {
+                    info.push_str(&format!(" · humidity {h}%"));
+                }
+                let place = c.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
+                column![text(place).color(theme::TEXT), text(info).size(theme::SIZE - 1.0).color(theme::DIM), self.forecast_row(5, true)].spacing(10).into()
+            }
+            Some(Err(e)) => text(format!("No weather: {e}")).size(theme::SIZE - 1.0).color(theme::DIM).into(),
+            None => return None,
+        };
+        Some(panel_card(body))
+    }
 }
 
 impl Shell {
-    /// CPU, memory, GPU and network: the use now, a line under it, and a graph of the last five
-    /// minutes, as cards two by two. The GPU or network can be left out in the settings.
+    /// CPU, memory, GPU and network, two by two: the name, the use now, and a graph of the last
+    /// five minutes under them. The GPU or network can be left out in the settings.
     fn sys_cards<'a>(&'a self) -> Element<'a, Message> {
         let m = &self.sysmon;
         let guide = Color { a: 0.5, ..theme::LINE };
-        let card = |label: &'static str, sub: String, now: Element<'a, Message>, graph: sysmon::Graph<'a>| -> Element<'a, Message> {
-            let head = row![
-                column![
-                    text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
-                    text(sub).size(theme::SIZE - 2.0).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
-                ]
-                .spacing(1)
-                .width(Length::Fill),
-                now,
+        let cell = |label: &'static str, now: Element<'a, Message>, graph: sysmon::Graph<'a>| -> Element<'a, Message> {
+            column![
+                row![text(label).color(theme::SOFT).width(Length::Fill), now].spacing(6).align_y(Alignment::Center),
+                iced::widget::canvas(graph).width(Length::Fill).height(34),
             ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            let graph = iced::widget::canvas(graph).width(Length::Fill).height(38);
-            container(column![head, graph].spacing(8))
-                .padding(iced::Padding { top: 10.0, right: 12.0, bottom: 8.0, left: 12.0 })
-                .width(Length::Fill)
-                .clip(true)
-                .style(|_| container::Style {
-                    background: Some(theme::SURFACE.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
-                    ..Default::default()
-                })
-                .into()
+            .spacing(4)
+            .width(Length::Fill)
+            .into()
         };
-        let pct = |now: Option<f32>, color: Color| -> Element<'a, Message> {
-            text(now.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(20).color(color).into()
-        };
-        let plain = |label: &'static str, sub: String, data: &'a std::collections::VecDeque<f32>, cache: &'a iced::widget::canvas::Cache, color: Color| {
-            card(label, sub, pct(data.back().copied(), color), sysmon::Graph { data, color, second: None, max: None, guide, cache })
-        };
-        let avg = |v: &std::collections::VecDeque<f32>| if v.is_empty() { "5 min".to_string() } else { format!("avg {:.0}% · 5 min", v.iter().sum::<f32>() / v.len() as f32) };
+        let value = |s: String| -> Element<'a, Message> { text(s).font(theme::mono()).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None).into() };
+        let pct = |v: Option<&f32>| v.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into());
         let gib = |kib: u64| kib as f64 / 1024.0 / 1024.0;
-        let mem_sub = if m.mem_total > 0 { format!("{:.1} of {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { String::new() };
-        let mut grid = column![row![plain("CPU", avg(&m.cpu), &m.cpu, &m.cpu_cache, theme::accent()), plain("MEMORY", mem_sub, &m.mem, &m.mem_cache, theme::ACCENT2)].spacing(10)].spacing(10);
-        let mut second = row![].spacing(10);
-        if let Some(name) = &m.gpu_name {
-            second = second.push(plain("GPU", name.clone(), &m.gpu, &m.gpu_cache, theme::ACCENT3));
+        let mem = if m.mem_total > 0 { format!("{:.1} / {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { pct(m.mem.back()) };
+        let graph = |data: &'a std::collections::VecDeque<f32>, cache: &'a iced::widget::canvas::Cache, color: Color| sysmon::Graph { data, color, second: None, max: None, guide, cache };
+        let mut cells = vec![
+            cell("CPU", value(pct(m.cpu.back())), graph(&m.cpu, &m.cpu_cache, theme::accent())),
+            cell("Memory", value(mem), graph(&m.mem, &m.mem_cache, theme::ACCENT2)),
+        ];
+        if m.gpu_name.is_some() {
+            cells.push(cell("GPU", value(pct(m.gpu.back())), graph(&m.gpu, &m.gpu_cache, theme::ACCENT3)));
         }
-        if let Some(iface) = &m.net_iface {
+        if m.net_iface.is_some() {
             let rate = |arrow: &str, v: Option<&f32>, color: Color| text(format!("{arrow} {}", v.map_or("–".into(), |b| sysmon::rate(*b)))).font(theme::mono()).size(theme::SIZE - 1.0).color(color).wrapping(iced::widget::text::Wrapping::None);
-            let now = column![rate("↓", m.rx.back(), theme::accent()), rate("↑", m.tx.back(), theme::ACCENT2)].spacing(1).align_x(Alignment::End).into();
-            let graph = sysmon::Graph { data: &m.rx, color: theme::accent(), second: Some((&m.tx, theme::ACCENT2)), max: Some(sysmon::rate_scale(&m.rx, &m.tx)), guide, cache: &m.net_cache };
-            second = second.push(card("NETWORK", iface.clone(), now, graph));
+            let now = row![rate("↓", m.rx.back(), theme::accent()), rate("↑", m.tx.back(), theme::ACCENT2)].spacing(8).into();
+            let g = sysmon::Graph { data: &m.rx, color: theme::accent(), second: Some((&m.tx, theme::ACCENT2)), max: Some(sysmon::rate_scale(&m.rx, &m.tx)), guide, cache: &m.net_cache };
+            cells.push(cell("Network", now, g));
         }
-        if m.gpu_name.is_some() || m.net_iface.is_some() {
-            grid = grid.push(second);
+        let mut grid = column![].spacing(14);
+        let mut cells = cells.into_iter();
+        while let Some(a) = cells.next() {
+            let b: Element<'a, Message> = cells.next().unwrap_or_else(|| Space::new().width(Length::Fill).into());
+            grid = grid.push(row![a, b].spacing(18));
         }
         grid.into()
     }
 
-    /// The battery menu: a card next to the battery in the bar, over a click-anywhere-to-close layer.
-    /// The power profiles as a row of buttons, the active one marked (battery menu and side panel).
+    /// The power profiles as a segmented switch, the active one raised (battery menu and side
+    /// panel).
     fn profile_buttons(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
-        match &self.power.profiles {
-            None => return text("No power profile service (power-profiles-daemon or tuned-ppd)").size(small).color(theme::DIM).into(),
-            Some(p) => {
-                let mut buttons = row![].spacing(6);
-                for name in &p.available {
-                    let chosen = *name == p.active;
-                    buttons = buttons.push(
-                        button(
-                            text(power::profile_label(name))
-                                .size(small + 1.0)
-                                .color(if chosen { theme::TEXT } else { theme::DIM })
-                                .wrapping(iced::widget::text::Wrapping::None)
-                                .center()
-                                .width(Length::Fill),
-                        )
-                        .width(Length::Fill)
-                        .padding([8, 2])
-                            .on_press(Message::SetProfile(name.clone()))
-                            .style(move |_, st| button::Style {
-                                background: Some(
-                                    if chosen {
-                                        Color { a: 0.16, ..theme::accent() }
-                                    } else if matches!(st, button::Status::Hovered) {
-                                        theme::SURFACE2
-                                    } else {
-                                        theme::SURFACE
-                                    }
-                                    .into(),
-                                ),
-                                border: Border { color: if chosen { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
-                                ..Default::default()
-                            }),
-                    );
-                }
-                buttons.into()
-            }
+        let Some(p) = &self.power.profiles else {
+            return text("No power profile service (power-profiles-daemon or tuned-ppd)").size(small).color(theme::DIM).into();
+        };
+        let mut buttons = row![].spacing(4);
+        for name in &p.available {
+            let chosen = *name == p.active;
+            buttons = buttons.push(
+                button(text(power::profile_label(name)).size(small + 1.0).color(if chosen { theme::TEXT } else { theme::SOFT }).wrapping(iced::widget::text::Wrapping::None).center().width(Length::Fill))
+                    .width(Length::Fill)
+                    .padding([6, 2])
+                    .on_press(Message::SetProfile(name.clone()))
+                    .style(move |_, st| button::Style {
+                        background: (chosen || matches!(st, button::Status::Hovered)).then(|| if chosen { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                        border: Border { radius: 6.0.into(), ..Default::default() },
+                        ..Default::default()
+                    }),
+            );
         }
+        container(buttons)
+            .padding(3)
+            .width(Length::Fill)
+            .style(|_| container::Style { background: Some(theme::PANEL.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 9.0.into() }, ..Default::default() })
+            .into()
     }
 
+    /// The battery menu: a card next to the battery in the bar, over a click-anywhere-to-close layer.
     fn view_power(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
         let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
@@ -6353,6 +6375,7 @@ static TERN_LOGO: std::sync::LazyLock<image::Handle> = std::sync::LazyLock::new(
 /// Media controls, drawn for Tern (filled, so they read at small sizes).
 const MEDIA_PLAY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M8 5.6v12.8c0 .8.9 1.3 1.6.9l10-6.4c.6-.4.6-1.4 0-1.8l-10-6.4C8.9 4.3 8 4.8 8 5.6z"/></svg>"#;
 const MEDIA_PAUSE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>"#;
+const MOON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>"#;
 const MEDIA_PREV: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="5" y="5" width="2.6" height="14" rx="1"/><path d="M19 6.2v11.6c0 .8-.9 1.3-1.6.8L9.2 12.8c-.6-.4-.6-1.2 0-1.6l8.2-5.8c.7-.5 1.6 0 1.6.8z"/></svg>"#;
 const MEDIA_NEXT: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="16.4" y="5" width="2.6" height="14" rx="1"/><path d="M5 6.2v11.6c0 .8.9 1.3 1.6.8l8.2-5.8c.6-.4.6-1.2 0-1.6L6.6 5.4C5.9 4.9 5 5.4 5 6.2z"/></svg>"#;
 

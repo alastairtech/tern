@@ -68,15 +68,6 @@ fn action_row<'a>(id: u32, actions: Vec<&(String, String)>) -> Element<'a, Messa
     r.into()
 }
 
-/// The side panel's card look.
-fn panel_card(_: &iced::Theme) -> container::Style {
-    container::Style {
-        background: Some(theme::SURFACE.into()),
-        border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
-        ..Default::default()
-    }
-}
-
 /// A small borderless button that shows when hovered.
 fn hover_btn(_: &iced::Theme, st: button::Status) -> button::Style {
     button::Style {
@@ -88,7 +79,7 @@ fn hover_btn(_: &iced::Theme, st: button::Status) -> button::Style {
 
 /// A 1 px line between rows in a card.
 fn rule<'a>() -> Element<'a, Message> {
-    container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style { background: Some(theme::LINE.into()), ..Default::default() }).into()
+    container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style { background: Some(theme::CARD_LINE.into()), ..Default::default() }).into()
 }
 
 /// A notification's picture at `size`.
@@ -356,11 +347,11 @@ impl Shell {
         .into()
     }
 
-    /// The side panel's notifications: the newest in full and a row per app, or one app's list.
+    /// The side panel's notifications, inside its card: the newest in full and a row per app,
+    /// or one app's list.
     pub(crate) fn notes_panel(&self) -> Element<'_, Message> {
         if self.notes.is_empty() {
-            let t = if self.config.notify_dnd { "No notifications · do not disturb is on" } else { "No notifications" };
-            return container(text(t).color(theme::DIM)).padding(14).width(Length::Fill).style(panel_card).into();
+            return text("No notifications").color(theme::DIM).into();
         }
         let groups = group_notes(&self.notes);
         // one app's list
@@ -382,40 +373,37 @@ impl Shell {
                 border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
-            let mut col = column![container(row![back, Space::new().width(Length::Fill), clear].align_y(Alignment::Center)).padding([6, 6])];
+            let mut col = column![row![back, Space::new().width(Length::Fill), clear].align_y(Alignment::Center)].spacing(4);
             for n in &g.notes {
                 col = col.push(rule()).push(self.note_full(n, false, Some(g)));
             }
-            return container(col).width(Length::Fill).style(panel_card).into();
+            return col.into();
         }
         // the newest in full, then one row per app
         let Some(latest) = self.notes.last() else { return Space::new().into() };
-        let mut col = column![container(self.note_full(latest, true, groups.first())).width(Length::Fill).style(panel_card)].spacing(6);
+        let mut col = column![self.note_full(latest, true, groups.first())].spacing(6);
         if self.notes.len() > 1 {
-            let mut rows = column![];
-            for (i, g) in groups.iter().enumerate() {
-                if i > 0 {
-                    rows = rows.push(rule());
-                }
+            let mut rows = column![rule()];
+            for g in &groups {
                 let icon = self.group_icon(g, 20.0);
                 let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NotesClearGroup(g.key.clone())).style(hover_btn);
                 let line = row![
                     container(icon).center_x(20).center_y(20),
                     text(g.name).color(theme::TEXT).width(Length::Fill),
-                    text(format!("({})", g.notes.len())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
+                    text(g.notes.len().to_string()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
                     x,
                     text("›").size(theme::SIZE).color(theme::DIM),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
                 // the ✕ takes its own press, so it doesn't open the group too
-                rows = rows.push(button(line).width(Length::Fill).padding([8, 10]).on_press(Message::NotesOpenGroup(Some(g.key.clone()))).style(|_, st| button::Style {
+                rows = rows.push(button(line).width(Length::Fill).padding([8, 4]).on_press(Message::NotesOpenGroup(Some(g.key.clone()))).style(|_, st| button::Style {
                     background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
                     border: Border { radius: 8.0.into(), ..Default::default() },
                     ..Default::default()
                 }));
             }
-            col = col.push(container(rows).width(Length::Fill).clip(true).style(panel_card));
+            col = col.push(rows);
         }
         col.into()
     }
@@ -458,7 +446,7 @@ impl Shell {
             _ => note_icon(&n.icon, 32.0),
         };
         let body = row![container(icon).center_x(32).center_y(32), words].spacing(10);
-        let item = container(body).padding([8, 10]).width(Length::Fill);
+        let item = container(body).padding([8, 0]).width(Length::Fill);
         mouse_area(item).on_press(Message::ToastClick(n.id)).interaction(iced::mouse::Interaction::Pointer).into()
     }
 
