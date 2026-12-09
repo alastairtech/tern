@@ -1,0 +1,7 @@
+#!/bin/sh
+# Installed by Tern in /usr/lib/systemd/system-sleep: stops fprintd before the computer sleeps.
+# Some readers (Broadcom's ControlVault) stop answering if they're in use when the computer
+# sleeps, until fprintd starts again; it starts by itself the next time something asks for it.
+[ "$1" = pre ] || exit 0
+timeout 3 systemctl stop fprintd.service 2>/dev/null || systemctl kill --signal=KILL fprintd.service 2>/dev/null
+exit 0

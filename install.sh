@@ -938,7 +938,8 @@ have sudo || die "This installer needs sudo. Run it as root once, and it sets up
 # ============================================================================================
 # Reinstall and uninstall
 # ============================================================================================
-# What Tern puts in your home folder, and the three system files that put it on the login screen.
+# What Tern puts in your home folder, the three system files that put it on the login screen, and
+# one that stops fprintd before sleep.
 # Packages, drivers, the login screen and services the installer set up stay: other desktops
 # may use them. COSMIC default apps and ~/.config/niri are yours and stay too.
 data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -956,7 +957,7 @@ tern_files=(
 path_marker="# Added by the Tern installer: its programs are in ~/.local/bin"
 profiles=("$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.zprofile" "$HOME/.profile" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/tern-path.fish")
 tern_system_files=(/usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
-    /usr/share/xdg-desktop-portal/portals/tern.portal)
+    /usr/share/xdg-desktop-portal/portals/tern.portal /usr/lib/systemd/system-sleep/tern-fprintd)
 remove_tern() { # remove_tern KEEP_SETTINGS KEEP_NIRI
     systemctl --user disable --quiet tern-shell.service tern-wallpaper.service 2>/dev/null || true
     rm -rf "${tern_files[@]}"
@@ -1170,10 +1171,13 @@ fi
 session_file=/usr/share/wayland-sessions/tern.desktop
 launcher=/usr/local/bin/tern-session
 portal_file=/usr/share/xdg-desktop-portal/portals/tern.portal
+# fingerprint readers can stop answering if the computer sleeps while one is in use
+sleep_hook=/usr/lib/systemd/system-sleep/tern-fprintd
 session_current() {
     cmp -s "$src/session/tern.desktop" "$session_file" 2>/dev/null &&
         [ ! -L "$launcher" ] && cmp -s "$src/session/tern-session-launcher" "$launcher" 2>/dev/null &&
-        cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null
+        cmp -s "$src/session/tern.portal" "$portal_file" 2>/dev/null &&
+        cmp -s "$src/session/tern-fprintd-sleep" "$sleep_hook" 2>/dev/null
 }
 session_needed=1
 if [ -f "$src/session/tern.desktop" ] && session_current; then
@@ -1538,6 +1542,7 @@ if chosen session && ! session_current; then
         sudo rm -f "$launcher" # an older install's link, which install would write through
         sudo install -Dm755 "$src/session/tern-session-launcher" "$launcher"
         sudo install -Dm644 "$src/session/tern.portal" "$portal_file"
+        sudo install -Dm755 "$src/session/tern-fprintd-sleep" "$sleep_hook"
         "$HOME/.local/bin/tern-settings" --privacy-prompts on || true
     }
     run "Putting Tern on the login screen" session_install
