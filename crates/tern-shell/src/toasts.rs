@@ -9,6 +9,7 @@ use iced::{Alignment, Border, Color, Element, Length, Task, window};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 
 use crate::config::{NotifyPosition, OsdPosition};
+use crate::notegroups::{NoteGroup, app_key, group_notes};
 use crate::notify::{self, Icon, Note, Reason};
 use crate::{Message, Shell, text, theme};
 
@@ -22,6 +23,8 @@ const OSD_W: u32 = 300;
 const OSD_H: u32 = 52;
 /// Notifications kept in the side panel.
 const HISTORY: usize = 50;
+/// Lines of a notification's body the side panel shows before cutting it off.
+const BODY_LINES: f32 = 8.0;
 
 pub struct Toast {
     pub note: Note,
@@ -44,6 +47,48 @@ pub struct Osd {
 
 fn toast_height(n: &Note) -> u32 {
     TOAST_H + if n.actions.iter().any(|(k, _)| k != "default") { ACTIONS_H } else { 0 }
+}
+
+/// A row of a notification's action buttons (up to three), as toasts and the panel show them.
+fn action_row<'a>(id: u32, actions: Vec<&(String, String)>) -> Element<'a, Message> {
+    let mut r = row![].spacing(6);
+    for (k, label) in actions.into_iter().take(3) {
+        r = r.push(
+            button(text(label.clone()).size(theme::SIZE - 1.0).color(theme::TEXT).center().width(Length::Fill))
+                .width(Length::FillPortion(1))
+                .padding([5, 8])
+                .on_press(Message::ToastAction(id, k.clone()))
+                .style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                }),
+        );
+    }
+    r.into()
+}
+
+/// The side panel's card look.
+fn panel_card(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(theme::SURFACE.into()),
+        border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
+        ..Default::default()
+    }
+}
+
+/// A small borderless button that shows when hovered.
+fn hover_btn(_: &iced::Theme, st: button::Status) -> button::Style {
+    button::Style {
+        background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+        border: Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    }
+}
+
+/// A 1 px line between rows in a card.
+fn rule<'a>() -> Element<'a, Message> {
+    container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style { background: Some(theme::LINE.into()), ..Default::default() }).into()
 }
 
 /// A notification's picture at `size`.
@@ -70,6 +115,7 @@ impl Shell {
                     self.notes.push(note.clone());
                     if self.notes.len() > HISTORY {
                         self.notes.remove(0);
+                        self.fix_notes_group();
                     }
                 }
             }
@@ -171,7 +217,23 @@ impl Shell {
             return tell;
         }
         self.notes.retain(|n| n.id != id);
+        self.fix_notes_group();
         Task::batch([tell, self.drop_toast(id, Some(Reason::Dismissed))])
+    }
+
+    /// Back to the side panel's summary if the app it shows has no notifications left.
+    pub(crate) fn fix_notes_group(&mut self) {
+        if self.notes_group.as_ref().is_some_and(|k| !self.notes.iter().any(|n| &app_key(&n.app) == k)) {
+            self.notes_group = None;
+        }
+    }
+
+    /// Clear one app's notifications (by group key).
+    pub(crate) fn clear_note_group(&mut self, key: &str) -> Task<Message> {
+        let ids: Vec<u32> = self.notes.iter().filter(|n| app_key(&n.app) == key).map(|n| n.id).collect();
+        self.notes.retain(|n| app_key(&n.app) != key);
+        self.fix_notes_group();
+        Task::batch(ids.into_iter().map(|id| self.drop_toast(id, Some(Reason::Dismissed))).collect::<Vec<_>>())
     }
 
     /// Expire toasts and the OSD.
@@ -248,21 +310,7 @@ impl Shell {
         let mut body = column![row![note_icon(&n.icon, 40.0), words].spacing(12)].spacing(6);
         let actions: Vec<&(String, String)> = n.actions.iter().filter(|(k, _)| k != "default").collect();
         if !actions.is_empty() {
-            let mut r = row![].spacing(6);
-            for (k, label) in actions.into_iter().take(3) {
-                r = r.push(
-                    button(text(label.clone()).size(theme::SIZE - 1.0).color(theme::TEXT).center().width(Length::Fill))
-                        .width(Length::FillPortion(1))
-                        .padding([5, 8])
-                        .on_press(Message::ToastAction(n.id, k.clone()))
-                        .style(|_, st| button::Style {
-                            background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
-                            ..Default::default()
-                        }),
-                );
-            }
-            body = body.push(r);
+            body = body.push(action_row(n.id, actions));
         }
         let border = if critical { theme::ERROR } else { theme::LINE };
         let card = container(body).padding([10, 12]).width(Length::Fill).height(toast_height(n) as f32).style(move |_| container::Style {
@@ -308,41 +356,110 @@ impl Shell {
         .into()
     }
 
-    /// The side panel's notifications: newest first, each with a close button; clear all.
+    /// The side panel's notifications: the newest in full and a row per app, or one app's list.
     pub(crate) fn notes_panel(&self) -> Element<'_, Message> {
-        let card_style = |_: &iced::Theme| container::Style {
-            background: Some(theme::SURFACE.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
-            ..Default::default()
-        };
         if self.notes.is_empty() {
             let t = if self.config.notify_dnd { "No notifications · do not disturb is on" } else { "No notifications" };
-            return container(text(t).color(theme::DIM)).padding(14).width(Length::Fill).style(card_style).into();
+            return container(text(t).color(theme::DIM)).padding(14).width(Length::Fill).style(panel_card).into();
         }
-        let mut col = column![].spacing(6);
-        for n in self.notes.iter().rev().take(8) {
-            let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NoteRemove(n.id)).style(|_, st| button::Style {
-                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
-                border: Border { radius: 4.0.into(), ..Default::default() },
+        let groups = group_notes(&self.notes);
+        // one app's list
+        if let Some(g) = self.notes_group.as_ref().and_then(|k| groups.iter().find(|g| &g.key == k)) {
+            let back = button(
+                row![
+                    text("‹").size(theme::SIZE + 2.0).color(theme::DIM),
+                    container(self.group_icon(g, 20.0)).center_x(20).center_y(20),
+                    text(format!("{} · {}", g.name, g.notes.len())).color(theme::TEXT),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([2, 6])
+            .on_press(Message::NotesOpenGroup(None))
+            .style(hover_btn);
+            let clear = button(text("Clear").size(theme::SIZE - 2.0).color(theme::DIM)).padding([2, 8]).on_press(Message::NotesClearGroup(g.key.clone())).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { Color::TRANSPARENT }.into()),
+                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
-            let mut words = column![
-                row![text(format!("{} · {}", if n.app.is_empty() { "Notification" } else { &n.app }, n.time.format("%H:%M"))).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill), x]
-                    .align_y(Alignment::Center),
-                text(n.summary.clone()).color(theme::TEXT),
-            ]
-            .spacing(2)
-            .width(Length::Fill);
-            if !n.body.is_empty() {
-                words = words.push(container(text(n.body.clone()).size(theme::SIZE - 1.0).color(theme::DIM)).max_height(36).clip(true));
+            let mut col = column![container(row![back, Space::new().width(Length::Fill), clear].align_y(Alignment::Center)).padding([6, 6])];
+            for n in &g.notes {
+                col = col.push(rule()).push(self.note_full(n, false, Some(g)));
             }
-            let card = container(row![note_icon(&n.icon, 28.0), words].spacing(10)).padding([8, 10]).width(Length::Fill).style(card_style);
-            col = col.push(mouse_area(card).on_press(Message::ToastClick(n.id)).interaction(iced::mouse::Interaction::Pointer));
+            return container(col).width(Length::Fill).style(panel_card).into();
         }
-        if self.notes.len() > 8 {
-            col = col.push(text(format!("and {} older", self.notes.len() - 8)).size(theme::SIZE - 2.0).color(theme::DIM));
+        // the newest in full, then one row per app
+        let Some(latest) = self.notes.last() else { return Space::new().into() };
+        let mut col = column![container(self.note_full(latest, true, groups.first())).width(Length::Fill).style(panel_card)].spacing(6);
+        if self.notes.len() > 1 {
+            let mut rows = column![];
+            for (i, g) in groups.iter().enumerate() {
+                if i > 0 {
+                    rows = rows.push(rule());
+                }
+                let icon = self.group_icon(g, 20.0);
+                let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NotesClearGroup(g.key.clone())).style(hover_btn);
+                let line = row![
+                    container(icon).center_x(20).center_y(20),
+                    text(g.name).color(theme::TEXT).width(Length::Fill),
+                    text(format!("({})", g.notes.len())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
+                    x,
+                    text("›").size(theme::SIZE).color(theme::DIM),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center);
+                // the ✕ takes its own press, so it doesn't open the group too
+                rows = rows.push(button(line).width(Length::Fill).padding([8, 10]).on_press(Message::NotesOpenGroup(Some(g.key.clone()))).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    border: Border { radius: 8.0.into(), ..Default::default() },
+                    ..Default::default()
+                }));
+            }
+            col = col.push(container(rows).width(Length::Fill).clip(true).style(panel_card));
         }
         col.into()
+    }
+
+    /// An app's icon in the side panel: from its newest notification that has one, or a bell.
+    fn group_icon<'a>(&self, g: &NoteGroup<'a>, size: f32) -> Element<'a, Message> {
+        match g.notes.iter().find(|n| n.icon.is_some()) {
+            Some(n) => note_icon(&n.icon, size),
+            None => {
+                let bell = crate::icons::of(self.config.icons).bell;
+                svg(svg::Handle::from_memory(bell)).width(size * 0.8).height(size * 0.8).style(|_, _| svg::Style { color: Some(theme::DIM) }).into()
+            }
+        }
+    }
+
+    /// One notification in full: icon, app and time (or just the time), summary, body, actions;
+    /// clicking it opens it. With no icon of its own it shows its app's.
+    fn note_full<'a>(&self, n: &'a Note, show_app: bool, group: Option<&NoteGroup<'a>>) -> Element<'a, Message> {
+        let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NoteRemove(n.id)).style(hover_btn);
+        let time = n.time.format("%H:%M");
+        let (head, title) = if show_app {
+            (format!("{} · {time}", if n.app.trim().is_empty() { "Notification" } else { n.app.trim() }), Some(n.summary.clone()))
+        } else {
+            (format!("{} · {time}", n.summary), None)
+        };
+        let head_text = if show_app { text(head).size(theme::SIZE - 2.0).color(theme::DIM) } else { text(head).color(theme::TEXT) };
+        let mut words = column![row![head_text.width(Length::Fill), x].align_y(Alignment::Center)].spacing(2).width(Length::Fill);
+        if let Some(t) = title {
+            words = words.push(text(t).color(theme::TEXT));
+        }
+        if !n.body.trim().is_empty() {
+            words = words.push(container(text(n.body.trim().to_string()).size(theme::SIZE - 1.0).color(theme::DIM)).max_height(BODY_LINES * (theme::SIZE - 1.0) * 1.3).clip(true));
+        }
+        let actions: Vec<&(String, String)> = n.actions.iter().filter(|(k, _)| k != "default").collect();
+        if !actions.is_empty() {
+            words = words.push(Space::new().height(4)).push(action_row(n.id, actions));
+        }
+        let icon = match group {
+            Some(g) if n.icon.is_none() => self.group_icon(g, 32.0),
+            _ => note_icon(&n.icon, 32.0),
+        };
+        let body = row![container(icon).center_x(32).center_y(32), words].spacing(10);
+        let item = container(body).padding([8, 10]).width(Length::Fill);
+        mouse_area(item).on_press(Message::ToastClick(n.id)).interaction(iced::mouse::Interaction::Pointer).into()
     }
 
     /// Whether this surface is one of ours.
@@ -378,6 +495,7 @@ pub fn on_event(shell: &mut Shell, e: notify::Event) -> Task<Message> {
         notify::Event::Notify(n) => shell.push_note(n),
         notify::Event::Close(id) => {
             shell.notes.retain(|n| n.id != id);
+            shell.fix_notes_group();
             shell.drop_toast(id, Some(Reason::Closed))
         }
         notify::Event::Unavailable(e) => {
