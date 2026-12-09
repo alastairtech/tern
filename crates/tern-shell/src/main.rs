@@ -13,6 +13,7 @@ mod capture;
 mod events;
 mod notify;
 mod toasts;
+mod notegroups;
 #[allow(dead_code)]
 mod fonts;
 mod hw;
