@@ -229,6 +229,15 @@ pub struct Privacy {
 }
 
 impl Privacy {
+    /// Whether the firewall is on; None when there is none (or it isn't read yet).
+    pub fn firewall_on(&self) -> Option<bool> {
+        match self.firewall.as_ref()? {
+            crate::firewall::Firewall::None(_) => None,
+            crate::firewall::Firewall::Firewalld(f) => Some(f.running),
+            crate::firewall::Firewall::Ufw(u) => Some(u.active),
+        }
+    }
+
     pub fn new() -> Privacy {
         Privacy { data: None, firewall: None, open: Some(Cat::Camera), fw_input: String::new(), fw_pick: None, ufw_rules: None, busy: false, status: None }
     }

@@ -13,6 +13,7 @@ use iced::{Alignment, Border, Length, Task};
 use tern_common::account::{self, FINGERS, Fingerprints, Settings, User, finger_name};
 
 use crate::Message;
+use crate::finger_dialog::{Dialog, Step};
 use crate::term;
 use crate::ui::{self, El};
 
@@ -31,9 +32,15 @@ pub enum Msg {
     SaveName,
     ChangePassword,
     Fingers(Fingerprints),
-    EnrollFinger(String),
-    Enroll,
-    DeleteFinger(String),
+    /// Open the dialog to add a finger.
+    AddFinger,
+    PickFinger(String),
+    StartAdd,
+    AddEvent(crate::enroll::Event),
+    CloseFinger,
+    AskRemoveFinger(String),
+    RemoveFinger,
+    FingerRemoved(Result<(), String>),
     FingerUnlock(bool),
     PamFingerprint(&'static str, bool),
     SetAdmin(String, bool),
@@ -57,7 +64,8 @@ pub struct Users {
     photos: HashMap<String, (Vec<u8>, image::Handle)>,
     name_edit: String,
     fingers: Option<Fingerprints>,
-    enroll_finger: String,
+    /// Adding or removing a finger.
+    finger_dialog: Option<Dialog>,
     settings: Settings,
     confirm_remove: Option<String>,
     new_name: String,
@@ -90,7 +98,7 @@ impl Users {
             photos: HashMap::new(),
             name_edit: String::new(),
             fingers: None,
-            enroll_finger: FINGERS[0].to_string(),
+            finger_dialog: None,
             settings: Settings::load(),
             confirm_remove: None,
             new_name: String::new(),
@@ -146,7 +154,6 @@ impl Users {
     }
 
     pub fn update(&mut self, msg: Msg) -> Task<Message> {
-        let me_name = self.me.as_ref().map(|u| u.name.clone()).unwrap_or_default();
         match msg {
             Msg::ChoosePhoto => {
                 let start = Some(tern_common::home().join("Pictures"));
@@ -178,29 +185,53 @@ impl Users {
                 }
             }
             Msg::ChangePassword => self.terminal("echo 'Change your password:'; passwd", &[], "Change your password"),
-            Msg::Fingers(f) => {
-                if let Some(free) = FINGERS.iter().find(|x| !f.enrolled.iter().any(|e| e == *x)) {
-                    if f.enrolled.contains(&self.enroll_finger) {
-                        self.enroll_finger = free.to_string();
+            Msg::Fingers(f) => self.fingers = Some(f),
+            Msg::AddFinger => {
+                let enrolled = self.fingers.as_ref().map(|f| f.enrolled.clone()).unwrap_or_default();
+                let free = FINGERS.iter().find(|x| !enrolled.iter().any(|e| e == *x)).unwrap_or(&FINGERS[0]);
+                self.finger_dialog = Some(Dialog::add(free.to_string()));
+            }
+            Msg::PickFinger(f) => {
+                if let Some(d) = &mut self.finger_dialog {
+                    d.finger = f;
+                }
+            }
+            Msg::StartAdd => {
+                if let Some(d) = &mut self.finger_dialog {
+                    d.start();
+                }
+            }
+            Msg::AddEvent(e) => {
+                let done = e == crate::enroll::Event::Done;
+                if let Some(d) = &mut self.finger_dialog {
+                    d.event(e);
+                }
+                if done {
+                    return self.me.as_ref().map_or(Task::none(), |me| load_fingers(me.name.clone()));
+                }
+            }
+            // closing ends the subscription, and with it the reader session
+            Msg::CloseFinger => self.finger_dialog = None,
+            Msg::AskRemoveFinger(f) => self.finger_dialog = Some(Dialog::remove(f)),
+            Msg::RemoveFinger => {
+                if let Some(d) = &mut self.finger_dialog {
+                    d.step = Step::Removing;
+                    return Task::perform(crate::enroll::remove(d.finger.clone()), |r| m(Msg::FingerRemoved(r)));
+                }
+            }
+            Msg::FingerRemoved(r) => {
+                match r {
+                    Ok(()) => {
+                        self.finger_dialog = None;
+                        self.status = Some(Ok("Fingerprint removed".into()));
+                    }
+                    Err(e) => {
+                        if let Some(d) = &mut self.finger_dialog {
+                            d.step = Step::Failed(e);
+                        }
                     }
                 }
-                self.fingers = Some(f);
-            }
-            Msg::EnrollFinger(f) => self.enroll_finger = f,
-            Msg::Enroll => {
-                let f = self.enroll_finger.clone();
-                self.terminal(
-                    &format!("{}\necho \"Adding your $(echo \"$2\" | tr - ' ').\"; echo 'Confirm with your password or an enrolled finger if asked, then touch the reader each time it says so.'; echo; fprintd-enroll -f \"$2\" \"$1\"", term::POLKIT_AGENT),
-                    &[&me_name, &f],
-                    &format!("Adding your {}", finger_name(&f).to_lowercase()),
-                );
-            }
-            Msg::DeleteFinger(f) => {
-                self.terminal(
-                    &format!("{}\necho \"Removing your $(echo \"$2\" | tr - ' '):\"; fprintd-delete \"$1\" -f \"$2\"", term::POLKIT_AGENT),
-                    &[&me_name, &f],
-                    &format!("Removing your {}", finger_name(&f).to_lowercase()),
-                );
+                return self.me.as_ref().map_or(Task::none(), |me| load_fingers(me.name.clone()));
             }
             Msg::FingerUnlock(b) => {
                 self.settings.fingerprint_unlock = b;
@@ -278,6 +309,32 @@ impl Users {
         }
     }
 
+    /// Your name, how many fingers you've added, and how many others can log in.
+    pub fn summary(&self) -> (String, usize, usize) {
+        let name = self.me.as_ref().map(|m| if m.full_name.is_empty() { m.name.clone() } else { m.full_name.clone() }).unwrap_or_default();
+        (name, self.fingers.as_ref().map_or(0, |f| f.enrolled.len()), self.others.len())
+    }
+
+    /// The add-or-remove-a-finger dialog, if one is open.
+    pub fn dialog(&self) -> Option<El> {
+        let d = self.finger_dialog.as_ref()?;
+        let f = self.fingers.clone().unwrap_or_default();
+        Some(d.view(&f.enrolled, f.reader.as_deref().unwrap_or("")))
+    }
+
+    /// Esc: close the dialog (true if one was open).
+    pub fn close_dialog(&mut self) -> bool {
+        self.finger_dialog.take().is_some()
+    }
+
+    /// While adding a finger, the reader's news.
+    pub fn subscription(&self) -> iced::Subscription<Message> {
+        match &self.finger_dialog {
+            Some(d) if d.reading() => iced::Subscription::run_with((d.run, d.finger.clone()), |(_, f)| crate::enroll::add(f.clone())).map(|e| m(Msg::AddEvent(e))),
+            _ => iced::Subscription::none(),
+        }
+    }
+
     pub fn view(&self) -> El {
         let mut body = column![].spacing(12);
         let Some(me) = &self.me else {
@@ -322,20 +379,10 @@ impl Users {
                     .color(ui::DIM),
                 )];
                 for e in &f.enrolled {
-                    c = c.push(ui::divider()).push(ui::row_with(&finger_name(e), "", ui::action("Remove…", Some(m(Msg::DeleteFinger(e.clone()))))));
+                    c = c.push(ui::divider()).push(ui::row_with(&finger_name(e), "", ui::action("Remove…", Some(m(Msg::AskRemoveFinger(e.clone()))))));
                 }
-                let free: Vec<String> = FINGERS.iter().filter(|x| !f.enrolled.iter().any(|e| e == *x)).map(|s| s.to_string()).collect();
-                if !free.is_empty() {
-                    c = c.push(ui::divider()).push(ui::row_with(
-                        "Add a finger",
-                        "In a terminal: touch the reader several times",
-                        row![
-                            ui::pick(free.into_iter().map(Finger).collect(), Some(Finger(self.enroll_finger.clone())), |f: Finger| m(Msg::EnrollFinger(f.0)), 200.0, ui::font()),
-                            ui::action("Add…", Some(m(Msg::Enroll))),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    ));
+                if FINGERS.iter().any(|x| !f.enrolled.iter().any(|e| e == *x)) {
+                    c = c.push(ui::divider()).push(ui::row_with("Add a finger", "Touch the reader a few times to save a new fingerprint", ui::action("Add a finger…", Some(m(Msg::AddFinger)))));
                 }
                 c = c.push(ui::divider()).push(ui::toggle_row(
                     "Unlock the screen",
@@ -416,15 +463,5 @@ impl Users {
             None => {}
         }
         body.push(text("New users get a home folder and can log in straight away. Only you can set your own photo here.").size(ui::SIZE - 2.0).color(ui::DIM)).into()
-    }
-}
-
-/// A finger in the pick list, in words.
-#[derive(Debug, Clone, PartialEq)]
-struct Finger(String);
-
-impl std::fmt::Display for Finger {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&finger_name(&self.0))
     }
 }

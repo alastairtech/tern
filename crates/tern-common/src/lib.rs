@@ -1,5 +1,6 @@
 //! Settings and helpers shared by Tern's programs (tern-settings, tern-wallpaper, tern-lock).
 
+pub mod settings_index;
 pub mod wallpaper;
 
 use std::path::PathBuf;

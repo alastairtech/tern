@@ -16,6 +16,3 @@ pub fn run(script: &str, args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("Couldn't open a terminal: {e}"))
 }
 
-/// Shell lines that start a text polkit agent for this terminal (fprintd asks polkit before
-/// enrolling or deleting fingerprints) and stop it when the script ends.
-pub const POLKIT_AGENT: &str = "pkttyagent --fallback & agent=$!; trap 'kill $agent 2>/dev/null' EXIT; sleep 0.5";

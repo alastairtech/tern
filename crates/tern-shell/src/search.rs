@@ -11,6 +11,7 @@ pub enum Group {
     Apps,
     Windows,
     Actions,
+    Settings,
     RecentFiles,
     Files,
 }
@@ -22,6 +23,7 @@ impl Group {
             Group::Apps => "APPS",
             Group::Windows => "RUNNING",
             Group::Actions => "ACTIONS",
+            Group::Settings => "SETTINGS",
             Group::RecentFiles => "RECENT FILES",
             Group::Files => "FILES",
         }
@@ -297,6 +299,8 @@ pub struct Sources<'a> {
     pub running_limit: usize,
     /// First character that turns the query into a shell command.
     pub run_prefix: char,
+    /// Look through Tern Settings' pages and settings too.
+    pub settings: bool,
 }
 
 pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
@@ -400,6 +404,24 @@ pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
         })
         .collect();
     push(&mut out, acts, 3, 0);
+
+    if src.settings {
+        let sets = tern_common::settings_index::search(&q)
+            .into_iter()
+            .map(|h| Item {
+                group: Group::Settings,
+                name: h.name().to_string(),
+                sub: h.place(),
+                icon: None,
+                glyph: "⚙",
+                action: Action::Spawn(vec!["tern-settings".into(), h.page.arg.into()]),
+                focused: false,
+                app_id: None,
+                score: h.score,
+            })
+            .collect();
+        push(&mut out, sets, 4, 40);
+    }
 
     let mut files: Vec<Item> = Vec::new();
     let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

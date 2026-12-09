@@ -4,7 +4,7 @@
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use crate::config::{self, Accent, BarItem, BarPosition, BarWidth, IconSet, SearchPosition, WeekStart};
+use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, SearchPosition, WeekStart};
 use crate::ui::{self, El};
 use crate::{Message, icons};
 
@@ -21,6 +21,8 @@ pub enum Msg {
     SearchPosition(SearchPosition),
     BarPosition(BarPosition),
     BarWidth(BarWidth),
+    Monitors(BarMonitors),
+    MainMonitor(String),
     BarOpacity(f32),
     Font(String),
     MonoFont(String),
@@ -39,6 +41,7 @@ pub enum Msg {
     WeekStart(WeekStart),
     WeekNumbers(bool),
     SearchFiles(bool),
+    SearchSettings(bool),
     RunningLimit(f32),
     RunPrefix(String),
     Reset,
@@ -50,6 +53,8 @@ pub struct UniBar {
     drag: Option<BarItem>,
     /// Installed (text, mono) font families.
     fonts: (Vec<String>, Vec<String>),
+    /// The monitors that are on (connector, short name, area), for picking the main one.
+    monitors: Vec<(String, String, f32)>,
 }
 
 fn m(msg: Msg) -> Message {
@@ -59,7 +64,7 @@ fn m(msg: Msg) -> Message {
 impl UniBar {
     pub fn new() -> UniBar {
         let cfg = config::Config::load();
-        UniBar { custom_hex: cfg.custom_accent.clone(), cfg, drag: None, fonts: crate::fonts::installed() }
+        UniBar { custom_hex: cfg.custom_accent.clone(), cfg, drag: None, fonts: crate::fonts::installed(), monitors: crate::displays::monitors() }
     }
 
     /// Pick up edits made elsewhere (the file by hand), unless we are mid-drag.
@@ -114,6 +119,8 @@ impl UniBar {
             Msg::SearchPosition(p) => c.search_position = p,
             Msg::BarPosition(p) => c.bar_position = p,
             Msg::BarWidth(w) => c.bar_width = w,
+            Msg::Monitors(v) => c.bar_monitors = v,
+            Msg::MainMonitor(n) => c.main_monitor = n,
             Msg::BarOpacity(v) => c.bar_opacity = v.round() as u32,
             Msg::Font(f) => c.font = if f == DEFAULT_FONT { String::new() } else { f },
             Msg::MonoFont(f) => c.mono_font = if f == DEFAULT_FONT { String::new() } else { f },
@@ -137,6 +144,7 @@ impl UniBar {
             Msg::WeekStart(w) => c.week_start = w,
             Msg::WeekNumbers(b) => c.week_numbers = b,
             Msg::SearchFiles(b) => c.search_files = b,
+            Msg::SearchSettings(b) => c.search_settings = b,
             Msg::RunningLimit(v) => c.running_limit = v.round() as u32,
             // keep the newest non-space character typed; an emptied field keeps the old one
             Msg::RunPrefix(t) => {
@@ -199,7 +207,48 @@ impl UniBar {
         ui::row_with(title, hint, ui::pick(options, Some(selected), f, 220.0, if mono { ui::mono() } else { ui::font() }))
     }
 
+    /// The UniBar page: the bar, its items, clock, sizes, search and drives.
     pub fn view(&self) -> El {
+        self.sections().0
+    }
+
+    /// The accent colour, icons and fonts, for the Theme page.
+    pub fn view_theme(&self) -> El {
+        self.sections().1
+    }
+
+    /// On every monitor or the main one, and with more than one, which is main.
+    fn monitors_choice(&self) -> El {
+        let c = &self.cfg;
+        let screens: Vec<(String, f32)> = self.monitors.iter().map(|(n, _, a)| (n.clone(), *a)).collect();
+        let main = config::main_monitor(&c.main_monitor, &screens);
+        let label = |n: &str| self.monitors.iter().find(|m| m.0 == n).map_or(n.to_string(), |m| m.1.clone());
+        let hint = match (c.bar_monitors, &main) {
+            (BarMonitors::All, _) => "Every monitor has its own bar".to_string(),
+            (BarMonitors::Main, Some(n)) => format!("Just on the main monitor, now the {}", label(n)),
+            (BarMonitors::Main, None) => "Just on the main monitor".to_string(),
+        };
+        let mut col = column![ui::choice(
+            "Show on",
+            &hint,
+            vec![
+                ("All monitors", c.bar_monitors == BarMonitors::All, m(Msg::Monitors(BarMonitors::All))),
+                ("Main monitor", c.bar_monitors == BarMonitors::Main, m(Msg::Monitors(BarMonitors::Main))),
+            ],
+        )]
+        .spacing(12);
+        if c.bar_monitors == BarMonitors::Main && self.monitors.len() > 1 {
+            // the biggest unless one is picked (and connected)
+            let picked = self.monitors.iter().any(|m| m.0 == c.main_monitor);
+            let mut options = vec![("Biggest".to_string(), !picked, m(Msg::MainMonitor(String::new())))];
+            options.extend(self.monitors.iter().map(|(n, l, _)| (l.clone(), picked && c.main_monitor == *n, m(Msg::MainMonitor(n.clone())))));
+            let options = options.iter().map(|(l, on, msg)| (l.as_str(), *on, msg.clone())).collect();
+            col = col.push(ui::choice("Main monitor", "The bar moves when it's plugged in or out", options));
+        }
+        col.into()
+    }
+
+    fn sections(&self) -> (El, El) {
         let c = &self.cfg;
         let slider = |title: &str, v: u32, r: std::ops::RangeInclusive<f32>, unit: &str, f: fn(f32) -> Msg| ui::slider_row(title, v, r, unit, move |x| m(f(x)), Message::Noop);
 
@@ -225,6 +274,8 @@ impl UniBar {
                     ("Fit", c.bar_width == BarWidth::Fit, m(Msg::BarWidth(BarWidth::Fit))),
                 ]
             ),
+            ui::divider(),
+            self.monitors_choice(),
             ui::divider(),
             slider("Background opacity", c.bar_opacity, 0.0..=100.0, " %", Msg::BarOpacity),
             ui::divider(),
@@ -377,20 +428,21 @@ impl UniBar {
             );
         }
 
-        let mut fonts = column![
+        let fonts = column![
             self.font_row("Text", "Bar, search and Tern Settings", false),
             ui::divider(),
             self.font_row("Numbers", "Clock, battery, volume and labels", true),
-            ui::divider(),
+        ];
+        let mut sizes = column![
             ui::toggle_row("Scale with bar", "Text and icons grow and shrink with the bar height", c.scale_with_bar, |b| m(Msg::ScaleWithBar(b))),
         ];
         if c.scale_with_bar {
-            fonts = fonts.push(ui::divider()).push(
+            sizes = sizes.push(ui::divider()).push(
                 container(text(format!("Now {} px text, {} px icons at a {} px bar", c.bar_text_size(), c.bar_icon_size(), c.bar_height)).size(ui::SIZE - 2.0).color(ui::DIM))
                     .padding([10, 0]),
             );
         } else {
-            fonts = fonts
+            sizes = sizes
                 .push(ui::divider())
                 .push(slider("Text size", c.text_size, 10.0..=24.0, " px", Msg::TextSize))
                 .push(ui::divider())
@@ -413,6 +465,8 @@ impl UniBar {
             ui::divider(),
             ui::toggle_row("Search files", "Look through file names in your home folder (3+ letters)", c.search_files, |b| m(Msg::SearchFiles(b))),
             ui::divider(),
+            ui::toggle_row("Search Tern Settings", "Find a setting by name and open its page, like “gaps” or “dark”", c.search_settings, |b| m(Msg::SearchSettings(b))),
+            ui::divider(),
             slider("Running apps listed", c.running_limit, 3.0..=12.0, "", Msg::RunningLimit),
             ui::divider(),
             ui::row_with(
@@ -429,19 +483,26 @@ impl UniBar {
             ),
         ]);
 
-        column![
+        let theme = column![
+            ui::section("ACCENT COLOUR"),
+            ui::card(column![container(swatches).padding([10, 0]), ui::divider(), custom]),
+            ui::section("ICONS"),
+            ui::card(container(icon_sets).padding([12, 0])),
+            ui::section("FONTS"),
+            ui::card(fonts),
+        ]
+        .spacing(12)
+        .into();
+
+        let page = column![
             ui::section("BAR"),
             bar,
             ui::section("ITEMS"),
             ui::card(item_rows),
             ui::section("CLOCK"),
             clock,
-            ui::section("ACCENT COLOUR"),
-            ui::card(column![container(swatches).padding([10, 0]), ui::divider(), custom]),
-            ui::section("ICONS"),
-            ui::card(container(icon_sets).padding([12, 0])),
-            ui::section("FONTS AND SIZES"),
-            ui::card(fonts),
+            ui::section("SIZES"),
+            ui::card(sizes),
             ui::section("SEARCH"),
             search,
             ui::section("DRIVES"),
@@ -459,6 +520,7 @@ impl UniBar {
             .padding([8, 0]),
         ]
         .spacing(12)
-        .into()
+        .into();
+        (page, theme)
     }
 }

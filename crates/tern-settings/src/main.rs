@@ -1,6 +1,6 @@
 //! Tern Settings: wallpaper and lock screen, UniBar, windows, shortcuts, default apps, and credits.
 //!
-//! `tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|privacy|shortcuts|apps|about]` opens on that page.
+//! `tern-settings [home|system|displays|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about]` opens on that page.
 //! `tern-settings --apply-niri` rewrites the Tern session's niri files from the saved choices.
 //! `tern-settings --privacy-prompts on|off` picks Tern's (or GTK's) prompt for apps' permission questions.
 
@@ -24,6 +24,11 @@ mod look;
 mod niri;
 mod overview;
 mod firewall;
+mod enroll;
+mod finger_dialog;
+mod hero;
+mod home;
+mod laptop;
 mod input;
 mod privacy;
 mod portal;
@@ -46,99 +51,76 @@ use iced::widget::{Space, button, column, container, mouse_area, row, scrollable
 /// the logo flickers while that happens.
 pub(crate) static LOGO: std::sync::LazyLock<iced::widget::image::Handle> =
     std::sync::LazyLock::new(|| iced::widget::image::Handle::from_bytes(&include_bytes!("../../../assets/logo/tern-256.png")[..]));
-use iced::{Alignment, Border, Color, Element, Length, Subscription, Task};
+use iced::{Alignment, Border, Element, Length, Subscription, Task};
 
 use ui::El;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// The summary Tern Settings opens on (the sidebar's title, not one of the list).
+    /// Where Tern Settings opens: the search and every page, in their groups.
+    Home,
     System,
     Displays,
     Input,
+    Power,
+    Theme,
     Wallpaper,
     UniBar,
     Windows,
     Overview,
     Notifications,
-    Power,
-    TimeWeather,
     Users,
     Privacy,
     Shortcuts,
     Apps,
+    TimeWeather,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 14] = [Page::Displays, Page::Input, Page::Wallpaper, Page::UniBar, Page::Windows, Page::Overview, Page::Notifications, Page::Power, Page::TimeWeather, Page::Users, Page::Privacy, Page::Shortcuts, Page::Apps, Page::About];
+    /// Its name in `tern-settings <page>` and in tern_common's settings index.
+    fn arg(self) -> &'static str {
+        match self {
+            Page::Home => "home",
+            Page::System => "system",
+            Page::Displays => "displays",
+            Page::Input => "input",
+            Page::Power => "power",
+            Page::Theme => "theme",
+            Page::Wallpaper => "wallpaper",
+            Page::UniBar => "unibar",
+            Page::Windows => "windows",
+            Page::Overview => "overview",
+            Page::Notifications => "notifications",
+            Page::Users => "users",
+            Page::Privacy => "privacy",
+            Page::Shortcuts => "shortcuts",
+            Page::Apps => "apps",
+            Page::TimeWeather => "time",
+            Page::About => "about",
+        }
+    }
+
+    /// Its entry in the settings index (Home has none).
+    fn info(self) -> Option<&'static tern_common::settings_index::Page> {
+        tern_common::settings_index::page(self.arg())
+    }
 
     fn name(self) -> &'static str {
-        match self {
-            Page::System => "System",
-            Page::Displays => "Displays",
-            Page::Input => "Keyboard & mouse",
-            Page::Wallpaper => "Wallpaper",
-            Page::UniBar => "UniBar",
-            Page::Windows => "Windows",
-            Page::Overview => "Overview",
-            Page::Notifications => "Notifications",
-            Page::Power => "Power",
-            Page::TimeWeather => "Time & weather",
-            Page::Users => "Users",
-            Page::Privacy => "Privacy",
-            Page::Shortcuts => "Shortcuts",
-            Page::Apps => "Default apps",
-            Page::About => "About",
-        }
+        self.info().map(|i| i.name).unwrap_or("Tern Settings")
     }
 
     fn blurb(self) -> &'static str {
-        match self {
-            Page::System => "This computer at a glance",
-            Page::Displays => "Arrangement, resolution, refresh rate and scale",
-            Page::Input => "Keyboard layout and repeat, the mouse and the touchpad",
-            Page::Wallpaper => "The desktop and lock screen backgrounds",
-            Page::UniBar => "The bar, its items, look and search",
-            Page::Windows => "Borders, gaps, shadows and app rules",
-            Page::Overview => "The Super+Tab window overview",
-            Page::Notifications => "Toasts, do not disturb, and the volume and brightness level",
-            Page::Power => "Idle, sleep, battery and power profiles",
-            Page::TimeWeather => "Timezone, location and the weather",
-            Page::Users => "Your account, fingerprints and other users",
-            Page::Privacy => "What apps may use, and the firewall",
-            Page::Shortcuts => "Key bindings for the Tern session",
-            Page::Apps => "Which apps open your links and files",
-            Page::About => "Tern and the work it's built on",
-        }
-    }
-
-    /// The blurb cut down to one line for the sidebar (it is about 26 characters wide).
-    fn short(self) -> &'static str {
-        match self {
-            Page::System => "This computer at a glance",
-            Page::Displays => "Layout, resolution, scale",
-            Page::Input => "Keyboard, mouse, touchpad",
-            Page::Wallpaper => "Desktop and lock screen",
-            Page::UniBar => "Bar items, look and search",
-            Page::Windows => "Borders, gaps, app rules",
-            Page::Overview => "The Super+Tab overview",
-            Page::Notifications => "Toasts and do not disturb",
-            Page::Power => "Idle, sleep and battery",
-            Page::TimeWeather => "Timezone and weather",
-            Page::Users => "Accounts and fingerprints",
-            Page::Privacy => "App permissions, firewall",
-            Page::Shortcuts => "Key bindings for Tern",
-            Page::Apps => "Apps for links and files",
-            Page::About => "Tern and its credits",
-        }
+        self.info().map(|i| i.blurb).unwrap_or("")
     }
 
     fn from_arg(s: &str) -> Option<Page> {
         match s.to_lowercase().as_str() {
-            "system" | "home" | "summary" => Some(Page::System),
+            "home" | "search" => Some(Page::Home),
+            "system" | "summary" | "computer" => Some(Page::System),
             "displays" | "display" | "monitors" | "screens" => Some(Page::Displays),
             "input" | "keyboard" | "mouse" | "touchpad" | "trackpad" => Some(Page::Input),
+            "theme" | "accent" | "colour" | "color" | "icons" | "fonts" | "cursor" => Some(Page::Theme),
             "wallpaper" | "background" | "lock" => Some(Page::Wallpaper),
             "unibar" | "bar" => Some(Page::UniBar),
             "windows" | "appearance" | "niri" | "look" => Some(Page::Windows),
@@ -178,15 +160,23 @@ pub enum Message {
     AppSet(Result<String, String>),
     ShowCrates(bool),
     Open(String),
+    /// The search's text changed.
+    Search(String),
+    /// Enter in the search: open the first hit.
+    SearchSubmit,
+    /// Esc: clear the search, or go back Home.
+    Escape,
     /// UniBar's settings file may have changed elsewhere.
     Tick,
-    /// Look for a request from another `tern-settings` to open an app's rule.
+    /// Look for a request from another `tern-settings` to open a page or an app's rule.
     CheckRequest,
     Noop,
 }
 
 struct Settings {
     page: Page,
+    /// Home's search.
+    query: String,
     wall: wall::Wall,
     bar: unibar::UniBar,
     windows: look::Windows,
@@ -233,10 +223,29 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
-        (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy]))
+        let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
+        (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy, focus]))
+    }
+
+    /// What opening a page refreshes.
+    fn page_opened(&mut self, p: Page) -> Task<Message> {
+        if p == Page::Windows {
+            // the open windows may have changed
+            self.windows.rules.refresh_choices();
+        }
+        if p != Page::Shortcuts {
+            self.keys.update(keys::Msg::Cancel);
+        }
+        match p {
+            // memory, battery and uptime move on: read them again
+            Page::System | Page::Home => load_system(),
+            Page::Displays => self.displays.refresh(),
+            Page::Privacy => self.privacy.refresh(),
+            _ => Task::none(),
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -244,23 +253,40 @@ impl Settings {
             Message::SystemInfo(i) => self.system = Some(i),
             Message::Displays(m) => return self.displays.update(m),
             Message::Page(p) => {
+                let changed = self.page != p;
                 self.page = p;
-                if p == Page::Windows {
-                    // the open windows may have changed
-                    self.windows.rules.refresh_choices();
+                let mut tasks = vec![];
+                if changed {
+                    // a new page starts at its top
+                    tasks.push(iced::widget::operation::snap_to(CONTENT_ID, iced::widget::scrollable::RelativeOffset::START));
                 }
-                if p != Page::Shortcuts {
-                    self.keys.update(keys::Msg::Cancel);
+                if p == Page::Home {
+                    tasks.push(iced::widget::operation::focus(home::SEARCH_ID));
+                } else {
+                    self.query.clear();
                 }
-                if p == Page::System {
-                    // memory, battery and uptime move on: read them again
-                    return load_system();
+                return Task::batch(tasks).chain(self.page_opened(p));
+            }
+            Message::Search(q) => {
+                self.query = q;
+                if self.page != Page::Home && !self.query.trim().is_empty() {
+                    // typed in a page's bar: the hits show on Home
+                    self.page = Page::Home;
+                    return Task::batch([iced::widget::operation::snap_to(CONTENT_ID, iced::widget::scrollable::RelativeOffset::START), iced::widget::operation::focus(home::SEARCH_ID)]);
                 }
-                if p == Page::Displays {
-                    return self.displays.refresh();
+            }
+            Message::SearchSubmit => {
+                if let Some(h) = home::hits(&self.query).first() {
+                    return self.update(Message::Page(home::page_of(h)));
                 }
-                if p == Page::Privacy {
-                    return self.privacy.refresh();
+            }
+            Message::Escape => {
+                if self.page == Page::Users && self.users.close_dialog() {
+                    // just the dialog
+                } else if !self.query.is_empty() {
+                    self.query.clear();
+                } else if self.page != Page::Home {
+                    return self.update(Message::Page(Page::Home));
                 }
             }
             Message::Look(m) => self.windows.update(m),
@@ -331,6 +357,13 @@ impl Settings {
                         return self.open_rule(app);
                     }
                 }
+                // another `tern-settings PAGE`, as from UniBar's search
+                if let Ok(page) = std::fs::read_to_string(page_request_path()) {
+                    let _ = std::fs::remove_file(page_request_path());
+                    if let Some(p) = Page::from_arg(page.trim()) {
+                        return self.update(Message::Page(p));
+                    }
+                }
             }
             Message::Tick => {
                 self.timeweather.tick();
@@ -355,6 +388,7 @@ impl Settings {
 
     fn subscription(&self) -> Subscription<Message> {
         let tick = Subscription::batch([
+            self.users.subscription(),
             iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Tick),
             iced::time::every(std::time::Duration::from_millis(300)).map(|_| Message::CheckRequest),
         ]);
@@ -365,7 +399,11 @@ impl Settings {
             tick
         };
         if !self.keys.capturing() {
-            return tick;
+            let esc = iced::keyboard::listen().filter_map(|e| match e {
+                iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. } => Some(Message::Escape),
+                _ => None,
+            });
+            return Subscription::batch([tick, esc]);
         }
         // catching the keys for a shortcut
         let keys = iced::keyboard::listen().filter_map(|e| match e {
@@ -373,66 +411,6 @@ impl Settings {
             _ => None,
         });
         Subscription::batch([tick, keys])
-    }
-
-    fn sidebar(&self) -> El {
-        // the title is its own item: the System summary, where Tern Settings opens
-        let home = self.page == Page::System;
-        let title = button(
-            row![
-                iced::widget::image(LOGO.clone()).width(40).height(40),
-                column![text("Tern").size(22).font(ui::mono()).color(ui::accent()), text("Settings · System").size(ui::SIZE - 1.0).color(if home { ui::TEXT } else { ui::DIM })].spacing(1),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([10, 10])
-        .on_press(Message::Page(Page::System))
-        .style(move |_, st| button::Style {
-            background: Some(
-                if home {
-                    Color { a: 0.14, ..ui::accent() }
-                } else if matches!(st, button::Status::Hovered) {
-                    ui::SURFACE
-                } else {
-                    Color::TRANSPARENT
-                }
-                .into(),
-            ),
-            border: Border { color: if home { Color { a: 0.5, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 12.0.into() },
-            ..Default::default()
-        });
-        let mut list = column![container(title).padding(iced::Padding { top: 0.0, right: 0.0, bottom: 14.0, left: 0.0 })].spacing(4);
-        for p in Page::ALL {
-            let chosen = self.page == p;
-            list = list.push(
-                button(column![text(p.name()).color(if chosen { ui::TEXT } else { ui::DIM }), text(p.short()).size(ui::SIZE - 2.0).color(ui::DIM).wrapping(iced::widget::text::Wrapping::None)].spacing(2).clip(true))
-                    .width(Length::Fill)
-                    .padding([9, 12])
-                    .on_press(Message::Page(p))
-                    .style(move |_, st| button::Style {
-                        background: Some(
-                            if chosen {
-                                Color { a: 0.14, ..ui::accent() }
-                            } else if matches!(st, button::Status::Hovered) {
-                                ui::SURFACE
-                            } else {
-                                Color::TRANSPARENT
-                            }
-                            .into(),
-                        ),
-                        border: Border { color: if chosen { Color { a: 0.5, ..ui::accent() } } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
-                        ..Default::default()
-                    }),
-            );
-        }
-        container(list)
-            .width(230)
-            .height(Length::Fill)
-            .padding(16)
-            .style(|_| container::Style { background: Some(ui::SIDEBAR.into()), border: Border { color: ui::LINE, width: 0.0, radius: 0.0.into() }, ..Default::default() })
-            .into()
     }
 
     fn view_apps(&self) -> El {
@@ -561,8 +539,72 @@ impl Settings {
         body.push(ui::card(crates)).into()
     }
 
+    /// The drawing at the top of the page: this computer on System, else the page's diagram.
+    fn hero(&self) -> El {
+        let drawing: El = if self.page == Page::System {
+            iced::widget::canvas(laptop::Laptop { spec: laptop::Spec::of(&self.system) }).width(Length::Fill).height(laptop::HEIGHT).into()
+        } else {
+            iced::widget::canvas(hero::Hero { page: self.page, data: self.hero_data() }).width(Length::Fill).height(hero::HEIGHT).into()
+        };
+        container(drawing)
+            .padding([12, 16])
+            .width(Length::Fill)
+            .style(|_| container::Style { background: Some(ui::SIDEBAR.into()), border: Border { color: ui::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
+            .into()
+    }
+
+    /// What the page's drawing shows.
+    fn hero_data(&self) -> hero::Data {
+        let c = &self.bar.cfg;
+        let l = &self.windows.look;
+        let items = c.items();
+        let ((lock, off, sleep), on_battery) = self.power.idle_now();
+        let (name, fingers, others) = self.users.summary();
+        let accent = ui::accent();
+        let hex = |v: f32| (v * 255.0).round() as u8;
+        hero::Data {
+            displays: self.system.as_ref().map(|i| i.displays.clone()).unwrap_or_default(),
+            battery: self.system.as_ref().and_then(|i| i.battery.clone()),
+            idle: (lock, off, sleep),
+            on_battery,
+            layout: self.input.layout().to_string(),
+            touchpad: self.input.has_touchpad(),
+            accent_hex: format!("#{:02x}{:02x}{:02x}", hex(accent.r), hex(accent.g), hex(accent.b)),
+            icons: c.icons.name().to_string(),
+            font: if c.font.is_empty() { "Default".into() } else { c.font.clone() },
+            mono_font: if c.mono_font.is_empty() { "Default".into() } else { c.mono_font.clone() },
+            cursor: (if l.cursor_theme.is_empty() { "System".into() } else { l.cursor_theme.clone() }, l.cursor_size),
+            items: items.iter().filter(|i| i.show).map(|i| i.item.name().to_string()).collect(),
+            hidden: items.iter().filter(|i| !i.show).count(),
+            bar_top: c.bar_position == config::BarPosition::Top,
+            gaps: l.gaps,
+            radius: l.corner_radius,
+            ring: l.focus_ring.on.then_some(l.focus_ring.width),
+            border: l.border.on.then_some(l.border.width),
+            shadow: l.shadow.on,
+            dnd: c.notify_dnd,
+            osd: c.osd,
+            name,
+            fingers,
+            others,
+            firewall: self.privacy.firewall_on(),
+            apps: ["web", "mail", "files", "images", "pdf"]
+                .iter()
+                .filter_map(|k| {
+                    let kind = apps::KINDS.iter().find(|x| x.key == *k)?;
+                    let app = self.apps.as_ref().and_then(|a| a.current.get(k).cloned().flatten()).map(|a| a.name).unwrap_or_default();
+                    Some((kind.title.to_string(), app))
+                })
+                .collect(),
+            zone: self.timeweather.zone().to_string(),
+            clock_24h: c.clock_24h,
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let body: El = match self.page {
+            Page::Home => home::view(&self.query, &self.system),
+            Page::Theme => column![self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
             Page::System => system::view(&self.system),
             Page::Displays => self.displays.view(),
             Page::Input => self.input.view(),
@@ -579,12 +621,13 @@ impl Settings {
             Page::Apps => self.view_apps(),
             Page::About => self.view_about(),
         };
-        let header = column![
-            text(self.page.name()).size(22).color(ui::TEXT),
-            text(self.page.blurb()).color(ui::DIM),
-        ]
-        .spacing(4);
-        let content = scrollable(container(column![header, body].spacing(18).max_width(820)).padding([24, 28]).center_x(Length::Fill))
+        let inner = if self.page == Page::Home {
+            column![body].max_width(1000)
+        } else {
+            let header = column![text(self.page.name()).size(22).color(ui::TEXT), text(self.page.blurb()).color(ui::DIM)].spacing(4);
+            column![self.hero(), header, body].spacing(18).max_width(820)
+        };
+        let content = scrollable(container(inner).padding([24, 28]).center_x(Length::Fill))
             .id(CONTENT_ID)
             .height(Length::Fill)
             .style(|_, _| scrollable::Style {
@@ -607,8 +650,13 @@ impl Settings {
                     icon: ui::DIM,
                 },
             });
-        let page = row![self.sidebar(), container(content).width(Length::Fill).height(Length::Fill).style(|_| container::background(ui::PANEL))];
+        let content = container(content).width(Length::Fill).height(Length::Fill).style(|_| container::background(ui::PANEL));
+        let page: El = if self.page == Page::Home { content.into() } else { column![home::top_bar(self.page, &self.query), content].into() };
         // letting go anywhere ends a drag of UniBar's items (leaving the window too)
+        let page: El = match self.users.dialog().filter(|_| self.page == Page::Users) {
+            Some(d) => finger_dialog::over(page, d),
+            None => page,
+        };
         let mut page = mouse_area(page);
         if self.bar.dragging() {
             page = page.on_release(Message::Bar(unibar::Msg::DragEnd)).on_exit(Message::Bar(unibar::Msg::DragEnd)).interaction(iced::mouse::Interaction::Grabbing);
@@ -625,6 +673,11 @@ fn request_path() -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("tern-settings-rule")
 }
 
+/// Where `tern-settings PAGE` leaves the page for the copy already open.
+fn page_request_path() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("tern-settings-page")
+}
+
 /// If Tern Settings is already open, focus it (on niri) and say so.
 fn focus_running() -> bool {
     let Ok(out) = std::process::Command::new("niri").args(["msg", "-j", "windows"]).output() else { return false };
@@ -639,7 +692,7 @@ fn focus_running() -> bool {
 fn main() -> iced::Result {
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
-        println!("usage: tern-settings [system|displays|wallpaper|unibar|windows|overview|notifications|power|time|users|privacy|shortcuts|apps|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
+        println!("usage: tern-settings [home|system|displays|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
         return Ok(());
     }
     if arg.as_deref() == Some("--privacy-prompts") {
@@ -664,7 +717,8 @@ fn main() -> iced::Result {
         }
         return Ok(());
     }
-    let page = arg.as_deref().and_then(Page::from_arg).unwrap_or(Page::System);
+    let asked = arg.as_deref().and_then(Page::from_arg);
+    let page = asked.unwrap_or(Page::Home);
     // `windows --rule APP`: open on that app's window rule
     let args: Vec<String> = std::env::args().collect();
     let rule = args.iter().position(|a| a == "--rule").and_then(|i| args.get(i + 1)).filter(|a| !a.is_empty()).cloned();
@@ -673,9 +727,14 @@ fn main() -> iced::Result {
         // for the copy that's open, if one is (it looks for this)
         let _ = std::fs::write(request_path(), r);
     }
+    if let Some(p) = asked.filter(|_| rule.is_none()) {
+        // for the copy that's open, if one is
+        let _ = std::fs::write(page_request_path(), p.arg());
+    }
     if focus_running() {
         return Ok(());
     }
+    let _ = std::fs::remove_file(page_request_path());
     if rule.is_some() {
         // none open: this one opens on it
         let _ = std::fs::remove_file(request_path());

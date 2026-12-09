@@ -152,6 +152,13 @@ fn main() -> std::process::ExitCode {
         unsafe { std::env::set_var("vk_wsi_force_bgra8_unorm_first", "true") };
     }
     theme::apply(&config::Config::load());
+    // UniBar on every monitor, or (set so) just on the main one
+    let target = bar_target(&config::Config::load());
+    let start_mode = match target.clone() {
+        Some(name) => StartMode::TargetScreen(name),
+        None => StartMode::AllScreens,
+    };
+    let _ = BAR_TARGET.set(target);
     let result = daemon(Shell::new, || "tern-shell".to_string(), Shell::update, Shell::view)
         .subscription(Shell::subscription)
         .style(Shell::style)
@@ -163,7 +170,7 @@ fn main() -> std::process::ExitCode {
                 anchor: config::Config::load().bar_anchor(),
                 layer: Layer::Top,
                 keyboard_interactivity: KeyboardInteractivity::None,
-                start_mode: StartMode::AllScreens,
+                start_mode,
                 ..Default::default()
             },
             default_text_size: theme::SIZE.into(),
@@ -176,6 +183,32 @@ fn main() -> std::process::ExitCode {
             eprintln!("tern-shell: {e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// The monitor UniBar was started on when it's on just the main one (`None`: on all of them).
+static BAR_TARGET: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Where UniBar goes: `None` for every monitor, else the main one's connector. Without niri's
+/// list, every monitor.
+fn bar_target(cfg: &config::Config) -> Option<String> {
+    if cfg.bar_monitors != config::BarMonitors::Main {
+        return None;
+    }
+    config::main_monitor(&cfg.main_monitor, &niri::screens_now())
+}
+
+/// UniBar can't move between monitors once it's up, so it starts again in place (same process,
+/// so systemd and the session don't notice) when where it belongs changes.
+fn restart_in_place() {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let argv0 = args.next().map(PathBuf::from);
+    // the path it was started by (an updated install replaces the file /proc/self/exe names)
+    let exe = argv0.filter(|p| p.components().count() > 1 && p.exists()).or_else(|| std::env::current_exe().ok().filter(|p| p.exists()));
+    if let Some(exe) = exe {
+        let e = std::process::Command::new(exe).args(args).exec();
+        eprintln!("tern-shell: couldn't restart: {e}");
     }
 }
 
@@ -222,6 +255,12 @@ struct Shell {
     /// The output's workspaces and its size, for the previews down the overview's left edge.
     sw_spaces: Vec<niri::Workspace>,
     sw_output: Option<(f32, f32)>,
+    /// The monitors in the order they sit, for grouping the workspaces.
+    sw_screens: Vec<niri::Screen>,
+    /// With an overview on each monitor: the one it opened on (keys and the side panel), and
+    /// the surfaces on the others, by output.
+    sw_main_output: Option<String>,
+    sw_extra: Vec<(window::Id, String)>,
     /// The preview under the pointer, and how far each is slid out (0 half hidden, 1 out).
     sw_ws_hover: Option<u64>,
     sw_ws_slide: HashMap<u64, f32>,
@@ -252,7 +291,8 @@ struct Shell {
     sw_cols: std::cell::Cell<usize>,
     /// Where the first window picture in the grid starts, down from the overview's top (set
     /// while laying the grid out), to line the workspace previews up with it.
-    sw_grid_top: std::cell::Cell<f32>,
+    /// By the output the overview surface is on ("" for the one showing everything).
+    sw_grid_top: std::cell::RefCell<HashMap<String, f32>>,
     /// The grid's area as last drawn, while it fits without scrolling (cards' places are worked
     /// out from it, to move the rest into the space a closed window leaves).
     sw_grid_size: std::cell::Cell<Option<iced::Size>>,
@@ -674,22 +714,28 @@ fn ease_out(t: f32) -> f32 {
 #[derive(Debug, Clone)]
 enum Slot {
     Ws(niri::Workspace),
-    /// Standing in for a second workspace when niri has only one.
-    Blank(usize),
-    /// Add one (or drop a window on it to put it on a new one).
-    Plus(usize),
+    /// Standing in for a workspace when niri lists none on the output.
+    Blank(usize, String),
+    /// Add one after the first `n` on the output (or drop a window on it to put it on a new one).
+    Plus(usize, String),
 }
 
 impl Slot {
-    /// An id for hover and sliding: the workspace's, else one no workspace has.
+    /// An id for hover and sliding: the workspace's, else one no workspace has (one per output).
     fn key(&self) -> u64 {
+        // a small number per output name
+        let tag = |o: &str| o.bytes().fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)) % 10_000 * 100;
         match self {
             Slot::Ws(w) => w.id,
-            Slot::Blank(i) => u64::MAX - 1 - *i as u64,
-            Slot::Plus(_) => u64::MAX,
+            Slot::Blank(i, o) => u64::MAX - tag(o) - 1 - *i as u64,
+            Slot::Plus(_, o) => u64::MAX - tag(o),
         }
     }
 }
+
+/// Space between one monitor's workspaces and the next's in the overview, and its name's height.
+const GROUP_GAP: f32 = 22.0;
+const GROUP_LABEL: f32 = 20.0;
 
 /// The "+" is this much the height of a workspace preview.
 const PLUS_H: f32 = 0.45;
@@ -712,6 +758,14 @@ const WS_SLIDE: Duration = Duration::from_millis(160);
 
 /// Pair niri's windows with the overview's by app and title (each used once), as both see the
 /// same windows.
+/// The workspaces the bar shows as dots: all but niri's spare, the empty unnamed one it keeps
+/// last, unless you're on it. So one workspace shows one dot until a second has something on
+/// it (or Tern keeps one you added, which it names).
+fn bar_workspaces(all: &[toplevels::Workspace]) -> Vec<&toplevels::Workspace> {
+    let spare = all.last().filter(|w| !w.active && !w.name.starts_with(niri::NAME_PREFIX) && all.len() > 1);
+    all.iter().filter(|w| !spare.is_some_and(|s| std::ptr::eq(*w, s))).collect()
+}
+
 fn match_placed(list: &[Window], placed: Vec<niri::Placed>) -> HashMap<u32, niri::Placed> {
     let mut left: Vec<Option<niri::Placed>> = placed.into_iter().map(Some).collect();
     let mut out = HashMap::new();
@@ -1175,6 +1229,7 @@ impl Shell {
             fd: if self.config.search_files && self.fd.0.eq_ignore_ascii_case(self.query.trim()) { &self.fd.1 } else { &[] },
             running_limit: self.config.running_limit as usize,
             run_prefix: self.config.run_prefix(),
+            settings: self.config.search_settings,
         };
         self.results = search::query(&self.query, &src);
         self.selected = self.selected.min(self.results.len().saturating_sub(1));
@@ -1907,7 +1962,8 @@ impl Shell {
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
                     return Task::none();
                 }
-                if self.overlay != Some(id) && self.switcher != Some(id) && !menu && !self.bars.contains(&id) {
+                let extra = self.sw_extra.iter().any(|(e, _)| *e == id);
+                if self.overlay != Some(id) && self.switcher != Some(id) && !extra && !menu && !self.bars.contains(&id) {
                     self.bars.push(id);
                 }
                 if self.switcher == Some(id) && self.sw_open_at.is_some() {
@@ -2002,6 +2058,7 @@ impl Shell {
                     self.drives_menu = None;
                 }
                 self.bars.retain(|b| *b != id);
+                self.sw_extra.retain(|(e, _)| *e != id);
             }
             Message::Query(q) => {
                 // typing goes back to the results
@@ -2255,10 +2312,16 @@ impl Shell {
                     self.sw_place = match_placed(&self.sw_list, snap.windows);
                     self.sw_spaces = snap.workspaces;
                     self.sw_output = snap.output;
+                    self.sw_screens = snap.screens;
+                    if self.sw_main_output.is_none() {
+                        self.sw_main_output = snap.focused;
+                        self.sw_keep_active_only();
+                    }
                     if self.sw_open_at.is_some() {
                         self.sw_placed = true;
                         self.sw_start_anim();
                     }
+                    return self.sw_open_extra();
                 }
             }
             Message::SwDragStart(i) => {
@@ -2287,11 +2350,11 @@ impl Shell {
                 let ws = match slot {
                     Slot::Ws(w) => w.id,
                     // a new workspace after the ones before it
-                    Slot::Blank(n) | Slot::Plus(n) => {
+                    Slot::Blank(n, output) | Slot::Plus(n, output) => {
                         let Some(id) = self.sw_place.get(&d.win).map(|pl| pl.id) else { return Task::none() };
                         return Task::perform(
                             async move {
-                                niri::move_to_new_workspace(id, n).await;
+                                niri::move_to_new_workspace(id, &output, n).await;
                                 tokio::time::sleep(Duration::from_millis(150)).await;
                                 niri::snapshot().await
                             },
@@ -2356,11 +2419,11 @@ impl Shell {
             }
             Message::SwWsClick(key) => {
                 let slot = self.sw_slots().into_iter().find(|s| s.key() == key);
-                if let Some(Slot::Blank(n) | Slot::Plus(n)) = slot {
-                    // one more workspace; the overview stays open
+                if let Some(Slot::Blank(n, output) | Slot::Plus(n, output)) = slot.clone() {
+                    // one more workspace on that monitor; the overview stays open
                     return Task::perform(
                         async move {
-                            niri::ensure_workspaces(n + 1).await;
+                            niri::ensure_workspaces(&output, n + 1).await;
                             niri::snapshot().await
                         },
                         Message::SwitcherPlaced,
@@ -2742,6 +2805,16 @@ impl Shell {
                 tasks.push(weather);
                 tasks.push(wall);
                 tasks.push(self.update(Message::ConfigCheckBar));
+                // on just the main monitor: start again on it when that changes (set, or plugged
+                // in or out); and on all of them again when set back
+                let now = BAR_TARGET.get().cloned().flatten();
+                if self.config.bar_monitors == config::BarMonitors::Main || now.is_some() {
+                    let want = bar_target(&self.config);
+                    let known = self.config.bar_monitors != config::BarMonitors::Main || want.is_some();
+                    if known && want != now && self.switcher.is_none() && self.overlay.is_none() {
+                        restart_in_place();
+                    }
+                }
                 return Task::batch(tasks);
             }
             Message::ConfigCheckBar => {
@@ -3238,6 +3311,7 @@ impl Shell {
             namespace: Some("tern-switcher".into()),
         });
         self.switcher = Some(id);
+        self.sw_main_output = None;
         self.sw_place.clear();
         self.sw_opened = false;
         self.sw_placed = false;
@@ -3366,10 +3440,83 @@ impl Shell {
         if let Some(c) = &self.capture {
             c.stop();
         }
-        match self.switcher.take() {
-            Some(id) => Task::done(Message::RemoveWindow(id)),
-            None => Task::none(),
+        let extra = std::mem::take(&mut self.sw_extra).into_iter().map(|(id, _)| Task::done(Message::RemoveWindow(id)));
+        let main = self.switcher.take().map(|id| Task::done(Message::RemoveWindow(id)));
+        Task::batch(main.into_iter().chain(extra))
+    }
+
+    /// An overview on each monitor: once niri has said which monitors there are and which one
+    /// it opened on, one on each of the others (pointer only: the keys stay with the first).
+    fn sw_open_extra(&mut self) -> Task<Message> {
+        if !self.sw_per_monitor() || !self.sw_extra.is_empty() || self.sw_leaving.is_some() {
+            return Task::none();
         }
+        let Some(main) = self.sw_main_output.clone() else { return Task::none() };
+        let names: Vec<String> = self.sw_screens.iter().map(|s| s.name.clone()).filter(|n| *n != main).collect();
+        let mut tasks = Vec::new();
+        for name in names {
+            let (id, open) = Message::layershell_open(NewLayerShellSettings {
+                size: Some((0, 0)),
+                layer: Layer::Overlay,
+                anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                exclusive_zone: Some(0),
+                margin: None,
+                keyboard_interactivity: KeyboardInteractivity::None,
+                output_option: OutputOption::OutputName(name.clone()),
+                events_transparent: false,
+                namespace: Some("tern-switcher".into()),
+            });
+            self.sw_extra.push((id, name));
+            tasks.push(open);
+        }
+        Task::batch(tasks)
+    }
+
+    /// Set to show just the monitor you're using: once niri has said where the windows are,
+    /// drop the ones on other monitors (keeping the one selected, if it stays).
+    fn sw_keep_active_only(&mut self) {
+        if self.config.overview_monitors != config::OverviewMonitors::Active || self.sw_screens.len() < 2 || self.sw_main_output.is_none() {
+            return;
+        }
+        let sel = self.sw_list.get(self.sw_sel).map(|w| w.id);
+        let main = self.sw_main_output.clone();
+        let keep: Vec<bool> = self.sw_list.iter().map(|w| self.sw_output_of(w).is_none_or(|o| Some(o) == main.as_deref())).collect();
+        let mut keep = keep.into_iter();
+        self.sw_list.retain(|_| keep.next().unwrap_or(true));
+        let n = self.sw_list.len();
+        self.sw_sel = match sel.and_then(|id| self.sw_list.iter().position(|w| w.id == id)) {
+            Some(i) => i,
+            // the one before this (the first is the window you're in)
+            None => usize::from(n > 1),
+        };
+    }
+
+    /// The workspaces the first overview shows: just its monitor's unless it shows everything.
+    fn sw_main_workspaces(&self) -> Option<String> {
+        if self.config.overview_monitors == config::OverviewMonitors::All || self.sw_screens.len() < 2 { None } else { self.sw_main_output.clone() }
+    }
+
+    /// Each monitor shows its own windows (set, and more than one monitor).
+    fn sw_per_monitor(&self) -> bool {
+        self.config.overview_monitors == config::OverviewMonitors::Each && self.sw_screens.len() > 1
+    }
+
+    /// The output a window is on, as niri last said.
+    fn sw_output_of(&self, w: &Window) -> Option<&str> {
+        let ws = self.sw_place.get(&w.id)?.workspace?;
+        self.sw_spaces.iter().find(|s| s.id == ws).map(|s| s.output.as_str())
+    }
+
+    /// The overview surface that shows a window: its own monitor's with an overview on each
+    /// monitor, else (and for windows niri hasn't placed) the first one, as `None`.
+    fn sw_surface_of(&self, w: &Window) -> Option<&str> {
+        let o = self.sw_output_of(w)?;
+        self.sw_extra.iter().any(|(_, e)| e == o).then_some(o)
+    }
+
+    /// The windows (as places in the list) shown on the surface for `on` (`None`: the first).
+    fn sw_shown(&self, on: Option<&str>) -> Vec<usize> {
+        (0..self.sw_list.len()).filter(|&i| self.sw_surface_of(&self.sw_list[i]) == on).collect()
     }
 
     /// Work out the overview's wallpaper again, in the background, keeping the decoded picture
@@ -3412,7 +3559,9 @@ impl Shell {
         } else if Some(id) == self.overlay {
             self.view_search()
         } else if Some(id) == self.switcher {
-            self.view_switcher()
+            self.view_switcher(None)
+        } else if let Some((_, o)) = self.sw_extra.iter().find(|(e, _)| *e == id) {
+            self.view_switcher(Some(o.clone()))
         } else if Some(id) == self.power_menu {
             self.view_power()
         } else if Some(id) == self.volume_menu {
@@ -3467,7 +3616,7 @@ impl Shell {
             let element: Option<Element<'_, Message>> = match it.item {
                 BarItem::Workspaces if it.show && !self.workspaces.is_empty() => {
                     let mut dots = row![].spacing(6).align_y(Alignment::Center);
-                    for ws in &self.workspaces {
+                    for ws in bar_workspaces(&self.workspaces) {
                         let (w, color) = if ws.active { (18.0, theme::accent()) } else if ws.urgent { (8.0, theme::ACCENT2) } else { (8.0, theme::LINE) };
                         dots = dots.push(
                             mouse_area(container(Space::new()).width(w).height(8).style(move |_| container::Style {
@@ -3486,7 +3635,12 @@ impl Shell {
                         if it.text {
                             r = r.push(text("Search apps, windows, files").size(ts).color(theme::DIM));
                         }
-                        mouse_area(r).on_press(Message::OpenSearch(String::new())).interaction(iced::mouse::Interaction::Text).into()
+                        // an accent outline, so it reads as a search field
+                        let field = container(r).padding([1.0, if it.text { 10.0 } else { 6.0 }]).style(|_| container::Style {
+                            border: Border { color: theme::accent(), width: 1.0, radius: 6.0.into() },
+                            ..Default::default()
+                        });
+                        mouse_area(field).on_press(Message::OpenSearch(String::new())).interaction(iced::mouse::Interaction::Text).into()
                     } else {
                         Space::new().into()
                     };
@@ -3589,8 +3743,9 @@ impl Shell {
             match it.item {
                 BarItem::Search => return Some(x),
                 BarItem::Workspaces if it.show && !self.workspaces.is_empty() => {
-                    let n = self.workspaces.len() as f32;
-                    x += self.workspaces.iter().map(|ws| if ws.active { 18.0 } else { 8.0 }).sum::<f32>() + 6.0 * (n - 1.0) + ITEM_GAP;
+                    let shown = bar_workspaces(&self.workspaces);
+                    let n = shown.len() as f32;
+                    x += shown.iter().map(|ws| if ws.active { 18.0 } else { 8.0 }).sum::<f32>() + 6.0 * (n - 1.0) + ITEM_GAP;
                 }
                 BarItem::Workspaces => {}
                 _ if !it.show => {}
@@ -3687,7 +3842,7 @@ impl Shell {
     /// The search field's glyph (⌕, or the run prefix when the query starts with it) and input.
     fn search_input(&self, size: f32) -> Element<'_, Message> {
         let prefix = self.config.run_prefix();
-        let placeholder = format!("Search apps, windows, files and actions.   {prefix} runs a command");
+        let placeholder = format!("Search apps, windows, files, actions and settings.   {prefix} runs a command");
         let glyph = if self.query.trim_start().starts_with(prefix) { prefix.to_string() } else { "⌕".to_string() };
         let input = text_input(&placeholder, &self.query)
             .id(INPUT_ID)
@@ -3800,7 +3955,13 @@ impl Shell {
 }
 
 impl Shell {
-    fn view_switcher(&self) -> Element<'_, Message> {
+    /// The overview: on the monitor it opened on (`on` is `None`), or with an overview on each
+    /// monitor, on another (just its windows and workspaces, without the side panel).
+    fn view_switcher(&self, on: Option<String>) -> Element<'_, Message> {
+        let main = on.is_none();
+        let shown = self.sw_shown(on.as_deref());
+        // the workspaces: every monitor's, or with one on each, this one's
+        let output = if main { self.sw_main_workspaces() } else { on.clone() };
         // waiting to zoom out of the windows: show nothing yet, so the first frame is them
         if self.sw_open_at.is_some() && self.sw_anim_at.is_none() && self.sw_leaving.is_none() {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
@@ -3839,14 +4000,16 @@ impl Shell {
         };
 
         // Left: the windows, as big as the space allows; the side panel has the rest
-        let grid = responsive(move |size| self.switcher_grid(size));
+        let key = on.clone().unwrap_or_default();
+        let ids = shown.clone();
+        let grid = responsive(move |size| self.switcher_grid(size, &ids, &key, main));
         let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-        let windows = match self.sw_list.len() {
+        let windows = match shown.len() {
             0 => "No Open Windows".to_string(),
             n => plural(n, "Window", "Windows"),
         };
         // the workspaces numbered down the left edge (not the + for a new one)
-        let spaces = self.sw_slots().iter().filter(|s| !matches!(s, Slot::Plus(_))).count();
+        let spaces = self.sw_groups(output.as_deref()).iter().flat_map(|(_, sl)| sl).filter(|s| !matches!(s, Slot::Plus(..))).count();
         let label = |t: String, c: Color| text(t).font(theme::mono()).size(theme::SIZE - 1.0).color(fade(c));
         let mut counts = row![].spacing(10).align_y(Alignment::Center);
         if spaces > 0 {
@@ -3865,81 +4028,148 @@ impl Shell {
             });
         let left = container(column![heading, grid].spacing(SW_HEAD_GAP))
             // room on the left for the half of each workspace preview that shows
-            .padding(iced::Padding { top: SW_TOP, left: if self.sw_spaces.is_empty() { 40.0 } else { WS_W / 2.0 + 28.0 }, right: 28.0, bottom: 24.0 })
-            .width(Length::FillPortion(100 - self.panel_width()))
+            .padding(iced::Padding { top: SW_TOP, left: if self.sw_spaces.is_empty() { 40.0 } else { WS_W / 2.0 + 28.0 }, right: if main { 28.0 } else { 40.0 }, bottom: 24.0 })
+            .width(if main { Length::FillPortion(100 - self.panel_width()) } else { Length::Fill })
             .height(Length::Fill);
 
-        // the side panel slides in from the right
-        let panel = iced::widget::float(self.pane_view()).translate(move |b, _| iced::Vector::new(b.width * (1.0 - p), 0.0));
-        let strip = responsive(move |size| self.ws_strip(size, p));
-        mouse_area(stack![scrim, row![left, panel], strip, self.drag_ghost()]).on_move(Message::SwPointer).on_release(Message::SwRelease).into()
+        // the side panel slides in from the right (just on the first monitor)
+        let body: Element<'_, Message> = if main {
+            let panel = iced::widget::float(self.pane_view()).translate(move |b, _| iced::Vector::new(b.width * (1.0 - p), 0.0));
+            row![left, panel].into()
+        } else {
+            left.into()
+        };
+        let key = on.clone().unwrap_or_default();
+        let strip = responsive(move |size| self.ws_strip(size, p, output.as_deref(), &key));
+        // the dragged card follows the pointer on the monitor it came from
+        let ghost = match self.sw_drag {
+            Some(d) if shown.contains(&d.idx) => self.drag_ghost(),
+            _ => Space::new().into(),
+        };
+        mouse_area(stack![scrim, body, strip, ghost]).on_move(Message::SwPointer).on_release(Message::SwRelease).into()
     }
 
     /// The workspace previews down the left edge, in order: niri's workspaces (at least two,
     /// with niri's spare or a blank standing in), then a "+" to add one.
-    fn sw_slots(&self) -> Vec<Slot> {
+    /// Each monitor (left to right) with its workspaces and its "+": just the first workspace
+    /// until you add or fill another; niri's spare hides behind the + unless you're on it.
+    /// Without niri's list of monitors, one group of every workspace.
+    /// `only`: just that output's.
+    fn sw_groups(&self, only: Option<&str>) -> Vec<(Option<niri::Screen>, Vec<Slot>)> {
         if self.sw_spaces.is_empty() {
             return Vec::new();
         }
-        let spare = niri::spare(&self.sw_spaces).cloned();
-        let mut out: Vec<Slot> = self.sw_spaces.iter().filter(|w| Some(w.id) != spare.as_ref().map(|s| s.id)).cloned().map(Slot::Ws).collect();
-        let mut spare = spare;
-        while out.len() < 2 {
-            out.push(match spare.take() {
-                Some(w) => Slot::Ws(w),
-                None => Slot::Blank(out.len()),
-            });
-        }
-        out.push(Slot::Plus(out.len()));
-        out
+        let screens: Vec<Option<niri::Screen>> = if self.sw_screens.is_empty() {
+            vec![None]
+        } else {
+            self.sw_screens.iter().filter(|s| only.is_none_or(|o| s.name == o)).cloned().map(Some).collect()
+        };
+        screens
+            .into_iter()
+            .filter_map(|screen| {
+                let spaces: Vec<niri::Workspace> = match &screen {
+                    Some(sc) => niri::on(&self.sw_spaces, &sc.name),
+                    None => self.sw_spaces.clone(),
+                };
+                let output = screen.as_ref().map(|sc| sc.name.clone()).or_else(|| spaces.first().map(|w| w.output.clone()))?;
+                let spare = niri::spare(&spaces).filter(|w| !w.active).map(|w| w.id);
+                let mut out: Vec<Slot> = spaces.iter().filter(|w| Some(w.id) != spare).cloned().map(Slot::Ws).collect();
+                if out.is_empty() {
+                    out.push(match niri::spare(&spaces) {
+                        Some(w) => Slot::Ws(w.clone()),
+                        None => Slot::Blank(0, output.clone()),
+                    });
+                }
+                out.push(Slot::Plus(out.len(), output));
+                Some((screen, out))
+            })
+            .collect()
+    }
+
+    /// Every monitor's slots, one after another.
+    fn sw_slots(&self) -> Vec<Slot> {
+        self.sw_groups(None).into_iter().flat_map(|(_, slots)| slots).collect()
     }
 
     /// The workspaces down the left edge, half hidden; one slides out under the pointer, and all
     /// do while a window is dragged, to drop it on one.
-    fn ws_strip(&self, size: iced::Size, p: f32) -> Element<'_, Message> {
-        let slots = self.sw_slots();
-        if slots.is_empty() {
+    fn ws_strip(&self, size: iced::Size, p: f32, only: Option<&str>, key: &str) -> Element<'_, Message> {
+        let groups = self.sw_groups(only);
+        if groups.is_empty() {
             return Space::new().into();
         }
-        let n = slots.len() - 1;
-        let (ow, oh) = self.sw_output.filter(|(w, h)| *w > 0.0 && *h > 0.0).unwrap_or((size.width, size.height));
+        // several monitors: each group under its monitor's name, a gap between
+        let named = self.sw_screens.len() > 1;
         const GAP: f32 = 12.0;
-        // the screen's shape (the "+" shorter), smaller if they wouldn't all fit top to bottom
+        let shape = |screen: &Option<niri::Screen>| -> (f32, f32) {
+            screen.as_ref().map(|s| s.size).filter(|(w, h)| *w > 0.0 && *h > 0.0).or(self.sw_output.filter(|(w, h)| *w > 0.0 && *h > 0.0)).unwrap_or((size.width, size.height))
+        };
+        // the screen's shape (the "+" shorter), all smaller if they wouldn't fit top to bottom
         let mut w = WS_W;
-        let mut h = w * oh / ow;
         // level with the tops of the window pictures in the grid (laid out just before this)
-        let top = self.sw_grid_top.get().max(SW_TOP);
+        let top = self.sw_grid_top.borrow().get(key).copied().unwrap_or(0.0).max(SW_TOP);
         let room = size.height - top - 24.0;
-        let tall = (n as f32 + PLUS_H) * h + n as f32 * GAP;
-        if tall > room && room > 0.0 {
-            let k = (room - n as f32 * GAP) / ((n as f32 + PLUS_H) * h);
-            w *= k.max(0.3);
-            h *= k.max(0.3);
+        let fixed: f32 = groups.iter().map(|(_, sl)| (sl.len() - 1) as f32 * GAP + if named { GROUP_LABEL } else { 0.0 }).sum::<f32>() + GROUP_GAP * (groups.len() - 1) as f32;
+        let scaled: f32 = groups
+            .iter()
+            .map(|(sc, sl)| {
+                let (ow, oh) = shape(sc);
+                ((sl.len() - 1) as f32 + PLUS_H) * w * oh / ow
+            })
+            .sum();
+        if fixed + scaled > room && room > fixed {
+            w *= ((room - fixed) / scaled).max(0.3);
         }
         let dragging = self.sw_drag.is_some_and(|d| d.moved);
         let mut layers = iced::widget::Stack::new().width(Length::Fill).height(Length::Fill);
         let mut y = top;
-        for slot in &slots {
-            let key = slot.key();
-            let s = self.sw_ws_slide.get(&key).copied().unwrap_or(0.0);
-            let s = s * s * (3.0 - 2.0 * s);
-            // half hidden past the edge; slid out, a little in from it; and in from off the
-            // screen as the overview opens
-            let x = -w / 2.0 + (w / 2.0 + 16.0) * s - (w / 2.0 + 20.0) * (1.0 - p);
-            let drop = dragging && self.sw_ws_hover == Some(key);
-            let sh = if matches!(slot, Slot::Plus(_)) { h * PLUS_H } else { h };
-            // its hover area reaches back past the screen's edge whether it's in or out, so a
-            // pointer pressed against the edge doesn't slide it out from under itself and back
-            let lead = w / 2.0 + 20.0;
-            layers = layers.push(iced::widget::pin(self.ws_preview(slot, w, sh, lead, drop, p)).x(x - lead).y(y));
-            y += sh + GAP;
+        for (gi, (screen, slots)) in groups.iter().enumerate() {
+            if gi > 0 {
+                y += GROUP_GAP;
+            }
+            let (ow, oh) = shape(screen);
+            let h = w * oh / ow;
+            if named {
+                let sc = screen.clone().unwrap_or_default();
+                // the monitor's name at the group's top left, sliding in with the overview
+                let label = row![
+                    text(sc.label).size(theme::SIZE - 1.0).color(Color { a: p, ..theme::TEXT }),
+                    text(sc.name).font(theme::mono()).size(theme::SIZE - 3.0).color(Color { a: p, ..theme::DIM }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+                let label = container(label).padding([2, 8]).style(move |_| container::Style {
+                    background: Some(Color { a: 0.85 * p, ..theme::PANEL }.into()),
+                    border: Border { color: Color { a: p, ..theme::LINE }, width: 1.0, radius: 6.0.into() },
+                    ..Default::default()
+                });
+                layers = layers.push(iced::widget::pin(label).x(12.0 - 40.0 * (1.0 - p)).y(y - 2.0));
+                y += GROUP_LABEL;
+            }
+            for slot in slots {
+                let key = slot.key();
+                let s = self.sw_ws_slide.get(&key).copied().unwrap_or(0.0);
+                let s = s * s * (3.0 - 2.0 * s);
+                // half hidden past the edge; slid out, a little in from it; and in from off the
+                // screen as the overview opens
+                let x = -w / 2.0 + (w / 2.0 + 16.0) * s - (w / 2.0 + 20.0) * (1.0 - p);
+                let drop = dragging && self.sw_ws_hover == Some(key);
+                let sh = if matches!(slot, Slot::Plus(..)) { h * PLUS_H } else { h };
+                // its hover area reaches back past the screen's edge whether it's in or out, so a
+                // pointer pressed against the edge doesn't slide it out from under itself and back
+                let lead = w / 2.0 + 20.0;
+                layers = layers.push(iced::widget::pin(self.ws_preview(slot, w, sh, lead, drop, p, (ow, oh))).x(x - lead).y(y));
+                y += sh + GAP;
+            }
+            y -= GAP;
         }
         layers.into()
     }
 
     /// One workspace in miniature: its columns of windows as niri lays them out, scaled to fit;
     /// or the "+" for a new one.
-    fn ws_preview(&self, slot: &Slot, w: f32, h: f32, lead: f32, drop: bool, p: f32) -> Element<'_, Message> {
+    #[allow(clippy::too_many_arguments)]
+    fn ws_preview(&self, slot: &Slot, w: f32, h: f32, lead: f32, drop: bool, p: f32, screen: (f32, f32)) -> Element<'_, Message> {
         let key = slot.key();
         let ws = match slot {
             Slot::Ws(ws) => Some(ws),
@@ -3947,7 +4177,7 @@ impl Shell {
         };
         let ws_id = ws.map(|w| w.id);
         let active = ws.is_some_and(|w| w.active);
-        let plus = matches!(slot, Slot::Plus(_));
+        let plus = matches!(slot, Slot::Plus(..));
         let tiles: Element<'_, Message> = if plus {
             // in the half that shows while it's tucked away
             row![
@@ -3956,7 +4186,7 @@ impl Shell {
             ]
             .into()
         } else {
-            self.ws_tiles(ws_id, w, h)
+            self.ws_tiles(ws_id, w, h, screen)
         };
         // its number (or name) where it shows while half hidden: the top right; and a − to take
         // away an extra empty one
@@ -3978,7 +4208,7 @@ impl Shell {
         if !plus {
             let label = match slot {
                 Slot::Ws(ws) => ws.label(),
-                Slot::Blank(i) | Slot::Plus(i) => (i + 1).to_string(),
+                Slot::Blank(i, _) | Slot::Plus(i, _) => (i + 1).to_string(),
             };
             corner = corner.push(container(text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(if active { theme::PANEL } else { theme::TEXT })).padding([1, 6]).style(move |_| container::Style {
                 background: Some(if active { theme::accent() } else { Color { a: 0.85, ..theme::PANEL } }.into()),
@@ -4009,8 +4239,8 @@ impl Shell {
     }
 
     /// A workspace's windows in miniature, by column as niri lays them out.
-    fn ws_tiles(&self, ws_id: Option<u64>, w: f32, h: f32) -> Element<'_, Message> {
-        let (ow, oh) = self.sw_output.unwrap_or((w, h));
+    fn ws_tiles(&self, ws_id: Option<u64>, w: f32, h: f32, screen: (f32, f32)) -> Element<'_, Message> {
+        let (ow, oh) = screen;
         // its windows by column, top to bottom (untiled ones after)
         let mut wins: Vec<(u32, &niri::Placed)> = self.sw_list.iter().filter_map(|t| self.sw_place.get(&t.id).filter(|pl| ws_id.is_some() && pl.workspace == ws_id).map(|pl| (t.id, pl))).collect();
         wins.sort_by_key(|(_, pl)| pl.cell.unwrap_or((usize::MAX, 0)));
@@ -4062,12 +4292,11 @@ impl Shell {
         tiles.into()
     }
 
-    /// An extra workspace that is empty can be taken away (the first two always stay).
+    /// An extra workspace that is empty can be taken away (each monitor's first always stays).
     fn sw_slot_removable(&self, slot: &Slot) -> bool {
-        match slot {
-            Slot::Ws(ws) => ws.empty && Some(ws.id) != niri::spare(&self.sw_spaces).map(|s| s.id) && self.sw_slots().iter().position(|s| s.key() == ws.id).is_some_and(|i| i >= 2),
-            _ => false,
-        }
+        let Slot::Ws(ws) = slot else { return false };
+        let mine = niri::on(&self.sw_spaces, &ws.output);
+        ws.empty && Some(ws.id) != niri::spare(&mine).map(|s| s.id) && mine.first().is_some_and(|f| f.id != ws.id)
     }
 
     /// The window being dragged, small, under the pointer.
@@ -4088,13 +4317,19 @@ impl Shell {
         iced::widget::pin(ghost).x(self.sw_cursor.x - gw / 2.0).y(self.sw_cursor.y - gh / 2.0).into()
     }
 
-    fn switcher_grid(&self, size: iced::Size) -> Element<'_, Message> {
-        let n = self.sw_list.len();
+    /// The cards of the windows at `ids` in the list; `main`: the surface with the keys.
+    fn switcher_grid(&self, size: iced::Size, ids: &[usize], key: &str, main: bool) -> Element<'_, Message> {
+        let n = ids.len();
         let aspect = self.sw_aspect();
         let rects = switcher_rects(n, size, aspect);
-        self.sw_grid_size.set(rects.is_some().then_some(size));
+        // only the first surface's grid when it shows every window: the slide after a close
+        // works out the cards' places from it
+        if main {
+            self.sw_grid_size.set((rects.is_some() && n == self.sw_list.len()).then_some(size));
+        }
         if n == 0 {
-            return self.sw_with_fading(Space::new().width(Length::Fill).height(Length::Fill).into());
+            let empty = Space::new().width(Length::Fill).height(Length::Fill).into();
+            return if main { self.sw_with_fading(empty) } else { empty };
         }
         let (cols, pw, ph) = switcher_layout(n, size.width, size.height, aspect);
         // pictures at the cards' size (a little over, to stay sharp on scaled screens)
@@ -4102,15 +4337,17 @@ impl Shell {
             c.fit(pw * 1.5, ph * 1.5);
         }
         let p = self.sw_progress();
-        self.sw_cols.set(cols);
+        if main {
+            self.sw_cols.set(cols);
+        }
         let mut grid = column![].spacing(SW_GAP).align_x(Alignment::Center).width(Length::Fill);
-        for (r, chunk) in self.sw_list.chunks(cols).enumerate() {
+        for (r, chunk) in ids.chunks(cols).enumerate() {
             let mut line = row![].spacing(SW_GAP);
-            for (c, w) in chunk.iter().enumerate() {
-                let i = r * cols + c;
+            for (c, &i) in chunk.iter().enumerate() {
+                let w = &self.sw_list[i];
                 let card = self.window_card(i, w, pw, ph, p);
                 // sliding into its place after a window was closed (not while zooming)
-                let now = rects.as_ref().and_then(|rs| rs.get(i)).filter(|_| p >= 1.0).and_then(|&to| Some((to, self.sw_reflow_rect(w.id, to)?)));
+                let now = rects.as_ref().and_then(|rs| rs.get(r * cols + c)).filter(|_| p >= 1.0).and_then(|&to| Some((to, self.sw_reflow_rect(w.id, to)?)));
                 line = line.push(match now {
                     Some((to, at)) => {
                         let shift = iced::Vector::new(at.center_x() - to.center_x(), at.center_y() - to.center_y());
@@ -4126,12 +4363,13 @@ impl Shell {
         // the grid's area starts under the top padding and the heading (its line, then the
         // gap); then the centring, then the card's own padding
         let area_top = SW_TOP + (theme::SIZE - 1.0) * 1.3 + 2.0 * (SW_PILL_Y + 1.0) + SW_HEAD_GAP;
-        self.sw_grid_top.set(area_top + ((size.height - used) / 2.0).max(0.0) + SW_CARD_PAD);
+        self.sw_grid_top.borrow_mut().insert(key.to_string(), area_top + ((size.height - used) / 2.0).max(0.0) + SW_CARD_PAD);
         if used > size.height + 1.0 {
             scrollable(grid).height(Length::Fill).into()
         } else {
             // centred in the space, top to bottom
-            self.sw_with_fading(container(grid).center_y(Length::Fill).width(Length::Fill).into())
+            let grid = container(grid).center_y(Length::Fill).width(Length::Fill).into();
+            if main { self.sw_with_fading(grid) } else { grid }
         }
     }
 
@@ -4174,8 +4412,14 @@ impl Shell {
         // the screen's layer starts under UniBar when the bar is at the top
         let off = if self.config.bar_position == config::BarPosition::Top { theme::bar_height() as f32 } else { 0.0 };
         let picked = self.sw_leaving.is_some() && self.sw_picked == Some(w.id);
+        // niri gives places on each monitor: zoom from one only on the monitor it's drawn on
+        let here = match self.sw_surface_of(w) {
+            Some(o) => Some(o),
+            None => self.sw_main_output.as_deref(),
+        };
+        let local = self.sw_output_of(w).is_none_or(|o| Some(o) == here);
         let target = match place {
-            Some(pl) if pl.pos.is_some() => pl.pos.map(|(x, y)| (Some((x, y - off)), pl.size)),
+            Some(pl) if pl.pos.is_some() && local => pl.pos.map(|(x, y)| (Some((x, y - off)), pl.size)),
             Some(pl) if picked => Some((None, pl.size)),
             _ => None,
         };
@@ -6188,7 +6432,7 @@ mod switcher_tests {
     use super::*;
 
     fn ws(id: u64, idx: u8, name: Option<&str>, empty: bool) -> niri::Workspace {
-        niri::Workspace { id, idx, name: name.map(Into::into), active: idx == 1, empty }
+        niri::Workspace { id, idx, output: String::new(), name: name.map(Into::into), active: idx == 1, empty }
     }
 
     fn keys(sh: &Shell) -> Vec<String> {
@@ -6196,25 +6440,96 @@ mod switcher_tests {
             .iter()
             .map(|s| match s {
                 Slot::Ws(w) => format!("w{}", w.id),
-                Slot::Blank(i) => format!("blank{i}"),
-                Slot::Plus(i) => format!("plus{i}"),
+                Slot::Blank(i, o) => format!("blank{i}{o}"),
+                Slot::Plus(i, o) => format!("plus{i}{o}"),
             })
             .collect()
     }
 
     #[test]
-    fn always_two_workspaces_then_plus() {
+    fn one_workspace_until_you_add_one_then_plus() {
         let mut sh = Shell::default();
         assert!(sh.sw_slots().is_empty(), "no niri, no previews");
-        // one in use and niri's spare: the spare stands in as the second
+        // one in use and niri's spare: just the one, and the +
         sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, None, true)];
-        assert_eq!(keys(&sh), ["w1", "w2", "plus2"]);
-        // only the spare: it's the first, and a blank the second
+        assert_eq!(keys(&sh), ["w1", "plus1"]);
+        // only the spare: it's the first
         sh.sw_spaces = vec![ws(1, 1, None, true)];
-        assert_eq!(keys(&sh), ["w1", "blank1", "plus2"]);
+        assert_eq!(keys(&sh), ["w1", "plus1"]);
+        // on the spare: it shows
+        sh.sw_spaces = vec![niri::Workspace { active: false, ..ws(1, 1, None, false) }, niri::Workspace { active: true, ..ws(2, 2, None, true) }];
+        assert_eq!(keys(&sh), ["w1", "w2", "plus2"]);
         // three in use: the spare hides behind the +
         sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, None, false), ws(3, 3, None, false), ws(4, 4, None, true)];
         assert_eq!(keys(&sh), ["w1", "w2", "w3", "plus3"]);
+    }
+
+    /// Two monitors, a window on each and one niri doesn't place; the overview opened on eDP-1.
+    fn two_monitors(mode: config::OverviewMonitors) -> Shell {
+        let mut sh = Shell::default();
+        sh.config.overview_monitors = mode;
+        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0) };
+        sh.sw_screens = vec![screen("eDP-1", 0), screen("DP-2", 1920)];
+        sh.sw_spaces = vec![niri::Workspace { output: "eDP-1".into(), ..ws(1, 1, None, false) }, niri::Workspace { output: "DP-2".into(), ..ws(2, 1, None, false) }];
+        let w = |id: u32| Window { id, title: String::new(), app_id: "app".into(), activated: false };
+        sh.sw_list = vec![w(10), w(20), w(30)];
+        let at = |id: u64, ws: u64| niri::Placed { id, workspace: Some(ws), ..Default::default() };
+        sh.sw_place = [(10, at(10, 1)), (20, at(20, 2))].into_iter().collect();
+        sh.sw_main_output = Some("eDP-1".into());
+        sh.sw_sel = 1;
+        sh
+    }
+
+    #[test]
+    fn overview_on_each_monitor_shows_its_own_windows() {
+        let mut sh = two_monitors(config::OverviewMonitors::Each);
+        sh.sw_extra = vec![(window::Id::unique(), "DP-2".into())];
+        // the first has its own and the one niri doesn't place; DP-2's has its own
+        assert_eq!(sh.sw_shown(None), [0, 2]);
+        assert_eq!(sh.sw_shown(Some("DP-2")), [1]);
+        assert_eq!(sh.sw_main_workspaces().as_deref(), Some("eDP-1"));
+        // all on one: everything, every monitor's workspaces
+        let sh = two_monitors(config::OverviewMonitors::All);
+        assert_eq!(sh.sw_shown(None), [0, 1, 2]);
+        assert_eq!(sh.sw_main_workspaces(), None);
+    }
+
+    #[test]
+    fn overview_on_the_active_monitor_only_drops_the_others() {
+        let mut sh = two_monitors(config::OverviewMonitors::Active);
+        sh.sw_keep_active_only();
+        assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [10, 30]);
+        // the selected window went with DP-2: the one before this instead
+        assert_eq!(sh.sw_sel, 1);
+        assert!(sh.sw_extra.is_empty() && sh.sw_open_extra().units() == 0);
+        assert_eq!(sh.sw_main_workspaces().as_deref(), Some("eDP-1"));
+    }
+
+    #[test]
+    fn each_monitor_has_its_own_workspaces() {
+        let mut sh = Shell::default();
+        let on = |o: &str, w: niri::Workspace| niri::Workspace { output: o.into(), ..w };
+        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0) };
+        sh.sw_screens = vec![screen("eDP-1", 0), screen("DP-2", 1920)];
+        sh.sw_spaces = vec![
+            on("eDP-1", ws(1, 1, None, false)),
+            on("eDP-1", ws(2, 2, None, true)),
+            on("DP-2", niri::Workspace { active: false, ..ws(3, 1, None, false) }),
+            on("DP-2", ws(4, 2, Some("tern-4"), true)),
+            on("DP-2", ws(5, 3, None, true)),
+        ];
+        let groups = sh.sw_groups(None);
+        let names: Vec<(String, Vec<u64>)> = groups.iter().map(|(sc, sl)| (sc.as_ref().unwrap().name.clone(), sl.iter().map(|s| s.key()).collect())).collect();
+        // left to right; each with its first, what you added, and its own +
+        assert_eq!(names[0].0, "eDP-1");
+        assert_eq!(names[0].1[..1], [1]);
+        assert_eq!(names[1].0, "DP-2");
+        assert_eq!(names[1].1[..2], [3, 4]);
+        assert!(matches!(groups[1].1.last(), Some(Slot::Plus(2, o)) if o == "DP-2"));
+        assert_ne!(groups[0].1.last().unwrap().key(), groups[1].1.last().unwrap().key(), "each + is its own");
+        // the empty one you added on DP-2 can go; each monitor's first can't
+        let removable: Vec<u64> = sh.sw_slots().iter().filter(|s| sh.sw_slot_removable(s)).map(|s| s.key()).collect();
+        assert_eq!(removable, [4]);
     }
 
     #[test]
@@ -6223,8 +6538,8 @@ mod switcher_tests {
         sh.sw_spaces = vec![ws(1, 1, None, false), ws(2, 2, Some("tern-2"), true), ws(3, 3, Some("tern-3"), true), ws(4, 4, Some("tern-4"), false), ws(5, 5, None, true)];
         let slots = sh.sw_slots();
         let removable: Vec<u64> = slots.iter().filter(|s| sh.sw_slot_removable(s)).map(|s| s.key()).collect();
-        // 2 is empty but one of the first two; 4 has windows; 5 is niri's spare (behind the +)
-        assert_eq!(removable, [3]);
+        // 2 and 3 are empty ones you added; 4 has windows; 5 is niri's spare (behind the +)
+        assert_eq!(removable, [2, 3]);
         assert_eq!(slots[1].clone().key(), 2);
         if let Slot::Ws(w) = &slots[1] {
             assert_eq!(w.label(), "2", "Tern's names show as numbers");
@@ -6304,3 +6619,35 @@ mod switcher_tests {
         assert_eq!(sh.sw_list.iter().map(|w| w.id).collect::<Vec<_>>(), [1]);
     }
 }
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    #[test]
+    fn main_monitor_is_the_picked_one_else_the_biggest() {
+        let screens = vec![("eDP-1".to_string(), 1920.0 * 1080.0), ("DP-2".to_string(), 2560.0 * 1440.0)];
+        assert_eq!(config::main_monitor("", &screens).as_deref(), Some("DP-2"));
+        assert_eq!(config::main_monitor("eDP-1", &screens).as_deref(), Some("eDP-1"));
+        // picked but unplugged: the biggest of the rest
+        assert_eq!(config::main_monitor("HDMI-A-1", &screens).as_deref(), Some("DP-2"));
+        assert_eq!(config::main_monitor("", &[]), None);
+    }
+
+    #[test]
+    fn bar_hides_niris_spare_workspace() {
+        let ws = |name: &str, active: bool| toplevels::Workspace { key: 0, name: name.into(), active, urgent: false };
+        let names = |all: &[toplevels::Workspace]| bar_workspaces(all).iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+        // one workspace in use, and niri's spare after it: one dot
+        assert_eq!(names(&[ws("1", true), ws("2", false)]), ["1"]);
+        // on the spare: both
+        assert_eq!(names(&[ws("1", false), ws("2", true)]), ["1", "2"]);
+        // a second with windows on it pushes the spare to third
+        assert_eq!(names(&[ws("1", true), ws("2", false), ws("3", false)]), ["1", "2"]);
+        // one Tern keeps (named) stays, even last
+        assert_eq!(names(&[ws("1", true), ws("tern-7", false)]), ["1", "tern-7"]);
+        // only one: always shown
+        assert_eq!(names(&[ws("1", false)]), ["1"]);
+    }
+}
+

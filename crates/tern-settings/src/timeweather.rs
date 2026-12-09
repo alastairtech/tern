@@ -58,6 +58,10 @@ fn preview(cfg: &Settings) -> Task<Message> {
 }
 
 impl TimeWeather {
+    pub fn zone(&self) -> &str {
+        self.current_zone.as_deref().unwrap_or("")
+    }
+
     pub fn new() -> (TimeWeather, Task<Message>) {
         let cfg = Settings::load();
         let task = preview(&cfg);

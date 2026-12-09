@@ -466,6 +466,14 @@ pub struct InputPage {
 }
 
 impl InputPage {
+    pub fn layout(&self) -> &str {
+        &self.input.layout
+    }
+
+    pub fn has_touchpad(&self) -> bool {
+        self.touchpad
+    }
+
     pub fn new() -> InputPage {
         let (input, managed) = Input::load();
         let (layouts, variants) = xkb_lists();

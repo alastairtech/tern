@@ -1,0 +1,288 @@
+//! What Tern Settings holds, for finding a setting by name: its pages, grouped, and the
+//! settings on each. Tern Settings' home search and UniBar's search both read it, so a
+//! setting added to a page belongs here too.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Hardware,
+    Appearance,
+    Admin,
+}
+
+impl Group {
+    pub const ALL: [Group; 3] = [Group::Hardware, Group::Appearance, Group::Admin];
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Hardware => "Hardware",
+            Group::Appearance => "Appearance",
+            Group::Admin => "Admin",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Page {
+    /// What `tern-settings <arg>` opens it with.
+    pub arg: &'static str,
+    pub name: &'static str,
+    pub group: Group,
+    pub blurb: &'static str,
+    /// The blurb in at most 26 characters, to fit one line of Home's cards.
+    pub short: &'static str,
+    /// Other words someone might search for it by.
+    pub keys: &'static str,
+}
+
+#[derive(Debug)]
+pub struct Setting {
+    /// The page's `arg`.
+    pub page: &'static str,
+    pub name: &'static str,
+    /// The heading it sits under on the page.
+    pub section: &'static str,
+    pub keys: &'static str,
+}
+
+use Group::*;
+
+pub const PAGES: &[Page] = &[
+    Page { arg: "system", name: "This computer", group: Hardware, blurb: "Processor, memory, storage and battery at a glance", short: "This computer at a glance", keys: "system about hardware specs info cpu ram disk uptime" },
+    Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate and scale", short: "Layout, resolution, scale", keys: "monitors screens" },
+    Page { arg: "input", name: "Keyboard & mouse", group: Hardware, blurb: "Keyboard layout and repeat, the mouse and the touchpad", short: "Keyboard, mouse, touchpad", keys: "input keyboard mouse touchpad trackpad pointer" },
+    Page { arg: "power", name: "Power", group: Hardware, blurb: "Idle, sleep, battery and power profiles", short: "Idle, sleep and battery", keys: "battery sleep suspend idle" },
+    Page { arg: "theme", name: "Theme", group: Appearance, blurb: "Accent colour, icons, fonts and the cursor", short: "Accent, icons, fonts", keys: "colour color accent look icons fonts cursor" },
+    Page { arg: "wallpaper", name: "Wallpaper", group: Appearance, blurb: "The desktop and lock screen backgrounds", short: "Desktop and lock screen", keys: "background lock screen picture" },
+    Page { arg: "unibar", name: "UniBar", group: Appearance, blurb: "The bar, its items, clock and search", short: "Bar items, clock, search", keys: "bar panel taskbar" },
+    Page { arg: "windows", name: "Windows", group: Appearance, blurb: "Borders, gaps, shadows and app rules", short: "Borders, gaps, app rules", keys: "niri tiling" },
+    Page { arg: "overview", name: "Overview", group: Appearance, blurb: "The Super+Tab window overview", short: "The Super+Tab overview", keys: "switcher alt tab super" },
+    Page { arg: "notifications", name: "Notifications", group: Appearance, blurb: "Toasts, do not disturb, and the volume and brightness level", short: "Toasts, do not disturb", keys: "toasts dnd osd" },
+    Page { arg: "users", name: "Users", group: Admin, blurb: "Your account, fingerprints and other users", short: "Accounts and fingerprints", keys: "accounts password fingerprint" },
+    Page { arg: "privacy", name: "Privacy & firewall", group: Admin, blurb: "What apps may use, and the firewall", short: "App permissions, firewall", keys: "permissions firewall security" },
+    Page { arg: "shortcuts", name: "Shortcuts", group: Admin, blurb: "Key bindings for the Tern session", short: "Key bindings for Tern", keys: "keybindings keys hotkeys binds" },
+    Page { arg: "apps", name: "Default apps", group: Admin, blurb: "Which apps open your links and files", short: "Apps for links and files", keys: "default applications open with mime" },
+    Page { arg: "time", name: "Time & weather", group: Admin, blurb: "Timezone, location and the weather", short: "Timezone and weather", keys: "clock timezone location weather" },
+    Page { arg: "about", name: "About", group: Admin, blurb: "Tern and the work it's built on", short: "Tern and its credits", keys: "credits version licence" },
+];
+
+const fn s(page: &'static str, section: &'static str, name: &'static str, keys: &'static str) -> Setting {
+    Setting { page, name, section, keys }
+}
+
+pub const SETTINGS: &[Setting] = &[
+    // Displays
+    s("displays", "Arrangement", "Arrange displays", "layout position multi monitor"),
+    s("displays", "Display", "Use this display", "enable disable turn off monitor"),
+    s("displays", "Display", "Resolution", "mode size pixels"),
+    s("displays", "Display", "Refresh rate", "hz fps"),
+    s("displays", "Display", "Scale", "hidpi zoom dpi fractional"),
+    s("displays", "Display", "Rotation", "rotate portrait orientation transform"),
+    s("displays", "Display", "Mirror", "duplicate clone"),
+    s("displays", "Display", "Variable refresh rate", "vrr freesync gsync adaptive sync"),
+    // Keyboard & mouse
+    s("input", "Keyboard", "Keyboard layout", "language xkb qwerty dvorak"),
+    s("input", "Keyboard", "Caps Lock key", "capslock escape ctrl compose"),
+    s("input", "Keyboard", "Repeat delay", "key repeat"),
+    s("input", "Keyboard", "Repeat rate", "key repeat speed"),
+    s("input", "Pointer", "Pointer jumps to the focused window", "warp mouse"),
+    s("input", "Mouse", "Mouse speed", "acceleration sensitivity"),
+    s("input", "Mouse", "Left-handed", "swap buttons"),
+    s("input", "Mouse", "Natural scrolling", "reverse scroll direction"),
+    s("input", "Touchpad", "Tap to click", "trackpad tap"),
+    s("input", "Touchpad", "Tap and drag", "trackpad drag"),
+    s("input", "Touchpad", "Touchpad scrolling", "two fingers edge"),
+    s("input", "Touchpad", "Right-click", "secondary click corner"),
+    // Power
+    s("power", "When idle", "Lock after", "idle timeout away"),
+    s("power", "When idle", "Turn off displays after", "screen blank dpms"),
+    s("power", "When idle", "Suspend after", "sleep idle"),
+    s("power", "When idle", "Lock before suspend", "sleep"),
+    s("power", "Battery", "Charge limit", "battery health threshold"),
+    s("power", "Battery", "Low battery", "warning"),
+    s("power", "Battery", "Power saver when low", "battery saver"),
+    s("power", "Power profiles", "Power profile", "performance balanced power saver"),
+    // Theme
+    s("theme", "Accent colour", "Accent colour", "color highlight theme"),
+    s("theme", "Accent colour", "Custom colour", "hex accent"),
+    s("theme", "Icons", "Icon set", "lucide tabler phosphor material"),
+    s("theme", "Fonts", "Text font", "typeface"),
+    s("theme", "Fonts", "Numbers font", "monospace mono typeface"),
+    s("theme", "Cursor", "Cursor theme", "mouse pointer"),
+    s("theme", "Cursor", "Cursor size", "mouse pointer big"),
+    // Wallpaper
+    s("wallpaper", "Desktop", "Desktop background", "wallpaper picture image"),
+    s("wallpaper", "Desktop", "Slideshow folder", "shuffle change every rotate"),
+    s("wallpaper", "Effects", "Blur", "wallpaper"),
+    s("wallpaper", "Effects", "Dim", "darken wallpaper"),
+    s("wallpaper", "Lock screen", "Lock screen background", "wallpaper picture"),
+    // UniBar
+    s("unibar", "Bar", "Bar position", "top bottom edge"),
+    s("unibar", "Bar", "Bar width", "full fit"),
+    s("unibar", "Bar", "Bar on main monitor only", "multiple monitors displays screens all main primary show on"),
+    s("unibar", "Bar", "Bar background opacity", "transparent"),
+    s("unibar", "Bar", "Bar height", "size"),
+    s("unibar", "Bar", "Scale to charge limit", "battery percentage"),
+    s("unibar", "Items", "Bar items", "workspaces wifi bluetooth volume battery weather clock reorder show hide"),
+    s("unibar", "Clock", "24-hour time", "clock format"),
+    s("unibar", "Clock", "Show date", "clock"),
+    s("unibar", "Clock", "Week starts on", "calendar monday sunday"),
+    s("unibar", "Clock", "Week numbers", "calendar iso"),
+    s("unibar", "Sizes", "Bar text and icon size", "scale with bar"),
+    s("unibar", "Search", "Search position", "launcher middle"),
+    s("unibar", "Search", "Search files", "home folder fd"),
+    s("unibar", "Search", "Search Tern Settings", "settings launcher"),
+    s("unibar", "Search", "Running apps listed", "windows"),
+    s("unibar", "Search", "Run command prefix", "shell"),
+    s("unibar", "Drives", "Mount drives when plugged in", "usb sd card automount removable"),
+    // Windows
+    s("windows", "Focus ring", "Focus ring", "outline active window colour"),
+    s("windows", "Border", "Window border", "outline colour width"),
+    s("windows", "Shadow", "Window shadow", "drop shadow softness"),
+    s("windows", "Layout", "Gaps", "spacing padding"),
+    s("windows", "Layout", "Rounded corners", "radius"),
+    s("windows", "Layout", "Centre focused column", "center"),
+    s("windows", "Animations", "Animations", "motion slide fade speed"),
+    s("windows", "App rules", "App rules", "window rules opacity size float"),
+    // Overview
+    s("overview", "Super", "Tap Super for the overview", "meta windows key"),
+    s("overview", "Super+Tab", "Hold to switch", "alt tab switcher"),
+    s("overview", "Background", "Wallpaper behind the overview", "blur"),
+    s("overview", "Side panel", "Overview side panel", "gpu network graphs width opacity"),
+    s("overview", "Search", "Type to search in the overview", "launcher"),
+    s("overview", "Monitors", "Overview on each monitor", "multiple monitors displays screens per monitor each active only side panel"),
+    s("overview", "Closing windows", "Super+Q closes the selected window", "close kill"),
+    // Notifications
+    s("notifications", "Notifications", "Do not disturb", "dnd mute silence"),
+    s("notifications", "Notifications", "Notification position", "toasts corner"),
+    s("notifications", "Notifications", "Show notifications for", "timeout duration"),
+    s("notifications", "Apps", "Notifications from apps", "per app"),
+    s("notifications", "From Tern", "Wi-Fi, Bluetooth, drive and power notifications", "wifi toasts"),
+    s("notifications", "Volume and brightness", "Show volume and brightness", "osd level"),
+    // Users
+    s("users", "Your account", "Password", "change password"),
+    s("users", "Your account", "Full name", "name"),
+    s("users", "Fingerprint", "Add a finger", "fingerprint reader enrol"),
+    s("users", "Fingerprint", "Unlock with fingerprint", "lock screen sudo"),
+    s("users", "Add a user", "Add a user", "new account"),
+    s("users", "Other users", "Administrator", "sudo wheel admin"),
+    // Privacy
+    s("privacy", "Asking", "Ask with Tern", "permission prompts portal"),
+    s("privacy", "Permissions", "Camera", "webcam"),
+    s("privacy", "Permissions", "Microphone", "mic audio"),
+    s("privacy", "Permissions", "Location", "gps geolocation"),
+    s("privacy", "Permissions", "Screenshots", "screen capture"),
+    s("privacy", "Firewall", "Firewall", "ufw firewalld block incoming ports"),
+    // Shortcuts
+    s("shortcuts", "Your shortcuts", "Your shortcuts", "custom keybinding add"),
+    s("shortcuts", "Tern's shortcuts", "Tern's shortcuts", "keybindings"),
+    // Default apps
+    s("apps", "Open with", "Web browser", "default browser links"),
+    s("apps", "Open with", "Email", "mail mailto"),
+    s("apps", "Open with", "Terminal", "default terminal"),
+    s("apps", "Open with", "Text editor", "default editor"),
+    s("apps", "Open with", "Images", "photo viewer"),
+    s("apps", "Open with", "Video", "player"),
+    s("apps", "Open with", "Music", "audio player"),
+    s("apps", "Open with", "PDF documents", "pdf viewer"),
+    s("apps", "File dialogs", "File dialogs", "portal gtk kde file chooser"),
+    // Time & weather
+    s("time", "Timezone", "Timezone", "time zone clock"),
+    s("time", "Location", "Location", "city"),
+    s("time", "Weather", "Show the weather", "forecast"),
+    s("time", "Weather", "Temperature units", "celsius fahrenheit"),
+    s("time", "Weather", "Wind speed units", "km/h mph"),
+];
+
+pub fn page(arg: &str) -> Option<&'static Page> {
+    PAGES.iter().find(|p| p.arg == arg)
+}
+
+/// Higher is better; None is no match. `q` is lower case.
+pub fn score(hay: &str, q: &str) -> Option<i32> {
+    if hay.is_empty() || q.is_empty() {
+        return None;
+    }
+    let h = hay.to_lowercase();
+    if h == q {
+        return Some(100);
+    }
+    if h.starts_with(q) {
+        return Some(80);
+    }
+    let i = h.find(q)?;
+    let prev = h[..i].chars().last();
+    Some(if prev.is_some_and(|c| " -_./·&+".contains(c)) { 60 } else { 40 })
+}
+
+/// A setting (or a whole page, `setting` None) found by `search`.
+#[derive(Debug, Clone, Copy)]
+pub struct Hit {
+    pub page: &'static Page,
+    pub setting: Option<&'static Setting>,
+    pub score: i32,
+}
+
+impl Hit {
+    pub fn name(&self) -> &'static str {
+        self.setting.map(|s| s.name).unwrap_or(self.page.name)
+    }
+    /// Where it is, like "Appearance › UniBar › Clock".
+    pub fn place(&self) -> String {
+        match self.setting {
+            Some(s) if !s.section.eq_ignore_ascii_case(s.name) => format!("{} › {} › {}", self.page.group.name(), self.page.name, s.section),
+            Some(_) => format!("{} › {}", self.page.group.name(), self.page.name),
+            None => self.page.group.name().to_string(),
+        }
+    }
+}
+
+/// Pages and settings matching `query`, best first. Every word must match somewhere.
+pub fn search(query: &str) -> Vec<Hit> {
+    let q = query.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    // the whole query against the name scores best; each word must turn up somewhere
+    let rank = |name: &str, rest: &[&str]| -> Option<i32> {
+        let whole = score(name, &q).map(|s| s + 20);
+        let each: Option<i32> = words.iter().map(|w| std::iter::once(name).chain(rest.iter().copied()).enumerate().filter_map(|(i, f)| score(f, w).map(|s| s - i as i32 * 10)).max()).sum();
+        whole.into_iter().chain(each.map(|s| s / words.len() as i32)).max()
+    };
+    let mut hits: Vec<Hit> = PAGES.iter().filter_map(|p| rank(p.name, &[p.keys, p.blurb]).map(|score| Hit { page: p, setting: None, score: score + 5 })).collect();
+    for st in SETTINGS {
+        let Some(p) = page(st.page) else { continue };
+        if let Some(score) = rank(st.name, &[st.keys, st.section, p.name]) {
+            hits.push(Hit { page: p, setting: Some(st), score });
+        }
+    }
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name().len().cmp(&b.name().len())));
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorts_fit_one_line() {
+        for p in PAGES {
+            assert!(p.short.chars().count() <= 26, "{} is too long", p.short);
+        }
+    }
+
+    #[test]
+    fn every_setting_names_a_page() {
+        for s in SETTINGS {
+            assert!(page(s.page).is_some(), "{} names no page {}", s.name, s.page);
+        }
+    }
+
+    #[test]
+    fn finds_by_name_keyword_and_page() {
+        assert_eq!(search("gaps")[0].name(), "Gaps");
+        assert_eq!(search("wifi notif")[0].page.arg, "notifications");
+        assert_eq!(search("fahrenheit")[0].name(), "Temperature units");
+        assert_eq!(search("displays")[0].setting.map(|s| s.name), None);
+        assert!(search("zzzz").is_empty());
+    }
+}

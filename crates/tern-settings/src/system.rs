@@ -123,7 +123,7 @@ pub fn read() -> Info {
 }
 
 /// "15.6 GB".
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     let gb = bytes as f64 / 1e9;
     if gb >= 1000.0 { format!("{:.1} TB", gb / 1000.0) } else if gb >= 10.0 { format!("{gb:.0} GB") } else { format!("{gb:.1} GB") }
 }

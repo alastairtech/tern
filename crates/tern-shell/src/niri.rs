@@ -23,11 +23,13 @@ pub struct Placed {
     pub tile: (f32, f32),
 }
 
-/// A workspace on the output the overview is on.
+/// A workspace, on one output.
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub id: u64,
     pub idx: u8,
+    /// The output it's on ("DP-2").
+    pub output: String,
     pub name: Option<String>,
     /// The one showing on the output.
     pub active: bool,
@@ -50,9 +52,50 @@ impl Workspace {
 }
 
 impl Snapshot {
-    /// niri's own spare: the empty, unnamed workspace it always keeps last.
-    pub fn spare(&self) -> Option<&Workspace> {
-        spare(&self.workspaces)
+    /// An output's workspaces, in order.
+    pub fn on(&self, output: &str) -> Vec<Workspace> {
+        on(&self.workspaces, output)
+    }
+}
+
+/// The workspaces on one output, in order.
+pub fn on(spaces: &[Workspace], output: &str) -> Vec<Workspace> {
+    spaces.iter().filter(|w| w.output == output).cloned().collect()
+}
+
+/// Monitors in the order they sit: top to bottom where they overlap side to side (stacked),
+/// else left to right.
+fn order(a: &Screen, b: &Screen) -> std::cmp::Ordering {
+    let overlap = (a.pos.0 as f32) < b.pos.0 as f32 + b.size.0 && (b.pos.0 as f32) < a.pos.0 as f32 + a.size.0;
+    if overlap { a.pos.1.cmp(&b.pos.1).then(a.pos.0.cmp(&b.pos.0)) } else { a.pos.0.cmp(&b.pos.0).then(a.pos.1.cmp(&b.pos.1)) }
+}
+
+/// A monitor: its connector, a name to show, and its size and place in the layout.
+#[derive(Debug, Clone, Default)]
+pub struct Screen {
+    pub name: String,
+    /// "LG Ultra HD", or "Built-in display".
+    pub label: String,
+    pub size: (f32, f32),
+    pub pos: (i32, i32),
+}
+
+impl Screen {
+    fn new(o: &Output) -> Screen {
+        let builtin = ["eDP", "LVDS", "DSI"].iter().any(|p| o.name.starts_with(p));
+        // some panels report only a code ("0x0665") as their model
+        let model = o.model.trim();
+        let label = if builtin {
+            "Built-in display".to_string()
+        } else if !model.is_empty() && !model.starts_with("0x") && model != "Unknown" {
+            model.to_string()
+        } else if !o.make.trim().is_empty() && o.make != "Unknown" {
+            o.make.trim().to_string()
+        } else {
+            o.name.clone()
+        };
+        let l = o.logical.as_ref();
+        Screen { name: o.name.clone(), label, size: l.map_or((0.0, 0.0), |l| (l.width as f32, l.height as f32)), pos: l.map_or((0, 0), |l| (l.x, l.y)) }
     }
 }
 
@@ -61,12 +104,16 @@ pub fn spare(spaces: &[Workspace]) -> Option<&Workspace> {
     spaces.last().filter(|w| w.empty && w.name.is_none())
 }
 
-/// The windows, the output's workspaces in order, and the output's size.
+/// The windows, every output's workspaces (by output, in the order they sit, then in order), the
+/// outputs, and the size of the focused one.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub windows: Vec<Placed>,
     pub workspaces: Vec<Workspace>,
+    pub screens: Vec<Screen>,
     pub output: Option<(f32, f32)>,
+    /// The focused output's name.
+    pub focused: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -100,11 +147,19 @@ struct Ws {
 #[derive(Deserialize)]
 struct Output {
     name: String,
+    #[serde(default)]
+    make: String,
+    #[serde(default)]
+    model: String,
     logical: Option<Logical>,
 }
 
 #[derive(Deserialize)]
 struct Logical {
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
     width: u32,
     height: u32,
 }
@@ -120,6 +175,26 @@ async fn send(req: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&line).ok()
 }
 
+/// The monitors that are on (connector and area), asked without waiting long: for where UniBar
+/// goes, at start and once a second after.
+pub fn screens_now() -> Vec<(String, f32)> {
+    use std::io::{BufRead, Write};
+    let ask = || -> Option<Vec<(String, f32)>> {
+        let path = std::env::var_os("NIRI_SOCKET")?;
+        let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
+        sock.set_read_timeout(Some(std::time::Duration::from_millis(200))).ok()?;
+        sock.write_all(b"\"Outputs\"\n").ok()?;
+        let mut line = String::new();
+        std::io::BufReader::new(sock).read_line(&mut line).ok()?;
+        let mut v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        let outs: std::collections::HashMap<String, Output> = serde_json::from_value(v.get_mut("Ok")?.get_mut("Outputs")?.take()).ok()?;
+        let mut list: Vec<Screen> = outs.values().filter(|o| o.logical.is_some()).map(Screen::new).collect();
+        list.sort_by(order);
+        Some(list.into_iter().map(|s| (s.name, s.size.0 * s.size.1)).collect())
+    };
+    ask().unwrap_or_default()
+}
+
 /// One request by name (such as "Windows"), and its answer under that name.
 async fn request<T: DeserializeOwned>(name: &str) -> Option<T> {
     let mut v = send(&format!("\"{name}\"")).await?;
@@ -130,25 +205,29 @@ async fn request<T: DeserializeOwned>(name: &str) -> Option<T> {
 /// overview never waits on it.
 pub async fn snapshot() -> Snapshot {
     let ask = async {
-        let (wins, spaces, out) = tokio::join!(request::<Vec<Win>>("Windows"), request::<Vec<Ws>>("Workspaces"), request::<Option<Output>>("FocusedOutput"));
+        let (wins, spaces, out, outs) =
+            tokio::join!(request::<Vec<Win>>("Windows"), request::<Vec<Ws>>("Workspaces"), request::<Option<Output>>("FocusedOutput"), request::<std::collections::HashMap<String, Output>>("Outputs"));
         let (wins, spaces) = (wins?, spaces?);
         let out = out.flatten();
         let name = out.as_ref().map(|o| o.name.clone());
-        // the workspaces on the output the overview opens on, and the one showing there
-        let mut mine: Vec<Workspace> = spaces
+        // the outputs left to right (then top to bottom), and each one's workspaces in order
+        let mut screens: Vec<Screen> = outs.unwrap_or_default().values().map(Screen::new).collect();
+        screens.sort_by(order);
+        let rank = |o: &str| screens.iter().position(|s| s.name == o).unwrap_or(usize::MAX);
+        let mut all: Vec<Workspace> = spaces
             .iter()
-            .filter(|w| w.output.is_some() && w.output == name)
-            .map(|w| Workspace { id: w.id, idx: w.idx, name: w.name.clone(), active: w.is_active, empty: w.active_window_id.is_none() })
+            .filter_map(|w| Some(Workspace { id: w.id, idx: w.idx, output: w.output.clone()?, name: w.name.clone(), active: w.is_active, empty: w.active_window_id.is_none() }))
             .collect();
-        mine.sort_by_key(|w| w.idx);
-        let shown = mine.iter().find(|w| w.active).map(|w| w.id);
+        all.sort_by_key(|w| (rank(&w.output), w.idx));
+        // windows have places on the workspace showing on each output (in that output's coordinates)
+        let shown: Vec<u64> = all.iter().filter(|w| w.active).map(|w| w.id).collect();
         let windows = wins
             .into_iter()
             .filter_map(|w| {
                 let l = w.layout?;
                 let pos = l
                     .tile_pos_in_workspace_view
-                    .filter(|_| shown.is_some() && w.workspace_id == shown)
+                    .filter(|_| w.workspace_id.is_some_and(|id| shown.contains(&id)))
                     .map(|(x, y)| ((x + l.window_offset_in_tile.0) as f32, (y + l.window_offset_in_tile.1) as f32));
                 Some(Placed {
                     id: w.id,
@@ -163,7 +242,7 @@ pub async fn snapshot() -> Snapshot {
             })
             .collect();
         let output = out.and_then(|o| o.logical).map(|l| (l.width as f32, l.height as f32));
-        Some(Snapshot { windows, workspaces: mine, output })
+        Some(Snapshot { windows, workspaces: all, screens, output, focused: name })
     };
     tokio::time::timeout(std::time::Duration::from_millis(150), ask).await.ok().flatten().unwrap_or_default()
 }
@@ -173,13 +252,13 @@ pub async fn move_to_workspace(window: u64, workspace: u64) {
     send(&format!(r#"{{"Action":{{"MoveWindowToWorkspace":{{"window_id":{window},"reference":{{"Id":{workspace}}},"focus":false}}}}}}"#)).await;
 }
 
-/// Make sure the output has at least `n` workspaces besides niri's spare, by naming the spare
+/// Make sure `output` has at least `n` workspaces besides niri's spare, by naming the spare
 /// (niri then keeps it, and makes a new spare after it) until it does.
-pub async fn ensure_workspaces(n: usize) {
+pub async fn ensure_workspaces(output: &str, n: usize) {
     for _ in 0..8 {
-        let snap = snapshot().await;
-        let kept = snap.workspaces.len() - usize::from(snap.spare().is_some());
-        let Some(spare) = snap.spare().filter(|_| kept < n) else { return };
+        let mine = snapshot().await.on(output);
+        let kept = mine.len() - usize::from(spare(&mine).is_some());
+        let Some(spare) = spare(&mine).filter(|_| kept < n) else { return };
         let name = format!("{NAME_PREFIX}{}", spare.id);
         send(&format!(r#"{{"Action":{{"SetWorkspaceName":{{"name":{},"workspace":{{"Id":{}}}}}}}}}"#, serde_json::Value::String(name), spare.id)).await;
     }
@@ -187,9 +266,9 @@ pub async fn ensure_workspaces(n: usize) {
 
 /// Move a window to a new workspace placed after the first `n`: keep `n` workspaces, then move
 /// it to the spare (which niri then keeps, as it isn't empty).
-pub async fn move_to_new_workspace(window: u64, n: usize) {
-    ensure_workspaces(n).await;
-    if let Some(spare) = snapshot().await.spare() {
+pub async fn move_to_new_workspace(window: u64, output: &str, n: usize) {
+    ensure_workspaces(output, n).await;
+    if let Some(spare) = spare(&snapshot().await.on(output)) {
         move_to_workspace(window, spare.id).await;
     }
 }
@@ -210,4 +289,26 @@ pub async fn remove_workspace(ws: Workspace, then: Option<u64>) {
 /// Show a workspace.
 pub async fn focus_workspace(workspace: u64) {
     send(&format!(r#"{{"Action":{{"FocusWorkspace":{{"reference":{{"Id":{workspace}}}}}}}}}"#)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(name: &str, pos: (i32, i32), size: (f32, f32)) -> Screen {
+        Screen { name: name.into(), label: String::new(), size, pos }
+    }
+
+    #[test]
+    fn monitors_in_the_order_they_sit() {
+        let names = |mut v: Vec<Screen>| {
+            v.sort_by(order);
+            v.into_iter().map(|s| s.name).collect::<Vec<_>>()
+        };
+        // side by side: left to right
+        assert_eq!(names(vec![screen("b", (1920, 0), (2560.0, 1440.0)), screen("a", (0, 0), (1920.0, 1080.0))]), ["a", "b"]);
+        // stacked, a little off centre: top to bottom
+        assert_eq!(names(vec![screen("low", (358, 1440), (1920.0, 1080.0)), screen("top", (0, 0), (2560.0, 1440.0))]), ["top", "low"]);
+        assert_eq!(names(vec![screen("low", (0, 1440), (1920.0, 1080.0)), screen("top", (300, 0), (2560.0, 1440.0))]), ["top", "low"]);
+    }
 }

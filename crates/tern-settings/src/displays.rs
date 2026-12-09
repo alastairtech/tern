@@ -184,6 +184,39 @@ pub fn path() -> PathBuf {
 }
 
 /// The displays connected now, as niri runs them.
+/// The monitors that are on: connector, a short name ("Built-in", "LG Ultra HD") and area.
+pub fn monitors() -> Vec<(String, String, f32)> {
+    let Ok(out) = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output() else { return vec![] };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return vec![] };
+    let mut list: Vec<(String, String, f32, i64, i64)> = v
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+        .filter_map(|d| {
+            let name = d["name"].as_str()?.to_string();
+            let l = d["logical"].as_object()?;
+            let (w, h) = (l.get("width")?.as_f64()?, l.get("height")?.as_f64()?);
+            let model = d["model"].as_str().unwrap_or("").trim();
+            let make = d["make"].as_str().unwrap_or("").trim();
+            let n = name.to_lowercase();
+            // the model alone, unless it's only a code ("0x0665")
+            let label = if n.starts_with("edp") || n.starts_with("lvds") || n.starts_with("dsi") {
+                "Built-in".to_string()
+            } else if !model.is_empty() && !model.starts_with("0x") && model != "Unknown" {
+                model.to_string()
+            } else if !make.is_empty() && make != "Unknown" {
+                make.to_string()
+            } else {
+                name.clone()
+            };
+            let (x, y) = (l.get("x").and_then(|x| x.as_i64()).unwrap_or(0), l.get("y").and_then(|y| y.as_i64()).unwrap_or(0));
+            Some((name, label, (w * h) as f32, x, y))
+        })
+        .collect();
+    list.sort_by_key(|m| (m.3, m.4));
+    list.into_iter().map(|(n, l, a, _, _)| (n, l, a)).collect()
+}
+
 fn connected() -> Result<Vec<Display>, String> {
     let out = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).output().map_err(|e| format!("niri: {e}"))?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| "niri didn't list the displays (is this the Tern session?)".to_string())?;

@@ -78,6 +78,39 @@ pub fn hex(rgb: u32) -> String {
     format!("#{rgb:06x}")
 }
 
+/// Which monitors UniBar is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarMonitors {
+    #[default]
+    All,
+    /// Just the main monitor (see `main_monitor`).
+    Main,
+}
+
+/// The main monitor among those connected (connector and area in logical pixels): `pick` if
+/// it's connected, else the biggest (the first of equals).
+pub fn main_monitor(pick: &str, screens: &[(String, f32)]) -> Option<String> {
+    if let Some((n, _)) = screens.iter().find(|(n, _)| !pick.is_empty() && n == pick) {
+        return Some(n.clone());
+    }
+    screens.iter().fold(None::<&(String, f32)>, |best, s| if best.is_none_or(|b| s.1 > b.1) { Some(s) } else { best }).map(|(n, _)| n.clone())
+}
+
+/// With more than one monitor, where the overview opens and what it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewMonitors {
+    /// On the monitor you're using: every window, every monitor's workspaces, the side panel.
+    #[default]
+    All,
+    /// On every monitor, each with its own windows and workspaces; the side panel on the one
+    /// you're using.
+    Each,
+    /// Just on the monitor you're using, with just its windows and workspaces.
+    Active,
+}
+
 /// Which screen edge the bar sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -392,6 +425,8 @@ pub struct Config {
     /// ISO 8601 week numbers beside the calendar's rows.
     pub week_numbers: bool,
     pub search_files: bool,
+    /// The search finds Tern Settings' pages and settings too.
+    pub search_settings: bool,
     pub running_limit: u32,
     /// Typing this character first in the search runs the rest as a shell command.
     pub run_prefix: String,
@@ -411,6 +446,12 @@ pub struct Config {
     pub overview_type_to_search: bool,
     /// Show the desktop wallpaper behind the overview instead of the dimmed windows.
     pub switcher_wallpaper: bool,
+    /// On every monitor, or just the main one.
+    pub bar_monitors: BarMonitors,
+    /// The monitor that counts as main (its connector, "DP-2"); empty for the biggest.
+    pub main_monitor: String,
+    /// With several monitors: every window on one, each monitor its own, or just the active one.
+    pub overview_monitors: OverviewMonitors,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
     pub switcher_panel_opacity: u32,
     /// How strongly the overview's window cards are shaded in the accent colour, in percent
@@ -485,6 +526,7 @@ impl Default for Config {
             week_start: WeekStart::Monday,
             week_numbers: false,
             search_files: true,
+            search_settings: true,
             running_limit: 8,
             run_prefix: ">".into(),
             switcher_sticky: true,
@@ -494,6 +536,9 @@ impl Default for Config {
             switcher_super_q: true,
             overview_type_to_search: true,
             switcher_wallpaper: false,
+            overview_monitors: OverviewMonitors::All,
+            bar_monitors: BarMonitors::All,
+            main_monitor: String::new(),
             switcher_panel_opacity: 95,
             switcher_card_opacity: 20,
             switcher_panel_width: 40,

@@ -84,6 +84,12 @@ fn can_hibernate() -> bool {
 }
 
 impl PowerPage {
+    /// Seconds to lock, displays off and suspend for the tab shown, and whether it's battery's.
+    pub fn idle_now(&self) -> ((u32, u32, u32), bool) {
+        let i = self.cfg.idle(self.battery_tab);
+        ((i.lock, i.monitors_off, i.suspend), self.battery_tab)
+    }
+
     pub fn new() -> PowerPage {
         let has_battery = power::has_battery();
         PowerPage { cfg: Power::load(), battery_tab: has_battery && power::on_battery(), has_battery, can_hibernate: can_hibernate(), status: None }

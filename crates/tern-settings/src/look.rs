@@ -543,6 +543,28 @@ impl Windows {
             .into()
     }
 
+    /// The cursor's theme and size, for the Theme page.
+    pub fn view_cursor(&self) -> El {
+        let l = &self.look;
+        let slider = |title: &str, v: u32, r: std::ops::RangeInclusive<f32>, unit: &str, n: Num| ui::slider_row(title, v, r, unit, move |x| m(Msg::Num(n, x)), m(Msg::Save));
+        let themes: Vec<String> = std::iter::once(SYSTEM_CURSOR.to_string()).chain(self.themes.iter().cloned()).collect();
+        let cursor = ui::card(column![
+            ui::row_with(
+                "Cursor theme",
+                "Also passed on to apps started from niri",
+                ui::pick(themes, Some(if l.cursor_theme.is_empty() { SYSTEM_CURSOR.to_string() } else { l.cursor_theme.clone() }), |t| m(Msg::CursorTheme(t)), 220.0, ui::font()),
+            ),
+            ui::divider(),
+            slider("Cursor size", l.cursor_size, 16.0..=64.0, " px", Num::CursorSize),
+        ]);
+
+        let mut c = column![ui::section("CURSOR"), cursor].spacing(12);
+        if let Some(Err(e)) = &self.status {
+            c = c.push(text(e.clone()).color(ui::ERROR));
+        }
+        c.into()
+    }
+
     pub fn view(&self) -> El {
         let l = &self.look;
         let slider = |title: &str, v: u32, r: std::ops::RangeInclusive<f32>, unit: &str, n: Num| ui::slider_row(title, v, r, unit, move |x| m(Msg::Num(n, x)), m(Msg::Save));
@@ -614,17 +636,6 @@ impl Windows {
             motion = motion.push(ui::divider()).push(slider("Animation length", l.animation_length, 25.0..=300.0, " %", Num::AnimLength));
         }
 
-        let themes: Vec<String> = std::iter::once(SYSTEM_CURSOR.to_string()).chain(self.themes.iter().cloned()).collect();
-        let cursor = ui::card(column![
-            ui::row_with(
-                "Cursor theme",
-                "Also passed on to apps started from niri",
-                ui::pick(themes, Some(if l.cursor_theme.is_empty() { SYSTEM_CURSOR.to_string() } else { l.cursor_theme.clone() }), |t| m(Msg::CursorTheme(t)), 220.0, ui::font()),
-            ),
-            ui::divider(),
-            slider("Cursor size", l.cursor_size, 16.0..=64.0, " px", Num::CursorSize),
-        ]);
-
         let mut body = column![].spacing(12);
         if !self.included {
             body = body.push(text("Run tern update once so the Tern session reads these settings; until then they're saved but not used.").color(ui::ERROR));
@@ -645,8 +656,6 @@ impl Windows {
             .push(layout)
             .push(ui::section("ANIMATIONS"))
             .push(ui::card(motion))
-            .push(ui::section("CURSOR"))
-            .push(cursor)
             .push(ui::section("APP RULES"))
             .push(self.rules.view());
         match &self.status {
