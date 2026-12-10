@@ -103,11 +103,12 @@ pub const SETTINGS: &[Setting] = &[
     // Theme
     s("theme", "Accent colour", "Accent colour", "color highlight theme"),
     s("theme", "Accent colour", "Custom colour", "hex accent"),
-    s("theme", "Icons", "Icon set", "lucide tabler phosphor material"),
+    s("theme", "Icons", "Icon set", "lucide tabler phosphor material fluent mdi iconoir"),
     s("theme", "Fonts", "Text font", "typeface"),
     s("theme", "Fonts", "Numbers font", "monospace mono typeface"),
     s("theme", "Cursor", "Cursor theme", "mouse pointer"),
     s("theme", "Cursor", "Cursor size", "mouse pointer big"),
+    s("theme", "Cursor", "More cursor themes", "mouse pointer download bibata catppuccin phinger"),
     // Wallpaper
     s("wallpaper", "Desktop", "Desktop background", "wallpaper picture image"),
     s("wallpaper", "Desktop", "Slideshow folder", "shuffle change every rotate"),

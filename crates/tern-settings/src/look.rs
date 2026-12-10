@@ -238,6 +238,24 @@ impl Look {
     }
 }
 
+/// Run `tern cursors`, which downloads cursor themes into ~/.local/share/icons.
+pub fn get_cursors() -> iced::Task<Message> {
+    iced::Task::perform(
+        async {
+            tokio::task::spawn_blocking(|| {
+                let installed = tern_common::home().join(".local/bin/tern");
+                let tern = if installed.exists() { installed } else { "tern".into() };
+                let out = std::process::Command::new(tern).arg("cursors").output().map_err(|e| e.to_string())?;
+                let said = String::from_utf8_lossy(if out.status.success() { &out.stdout } else { &out.stderr }).trim().to_string();
+                if out.status.success() { Ok(said) } else { Err(said) }
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        },
+        |r| m(Msg::GotCursors(r)),
+    )
+}
+
 /// Installed cursor themes (icon themes with a cursors folder).
 fn cursor_themes() -> Vec<String> {
     let home = tern_common::home();
@@ -297,6 +315,9 @@ pub enum Msg {
     Accent(Field),
     Reset,
     Rules(crate::rules::Msg),
+    /// Download more cursor themes with `tern cursors` (started by the app, which runs it).
+    GetCursors,
+    GotCursors(Result<String, String>),
 }
 
 pub struct Windows {
@@ -310,6 +331,8 @@ pub struct Windows {
     /// The Tern session's niri config reads appearance.kdl (it does after `tern update`).
     included: bool,
     pub rules: crate::rules::Rules,
+    /// `tern cursors` is running (None), or what it said last.
+    cursor_download: Option<Option<Result<String, String>>>,
 }
 
 fn m(msg: Msg) -> Message {
@@ -321,7 +344,7 @@ const SYSTEM_CURSOR: &str = "Default";
 impl Windows {
     pub fn new() -> Windows {
         let (look, managed) = Look::load();
-        let mut w = Windows { look, managed, hex: Default::default(), themes: cursor_themes(), status: None, tern_session: niri::in_tern_session(), included: niri::includes_appearance(), rules: crate::rules::Rules::new() };
+        let mut w = Windows { look, managed, hex: Default::default(), themes: cursor_themes(), status: None, tern_session: niri::in_tern_session(), included: niri::includes_appearance(), rules: crate::rules::Rules::new(), cursor_download: None };
         w.sync_hex();
         w
     }
@@ -435,6 +458,15 @@ impl Windows {
             }
             Msg::Save => {}
             Msg::Rules(_) => return,
+            Msg::GetCursors => {
+                self.cursor_download = Some(None);
+                return;
+            }
+            Msg::GotCursors(r) => {
+                self.themes = cursor_themes();
+                self.cursor_download = Some(Some(r));
+                return;
+            }
             Msg::Hex(f, t) => {
                 self.hex.insert(f, t.clone());
                 match niri::parse_rgba(&t) {
@@ -556,6 +588,17 @@ impl Windows {
             ),
             ui::divider(),
             slider("Cursor size", l.cursor_size, 16.0..=64.0, " px", Num::CursorSize),
+            ui::divider(),
+            ui::row_with(
+                "More cursor themes",
+                match &self.cursor_download {
+                    Some(None) => "Downloading…",
+                    Some(Some(Ok(_))) => "Downloaded: they're in the list above",
+                    Some(Some(Err(_))) => "Some didn't download: try again later",
+                    None => "Bibata, phinger, Catppuccin, Nordzy and more, from their makers on GitHub",
+                },
+                ui::action("Download", (!matches!(self.cursor_download, Some(None))).then(|| m(Msg::GetCursors))),
+            ),
         ]);
 
         let mut c = column![ui::section("CURSOR"), cursor].spacing(12);

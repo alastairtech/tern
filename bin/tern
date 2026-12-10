@@ -15,6 +15,8 @@
 #                   copy in ~/.local/share/tern/niri) and use it for the
 #                   Tern session from the next login (for window pictures in the switcher)
 #   tern niri-remove  go back to the system's niri at the next login
+#   tern cursors    download more cursor themes into ~/.local/share/icons (--force fetches
+#                   them again even when they're there)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -238,6 +240,75 @@ nested() {
     kill %2 2>/dev/null || true
 }
 
+# Cursor themes that aren't in Arch's repositories, from each maker's GitHub releases, pinned to
+# a release. Each line: what it is | a theme folder it makes (there already: skipped) | archive.
+CURSOR_ARCHIVES=(
+    "Bibata (12 styles)|Bibata-Modern-Classic|https://github.com/ful1e5/Bibata_Cursor/releases/download/v2.0.7/Bibata.tar.xz"
+    "phinger (4 styles)|phinger-cursors-dark|https://github.com/phisch/phinger-cursors/releases/download/v2.2/phinger-cursors-variants.tar.bz2"
+    "BreezeX (3 styles)|BreezeX-Dark|https://github.com/ful1e5/BreezeX_Cursor/releases/download/v2.0.1/BreezeX.tar.xz"
+    "XCursor Pro (3 styles)|XCursor-Pro-Dark|https://github.com/ful1e5/XCursor-pro/releases/download/v2.0.2/xcursor-pro-all.tar.xz"
+    "macOS-style (2 styles)|macOS|https://github.com/ful1e5/apple_cursor/releases/download/v2.0.1/macOS.tar.xz"
+    "Nordzy|Nordzy-cursors|https://github.com/guillaumeboehm/Nordzy-cursors/releases/download/v2.4.0/Nordzy-cursors.tar.gz"
+    "Nordzy white|Nordzy-cursors-white|https://github.com/guillaumeboehm/Nordzy-cursors/releases/download/v2.4.0/Nordzy-cursors-white.tar.gz"
+    "Rosé Pine|BreezeX-RosePine-Linux|https://github.com/rose-pine/cursors/releases/download/v1.1.0/BreezeX-RosePine-Linux.tar.xz"
+    "Rosé Pine Dawn|BreezeX-RosePineDawn-Linux|https://github.com/rose-pine/cursors/releases/download/v1.1.0/BreezeX-RosePineDawn-Linux.tar.xz"
+)
+for c in dark light mauve blue lavender peach green; do
+    CURSOR_ARCHIVES+=("Catppuccin Mocha $c|catppuccin-mocha-$c-cursors|https://github.com/catppuccin/cursors/releases/download/v2.0.0/catppuccin-mocha-$c-cursors.zip")
+done
+
+# Download the themes above into ~/.local/share/icons. Only folders holding a cursor theme
+# (index.theme beside a cursors folder) are taken from each archive.
+get_cursors() {
+    local dest="${XDG_DATA_HOME:-$HOME/.local/share}/icons" tmp entry label check url n=0 got=0 failed=0 idx theme
+    command -v curl >/dev/null || {
+        warn "Downloading cursor themes needs curl: sudo pacman -S curl"
+        return 1
+    }
+    mkdir -p "$dest"
+    tmp=$(mktemp -d)
+    for entry in "${CURSOR_ARCHIVES[@]}"; do
+        IFS='|' read -r label check url <<<"$entry"
+        if [ "$FORCE" = 0 ] && [ -d "$dest/$check/cursors" ]; then
+            continue
+        fi
+        n=$((n + 1))
+        mkdir -p "$tmp/$n"
+        say "Downloading $label"
+        if ! curl -fsSL --retry 2 -o "$tmp/$n.archive" "$url"; then
+            warn "Couldn't download $label from $url"
+            failed=$((failed + 1))
+            continue
+        fi
+        # bsdtar (in every Arch install: pacman needs it) reads zip as well as tar
+        if command -v bsdtar >/dev/null; then
+            bsdtar -xf "$tmp/$n.archive" -C "$tmp/$n"
+        elif [[ "$url" == *.zip ]]; then
+            unzip -q "$tmp/$n.archive" -d "$tmp/$n"
+        else
+            tar -xf "$tmp/$n.archive" -C "$tmp/$n"
+        fi || {
+            warn "Couldn't unpack $label"
+            failed=$((failed + 1))
+            continue
+        }
+        while IFS= read -r idx; do
+            theme=$(dirname "$idx")
+            [ -d "$theme/cursors" ] || continue
+            rm -rf "${dest:?}/$(basename "$theme")"
+            cp -a "$theme" "$dest/"
+            got=$((got + 1))
+        done < <(find "$tmp/$n" -name index.theme -type f)
+    done
+    rm -rf "$tmp"
+    if [ "$n" = 0 ]; then
+        say "All ${#CURSOR_ARCHIVES[@]} downloadable cursor sets are already in $dest ('tern cursors --force' fetches them again)"
+    else
+        say "Added $got cursor themes to $dest. Pick one in Tern Settings, Theme"
+    fi
+    [ "$failed" = 0 ]
+}
+
 CMD="${1:-help}"
 [ $# -gt 0 ] && shift
 NO_BUILD=0 FORCE=0
@@ -331,6 +402,7 @@ niri)
     say "Installed $("$NIRI_TERN" --version). The Tern session uses it from your next login;"
     say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
     ;;
+cursors) get_cursors ;;
 niri-remove)
     rm -f "$NIRI_TERN"
     say "The Tern session uses $(command -v niri) from your next login"
@@ -343,7 +415,7 @@ status)
     echo "niri:     $(niri_bin) ($("$(niri_bin)" --version 2>/dev/null))"
     echo "shell:    $(systemctl --user is-active tern-shell.service) (service)$(shell_running && echo ', process running' || true)"
     ;;
-help | -h | --help) sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+help | -h | --help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
 *)
     warn "unknown command: $CMD"
     exit 1

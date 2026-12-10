@@ -289,6 +289,10 @@ impl Settings {
                     return self.update(Message::Page(Page::Home));
                 }
             }
+            Message::Look(look::Msg::GetCursors) => {
+                self.windows.update(look::Msg::GetCursors);
+                return look::get_cursors();
+            }
             Message::Look(m) => self.windows.update(m),
             Message::Input(m) => self.input.update(m),
             Message::Notifications(m) => {

@@ -24,6 +24,7 @@
 # TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
 # TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
 # TERN_KEYRING=1 or 0 (GNOME Keyring, unlocked at login; on unless 0),
+# TERN_LOOKS=1 or 0 (more fonts and cursor themes for the Theme page),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
 # TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options), TERN_LOG (the log file),
 # NO_COLOR=1 (plain output).
@@ -914,7 +915,7 @@ if [ "$(id -u)" -eq 0 ]; then
     pass=(-E TERN_SUBRUN=1 -E "TERM=${TERM:-linux}")
     [ -n "${COLORTERM:-}" ] && pass+=(-E "COLORTERM=$COLORTERM")
     TERN_REINSTALL="$reinstall" TERN_UNINSTALL="$uninstall"
-    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_REINSTALL TERN_UNINSTALL NO_COLOR; do
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_LOOKS TERN_REINSTALL TERN_UNINSTALL NO_COLOR; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
     echo
@@ -1282,6 +1283,35 @@ else
     todo "Flathub and the Bazaar app store"
 fi
 
+# More fonts for the Theme page's pickers (text, then numbers), and cursor themes: the
+# repositories' own, and more from their makers on GitHub (tern cursors downloads those).
+look_fonts=(
+    inter-font ttf-fira-sans ttf-roboto ttf-ubuntu-font-family adobe-source-sans-fonts cantarell-fonts
+    ttf-opensans ttf-lato ttf-atkinson-hyperlegible ttf-overpass noto-fonts noto-fonts-emoji ttf-dejavu
+    ttf-liberation ttf-jetbrains-mono ttf-fira-code ttf-roboto-mono ttf-cascadia-code
+    adobe-source-code-pro-fonts ttf-hack ttf-inconsolata ttf-anonymous-pro
+)
+look_cursors=(
+    adwaita-cursors breeze-cursors capitaine-cursors oxygen-cursors xcursor-comix xcursor-themes
+    xcursor-vanilla-dmz xcursor-vanilla-dmz-aa
+)
+missing_looks=()
+looks_offer=0
+if [ "$PACMAN" = 1 ]; then
+    for p in "${look_fonts[@]}" "${look_cursors[@]}"; do
+        pacman -Q "$p" >/dev/null 2>&1 || missing_looks+=("$p")
+    done
+    # the first set 'tern cursors' fetches, standing for the rest
+    looks_dl=0
+    [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/icons/Bibata-Modern-Classic/cursors" ] || looks_dl=1
+    if [ ${#missing_looks[@]} -gt 0 ] || [ "$looks_dl" = 1 ]; then
+        looks_offer=1
+        todo "More fonts and cursor themes"
+    else
+        ok "Extra fonts and cursor themes"
+    fi
+fi
+
 # ============================================================================================
 # The plan: one checklist
 # ============================================================================================
@@ -1346,6 +1376,9 @@ if [ "$services_offer" = 1 ]; then
 fi
 if [ "$firewall_offer" = 1 ]; then
     plan_add firewall "Firewall" "firewalld: blocks incoming connections (from the next boot)" "$(default_on "${TERN_FIREWALL:-}")"
+fi
+if [ "$looks_offer" = 1 ]; then
+    plan_add looks "Fonts and cursors" "${#look_fonts[@]} font families, and about 40 cursor themes (Bibata, phinger, Catppuccin...)" "$(default_on "${TERN_LOOKS:-}")"
 fi
 if [ "$flathub_offer" = 1 ]; then
     plan_add flathub "Flathub and Bazaar" "apps from Flathub, with an app store to browse them" 1
@@ -1504,6 +1537,16 @@ fi
 
 # --- build and install ---
 run "Building Tern (a few minutes the first time)" "$src/bin/tern" update --force
+
+# --- fonts and cursor themes ---
+if chosen looks; then
+    if [ ${#missing_looks[@]} -gt 0 ]; then
+        try "Installing ${#missing_looks[@]} font and cursor packages" pacman_s "${missing_looks[@]}"
+        [ "$RC" = 0 ] || warn "Install them later with: sudo pacman -S ${missing_looks[*]}"
+    fi
+    try "Downloading more cursor themes" "$src/bin/tern" cursors
+    [ "$RC" = 0 ] || warn "Some cursor themes didn't download. Try again later with: tern cursors"
+fi
 
 # --- the latest niri ---
 # Built into ~/.local/bin/niri-tern for the Tern session only; the system's niri stays for

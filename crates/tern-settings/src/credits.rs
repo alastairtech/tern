@@ -35,6 +35,9 @@ pub static GROUPS: &[(&str, &[Credit])] = &[
             c("Tabler Icons", "Bar icon set", "MIT", "https://tabler.io/icons"),
             c("Phosphor Icons", "Bar icon set", "MIT", "https://phosphoricons.com"),
             c("Material Symbols", "Bar icon set, and the settings gear", "Apache-2.0", "https://fonts.google.com/icons"),
+            c("Fluent UI System Icons", "Bar icon set", "MIT", "https://github.com/microsoft/fluentui-system-icons"),
+            c("Material Design Icons", "Bar icon set", "Apache-2.0", "https://pictogrammers.com/library/mdi/"),
+            c("Iconoir", "Bar icon set", "MIT", "https://iconoir.com"),
         ],
     ),
     (

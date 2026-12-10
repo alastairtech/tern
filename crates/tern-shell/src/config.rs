@@ -362,10 +362,13 @@ pub enum IconSet {
     Tabler,
     Phosphor,
     Material,
+    Fluent,
+    Mdi,
+    Iconoir,
 }
 
 impl IconSet {
-    pub const ALL: [IconSet; 4] = [IconSet::Lucide, IconSet::Tabler, IconSet::Phosphor, IconSet::Material];
+    pub const ALL: [IconSet; 7] = [IconSet::Lucide, IconSet::Tabler, IconSet::Phosphor, IconSet::Material, IconSet::Fluent, IconSet::Mdi, IconSet::Iconoir];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -373,6 +376,9 @@ impl IconSet {
             IconSet::Tabler => "Tabler",
             IconSet::Phosphor => "Phosphor",
             IconSet::Material => "Material",
+            IconSet::Fluent => "Fluent",
+            IconSet::Mdi => "MDI",
+            IconSet::Iconoir => "Iconoir",
         }
     }
 }

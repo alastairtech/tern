@@ -183,6 +183,7 @@ tern update --no-build # reinstall session files and restart
 tern restart           # restart the shell
 tern logs              # follow the shell's log
 tern nested            # a Tern session in a window, for testing
+tern cursors           # download more cursor themes (Bibata, phinger, Catppuccin...)
 tern status
 ```
 

@@ -1,5 +1,7 @@
 //! Bar status icons: one folder per set under icons/, each with its LICENSE
-//! (Lucide ISC, Tabler MIT, Phosphor MIT, Material Symbols Apache-2.0).
+//! (Lucide ISC, Tabler MIT, Phosphor MIT, Material Symbols Apache-2.0, Fluent MIT,
+//! Material Design Icons Apache-2.0, Iconoir MIT). Iconoir's weaker Wi-Fi levels and
+//! Bluetooth states are its own glyphs with arcs taken out or marks added.
 //! Shared with tern-settings, which previews the sets.
 use crate::config::IconSet;
 
@@ -87,6 +89,9 @@ static LUCIDE: Glyphs = glyphs!("lucide");
 static TABLER: Glyphs = glyphs!("tabler");
 static PHOSPHOR: Glyphs = glyphs!("phosphor");
 static MATERIAL: Glyphs = glyphs!("material");
+static FLUENT: Glyphs = glyphs!("fluent");
+static MDI: Glyphs = glyphs!("mdi");
+static ICONOIR: Glyphs = glyphs!("iconoir");
 
 pub fn of(set: IconSet) -> &'static Glyphs {
     match set {
@@ -94,6 +99,9 @@ pub fn of(set: IconSet) -> &'static Glyphs {
         IconSet::Tabler => &TABLER,
         IconSet::Phosphor => &PHOSPHOR,
         IconSet::Material => &MATERIAL,
+        IconSet::Fluent => &FLUENT,
+        IconSet::Mdi => &MDI,
+        IconSet::Iconoir => &ICONOIR,
     }
 }
 

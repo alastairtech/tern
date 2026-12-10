@@ -401,14 +401,17 @@ impl UniBar {
                 .style(ui::input_style(!hex_ok)),
         );
 
-        let mut icon_sets = row![].spacing(10);
-        for set in IconSet::ALL {
+        // four to a row, so the names stay readable
+        const PER_ROW: usize = 4;
+        let mut icon_sets = column![].spacing(10);
+        let mut set_row = row![].spacing(10);
+        for (i, set) in IconSet::ALL.into_iter().enumerate() {
             let chosen = c.icons == set;
             let g = icons::of(set);
             let glyph = move |bytes: &'static [u8]| {
                 svg(svg::Handle::from_memory(bytes)).width(18).height(18).style(move |_, _| svg::Style { color: Some(if chosen { ui::TEXT } else { ui::DIM }) })
             };
-            icon_sets = icon_sets.push(
+            set_row = set_row.push(
                 button(
                     column![
                         row![glyph(g.volume[2]), glyph(g.battery_medium), glyph(g.wifi[3])].spacing(8),
@@ -426,6 +429,17 @@ impl UniBar {
                     ..Default::default()
                 }),
             );
+            if (i + 1) % PER_ROW == 0 {
+                icon_sets = icon_sets.push(std::mem::replace(&mut set_row, row![].spacing(10)));
+            }
+        }
+        let left = IconSet::ALL.len() % PER_ROW;
+        if left > 0 {
+            // empty places keep the last row's buttons as wide as the others
+            for _ in left..PER_ROW {
+                set_row = set_row.push(Space::new().width(Length::Fill));
+            }
+            icon_sets = icon_sets.push(set_row);
         }
 
         let fonts = column![
