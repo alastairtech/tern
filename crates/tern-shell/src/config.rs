@@ -167,6 +167,8 @@ impl NotifyPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NightSchedule {
+    /// No schedule: on is warmer now, until it's turned off.
+    Manual,
     /// From sunset to sunrise where you are (the Time & weather page's place).
     Sun,
     /// From `night_light_from` to `night_light_to`.
@@ -589,7 +591,7 @@ impl Default for Config {
             osd: true,
             osd_position: OsdPosition::Bottom,
             night_light: false,
-            night_light_schedule: NightSchedule::Sun,
+            night_light_schedule: NightSchedule::Manual,
             night_light_from: "20:00".into(),
             night_light_to: "07:00".into(),
             night_light_warmth: 4000,

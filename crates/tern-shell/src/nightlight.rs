@@ -51,6 +51,11 @@ impl NightLight {
     /// place, the sun schedule falls back to the set times.
     fn args(&mut self, cfg: &Config) -> Vec<String> {
         let warm = cfg.night_light_warmth.clamp(1500, DAY_K - 100);
+        if cfg.night_light_schedule == NightSchedule::Manual {
+            // warm all day: wlsunset needs day warmer than night, so 1 K (not visible) above
+            // it, with any times
+            return ["-t", &warm.to_string(), "-T", &(warm + 1).to_string(), "-S", "06:00", "-s", "18:00"].map(String::from).to_vec();
+        }
         let mut a = vec!["-t".to_string(), warm.to_string(), "-T".into(), DAY_K.to_string()];
         let place = if cfg.night_light_schedule == NightSchedule::Sun { self.place() } else { None };
         if let Some((lat, lon)) = place {
@@ -111,6 +116,13 @@ mod tests {
         let cfg = Config { night_light: true, night_light_schedule: NightSchedule::Times, night_light_from: "21:30".into(), night_light_to: "6:45".into(), night_light_warmth: 3500, ..Config::default() };
         let a = NightLight::default().args(&cfg);
         assert_eq!(a, ["-t", "3500", "-T", "6500", "-s", "21:30", "-S", "06:45", "-d", "1200"]);
+    }
+
+    #[test]
+    fn manual_is_warm_all_day() {
+        let cfg = Config { night_light: true, night_light_schedule: NightSchedule::Manual, night_light_warmth: 3500, ..Config::default() };
+        let a = NightLight::default().args(&cfg);
+        assert_eq!(&a[..4], ["-t", "3500", "-T", "3501"]);
     }
 
     #[test]

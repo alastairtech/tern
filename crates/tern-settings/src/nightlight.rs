@@ -69,17 +69,23 @@ pub fn view(c: &Config) -> El {
         );
     }
     if c.night_light {
-        let sun = c.night_light_schedule == NightSchedule::Sun;
+        let schedule = c.night_light_schedule;
+        let sun = schedule == NightSchedule::Sun;
         let place = tern_common::weather::Settings::load().place;
-        let hint = match (sun, &place) {
-            (true, Some(p)) => format!("On at sunset, off at sunrise in {}", p.name),
-            (true, None) => "On at sunset, off at sunrise where you are".to_string(),
-            (false, _) => "On and off at the times you choose".to_string(),
+        let hint = match (schedule, &place) {
+            (NightSchedule::Manual, _) => "Warmer now, until you turn it off".to_string(),
+            (NightSchedule::Sun, Some(p)) => format!("On at sunset, off at sunrise in {}", p.name),
+            (NightSchedule::Sun, None) => "On at sunset, off at sunrise where you are".to_string(),
+            (NightSchedule::Times, _) => "On and off at the times you choose".to_string(),
         };
         card = card.push(ui::divider()).push(ui::choice(
             "Schedule",
             &hint,
-            vec![("Sunset–sunrise", sun, m(Msg::Schedule(NightSchedule::Sun))), ("Set times", !sun, m(Msg::Schedule(NightSchedule::Times)))],
+            vec![
+                ("Manual", schedule == NightSchedule::Manual, m(Msg::Schedule(NightSchedule::Manual))),
+                ("Sunset–sunrise", sun, m(Msg::Schedule(NightSchedule::Sun))),
+                ("Set times", schedule == NightSchedule::Times, m(Msg::Schedule(NightSchedule::Times))),
+            ],
         ));
         if sun && place.is_none() {
             card = card.push(ui::divider()).push(ui::row_with(
@@ -88,7 +94,7 @@ pub fn view(c: &Config) -> El {
                 ui::action("Set location", Some(Message::Page(crate::Page::TimeWeather))),
             ));
         }
-        if !sun {
+        if schedule == NightSchedule::Times {
             let pick = |now: &str, f: fn(String) -> Msg| {
                 let mut options = times();
                 let now = shown(now);

@@ -78,7 +78,7 @@ pub const SETTINGS: &[Setting] = &[
     s("displays", "Display", "Rotation", "rotate portrait orientation transform"),
     s("displays", "Display", "Mirror", "duplicate clone"),
     s("displays", "Display", "Variable refresh rate", "vrr freesync gsync adaptive sync"),
-    s("displays", "Night light", "Night light", "night shift warm blue light sunset sunrise colour temperature evening"),
+    s("displays", "Night light", "Night light", "night shift warm blue light sunset sunrise colour temperature evening manual on off"),
     // Keyboard & mouse
     s("input", "Keyboard", "Keyboard layout", "language xkb qwerty dvorak"),
     s("input", "Keyboard", "Caps Lock key", "capslock escape ctrl compose"),

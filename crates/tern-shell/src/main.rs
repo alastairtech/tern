@@ -4890,6 +4890,7 @@ impl Shell {
         let place = self.weather_cfg.place.as_ref().map(|p| p.name.clone());
         let night_sub = match (c.night_light, c.night_light_schedule, &place) {
             (false, _, _) => "Off".to_string(),
+            (true, config::NightSchedule::Manual, _) => "On".to_string(),
             (true, config::NightSchedule::Sun, Some(_)) => "Sunset–sunrise".to_string(),
             (true, _, _) => times.clone(),
         };
@@ -4912,11 +4913,12 @@ impl Shell {
             Some(PaneSection::Wifi) => Some(self.pane_wifi()),
             Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
             Some(PaneSection::NightLight) => {
-                let sun = c.night_light_schedule == config::NightSchedule::Sun;
-                let when = match (sun, &place) {
-                    (true, Some(p)) => format!("Warmer from sunset to sunrise in {p}"),
-                    (true, None) => format!("No location yet, so {times}"),
-                    (false, _) => format!("Warmer from {times}"),
+                let schedule = c.night_light_schedule;
+                let when = match (schedule, &place) {
+                    (config::NightSchedule::Manual, _) => "Warmer while it's on, until you turn it off".to_string(),
+                    (config::NightSchedule::Sun, Some(p)) => format!("Warmer from sunset to sunrise in {p}"),
+                    (config::NightSchedule::Sun, None) => format!("No location yet, so {times}"),
+                    (config::NightSchedule::Times, _) => format!("Warmer from {times}"),
                 };
                 let warmth = row![
                     svg(svg::Handle::from_memory(glyphs.suspend)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::dim()) }),
@@ -4931,8 +4933,9 @@ impl Shell {
                 Some(
                     column![
                         segmented(vec![
-                            ("Sunset–sunrise", sun, Message::NightSchedule(config::NightSchedule::Sun)),
-                            ("Set times", !sun, Message::NightSchedule(config::NightSchedule::Times)),
+                            ("Manual", schedule == config::NightSchedule::Manual, Message::NightSchedule(config::NightSchedule::Manual)),
+                            ("Sunset–sunrise", schedule == config::NightSchedule::Sun, Message::NightSchedule(config::NightSchedule::Sun)),
+                            ("Set times", schedule == config::NightSchedule::Times, Message::NightSchedule(config::NightSchedule::Times)),
                         ]),
                         text(when).size(theme::SIZE - 2.0).color(theme::soft()),
                         warmth,
