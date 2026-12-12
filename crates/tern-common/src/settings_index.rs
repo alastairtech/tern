@@ -47,7 +47,7 @@ use Group::*;
 
 pub const PAGES: &[Page] = &[
     Page { arg: "system", name: "This computer", group: Hardware, blurb: "Processor, memory, storage and battery at a glance", short: "This computer at a glance", keys: "system about hardware specs info cpu ram disk uptime" },
-    Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate and scale", short: "Layout, resolution, scale", keys: "monitors screens" },
+    Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate, scale and night light", short: "Layout, scale, night light", keys: "monitors screens night light" },
     Page { arg: "input", name: "Keyboard & mouse", group: Hardware, blurb: "Keyboard layout and repeat, the mouse and the touchpad", short: "Keyboard, mouse, touchpad", keys: "input keyboard mouse touchpad trackpad pointer" },
     Page { arg: "power", name: "Power", group: Hardware, blurb: "Idle, sleep, battery and power profiles", short: "Idle, sleep and battery", keys: "battery sleep suspend idle" },
     Page { arg: "theme", name: "Theme", group: Appearance, blurb: "Light or dark, accent colour, icons, fonts and the cursor, and saved themes", short: "Mode, accent, icons", keys: "colour color accent look icons fonts cursor dark light dim mode themes" },
@@ -78,6 +78,7 @@ pub const SETTINGS: &[Setting] = &[
     s("displays", "Display", "Rotation", "rotate portrait orientation transform"),
     s("displays", "Display", "Mirror", "duplicate clone"),
     s("displays", "Display", "Variable refresh rate", "vrr freesync gsync adaptive sync"),
+    s("displays", "Night light", "Night light", "night shift warm blue light sunset sunrise colour temperature evening"),
     // Keyboard & mouse
     s("input", "Keyboard", "Keyboard layout", "language xkb qwerty dvorak"),
     s("input", "Keyboard", "Caps Lock key", "capslock escape ctrl compose"),

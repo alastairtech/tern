@@ -34,6 +34,7 @@ mod privacy;
 mod portal;
 mod displays;
 mod system;
+mod nightlight;
 mod notifications;
 mod term;
 mod users;
@@ -151,6 +152,7 @@ pub enum Message {
     Input(input::Msg),
     Overview(overview::Msg),
     Notifications(notifications::Msg),
+    Night(nightlight::Msg),
     Power(powerpage::Msg),
     TimeWeather(timeweather::Msg),
     Users(users::Msg),
@@ -298,6 +300,12 @@ impl Settings {
             }
             Message::Look(m) => self.windows.update(m),
             Message::Input(m) => self.input.update(m),
+            Message::Night(m) => {
+                if nightlight::update(&mut self.bar.cfg, m) {
+                    self.bar.cfg.save();
+                    self.bar_modified = bar_modified();
+                }
+            }
             Message::Notifications(m) => {
                 if notifications::update(&mut self.bar.cfg, m) {
                     self.bar.cfg.save();
@@ -621,7 +629,7 @@ impl Settings {
             Page::Home => home::view(&self.query, &self.system),
             Page::Theme => column![self.themes.view(&themes::Theme::current("", &self.bar.cfg, &self.windows.look)), self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
             Page::System => system::view(&self.system),
-            Page::Displays => self.displays.view(),
+            Page::Displays => column![self.displays.view(), nightlight::view(&self.bar.cfg)].spacing(12).into(),
             Page::Input => self.input.view(),
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),

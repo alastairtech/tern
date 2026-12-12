@@ -7,6 +7,7 @@
 // shared with tern-settings and tern-lock, which use parts the bar does not
 #[allow(dead_code)]
 mod config;
+mod nightlight;
 mod audio;
 mod bluetooth;
 mod capture;
@@ -260,6 +261,8 @@ fn restart_in_place() {
 
 #[derive(Default)]
 struct Shell {
+    /// wlsunset, run as the Displays page's night light says.
+    night: nightlight::NightLight,
     overlay: Option<window::Id>,
     apps: Arc<Vec<App>>,
     toplevels: Option<Toplevels>,
@@ -1247,7 +1250,10 @@ impl Shell {
     fn new() -> (Self, Task<Message>) {
         let apps = Task::perform(async { tokio::task::spawn_blocking(search::load_apps).await.unwrap_or_default() }, Message::AppsLoaded);
         let config = config::Config::load();
+        let mut night = nightlight::NightLight::default();
+        night.apply(&config);
         let shell = Shell {
+            night,
             config,
             config_modified: config_modified(),
             power_cfg: tern_common::power::Power::load(),
@@ -2950,12 +2956,15 @@ impl Shell {
             Message::ConfigCheckBar => {
                 let m = config_modified();
                 if m == self.config_modified {
+                    // the place for sunset may have changed, or wlsunset stopped
+                    self.night.apply(&self.config);
                     return Task::none();
                 }
                 self.config_modified = m;
                 let before = (self.config.bar_height, self.config.bar_position);
                 self.config = config::Config::load();
                 theme::apply(&self.config);
+                self.night.apply(&self.config);
                 let mut tasks = vec![];
                 if self.config.bar_position != before.1 {
                     let anchor = self.config.bar_anchor();

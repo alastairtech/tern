@@ -163,6 +163,16 @@ impl NotifyPosition {
     }
 }
 
+/// When the night light is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NightSchedule {
+    /// From sunset to sunrise where you are (the Time & weather page's place).
+    Sun,
+    /// From `night_light_from` to `night_light_to`.
+    Times,
+}
+
 /// Where the volume and brightness level shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -501,6 +511,14 @@ pub struct Config {
     /// The volume and brightness level.
     pub osd: bool,
     pub osd_position: OsdPosition,
+    /// Warmer colours at night, through wlsunset.
+    pub night_light: bool,
+    pub night_light_schedule: NightSchedule,
+    /// With the `times` schedule: when it comes on and goes off, as HH:MM.
+    pub night_light_from: String,
+    pub night_light_to: String,
+    /// How warm it gets, as a colour temperature in kelvin (daytime is 6500).
+    pub night_light_warmth: u32,
     /// Apps pinned to the top of the search (desktop ids, in order). Right-click an app there to
     /// pin or unpin it.
     pub search_pins: Vec<String>,
@@ -570,6 +588,11 @@ impl Default for Config {
             notify_power: true,
             osd: true,
             osd_position: OsdPosition::Bottom,
+            night_light: false,
+            night_light_schedule: NightSchedule::Sun,
+            night_light_from: "20:00".into(),
+            night_light_to: "07:00".into(),
+            night_light_warmth: 4000,
             search_pins: Vec::new(),
         }
     }
@@ -618,6 +641,13 @@ impl Config {
             }
             Err(e) => eprintln!("tern-shell: could not encode settings: {e}"),
         }
+    }
+
+    /// A night light time as minutes after midnight, if it's a real HH:MM.
+    pub fn parse_hhmm(s: &str) -> Option<u32> {
+        let (h, m) = s.trim().split_once(':')?;
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
     }
 
     /// The accent colour in use. A bad custom colour falls back to amber.
