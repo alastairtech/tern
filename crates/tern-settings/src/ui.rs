@@ -205,15 +205,15 @@ pub fn choice(title: &str, hint: &str, options: Vec<(&str, bool, Message)>) -> E
     column![label(title, hint), buttons.wrap().vertical_spacing(4)].spacing(8).padding([10, 0]).into()
 }
 
-/// A plain outlined action button.
+/// A plain outlined action button; dimmed when it can't be pressed (no message).
 pub fn action(name: impl Into<String>, m: Option<Message>) -> El {
-    button(text(name.into()).color(text_colour()))
+    button(text(name.into()))
         .padding([7, 14])
         .on_press_maybe(m)
         .style(|_, st| button::Style {
             background: Some(if matches!(st, button::Status::Hovered) { surface2() } else { panel() }.into()),
-            text_color: text_colour(),
-            border: Border { color: line(), width: 1.0, radius: 8.0.into() },
+            text_color: if matches!(st, button::Status::Disabled) { dim() } else { text_colour() },
+            border: Border { color: if matches!(st, button::Status::Disabled) { Color { a: 0.5, ..line() } } else { line() }, width: 1.0, radius: 8.0.into() },
             ..Default::default()
         })
         .into()

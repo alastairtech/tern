@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Software Update
+Comment=Update system packages (pacman) and Flatpak apps
+Exec=tern-update
+Icon=system-software-update
+Terminal=false
+Categories=System;Settings;PackageManager;
+Keywords=update;updates;upgrade;pacman;flatpak;packages;software;
+StartupWMClass=tern-update

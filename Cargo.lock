@@ -4505,6 +4505,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-update"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iced",
+ "iced_layershell",
+ "serde",
+ "serde_json",
+ "tern-common",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "tern-wallpaper"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,14 @@
+[Unit]
+Description=Tern software update notifier
+PartOf=graphical-session.target
+After=graphical-session.target tern.service
+Requisite=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/tern-update daemon
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=tern.service
