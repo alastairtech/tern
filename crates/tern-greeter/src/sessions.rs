@@ -71,9 +71,19 @@ pub fn parse(id: &str, text: &str) -> Option<Session> {
 
 /// The command greetd runs: through the person's login shell, so PATH and the rest are theirs
 /// (Tern's session lives in ~/.local/bin).
+///
+/// greetd doesn't keep the words apart: it joins them with spaces and runs the result with
+/// `/bin/sh -c`. So each word is quoted for sh here, or `-c 'exec tern-session'` would reach the
+/// shell as `-c exec tern-session` (a bare `exec`, and straight back to the login screen).
 pub fn command(shell: &str, exec: &str) -> Vec<String> {
     let shell = if shell.is_empty() || shell.ends_with("nologin") { "/bin/sh" } else { shell };
-    vec![shell.to_string(), "-l".into(), "-c".into(), format!("exec {exec}")]
+    [shell, "-l", "-c", &format!("exec {exec}")].iter().map(|w| sh_quote(w)).collect()
+}
+
+/// A word quoted for sh: in single quotes, with any single quote in it closed, escaped and
+/// reopened.
+fn sh_quote(w: &str) -> String {
+    format!("'{}'", w.replace('\'', r"'\''"))
 }
 
 /// The last person and session, kept for next time (/var/cache/tern-greeter, the greeter
@@ -123,7 +133,8 @@ mod tests {
 
     #[test]
     fn commands() {
-        assert_eq!(command("/usr/bin/fish", "tern-session"), ["/usr/bin/fish", "-l", "-c", "exec tern-session"]);
-        assert_eq!(command("/usr/bin/nologin", "x")[0], "/bin/sh");
+        assert_eq!(command("/usr/bin/fish", "tern-session"), ["'/usr/bin/fish'", "'-l'", "'-c'", "'exec tern-session'"]);
+        assert_eq!(command("/usr/bin/nologin", "x")[0], "'/bin/sh'");
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 }
