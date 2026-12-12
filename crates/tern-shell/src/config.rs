@@ -98,6 +98,18 @@ pub fn main_monitor(pick: &str, screens: &[(String, f32)]) -> Option<String> {
     screens.iter().fold(None::<&(String, f32)>, |best, s| if best.is_none_or(|b| s.1 > b.1) { Some(s) } else { best }).map(|(n, _)| n.clone())
 }
 
+/// The screen corner that opens the overview when the pointer is pushed into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HotCorner {
+    Off,
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 /// With more than one monitor, where the overview opens and what it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -473,6 +485,8 @@ pub struct Config {
     pub main_monitor: String,
     /// With several monitors: every window on one, each monitor its own, or just the active one.
     pub overview_monitors: OverviewMonitors,
+    /// The corner that opens the overview, on every monitor (or off).
+    pub hot_corner: HotCorner,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
     pub switcher_panel_opacity: u32,
     /// How strongly the overview's window cards are shaded in the accent colour, in percent
@@ -567,6 +581,7 @@ impl Default for Config {
             overview_type_to_search: true,
             switcher_wallpaper: false,
             overview_monitors: OverviewMonitors::All,
+            hot_corner: HotCorner::TopLeft,
             bar_monitors: BarMonitors::All,
             main_monitor: String::new(),
             switcher_panel_opacity: 95,

@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::{Config, OverviewMonitors, PanelCard};
+use crate::config::{Config, HotCorner, OverviewMonitors, PanelCard};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -43,6 +43,7 @@ pub enum Msg {
     TypeToSearch(bool),
     Wallpaper(bool),
     Monitors(OverviewMonitors),
+    HotCorner(HotCorner),
     /// The panel opacity slider moved; saved on release.
     PanelOpacity(f32),
     /// The window card shading slider moved; saved on release.
@@ -122,6 +123,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         Msg::TypeToSearch(b) => c.overview_type_to_search = b,
         Msg::Wallpaper(b) => c.switcher_wallpaper = b,
         Msg::Monitors(v) => c.overview_monitors = v,
+        Msg::HotCorner(v) => c.hot_corner = v,
         Msg::PanelWidth(w) => c.switcher_panel_width = w,
         Msg::Anim(v) => {
             c.switcher_anim_ms = (v / 20.0).round() as u32 * 20;
@@ -272,6 +274,17 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
     };
     let tap = ui::card(ui::toggle_row("Tap Super for the overview", tap_hint, c.overview_on_super, |b| m(Msg::SuperTap(b))));
     let tap_active = supported && c.overview_on_super;
+    let corner = ui::card(ui::choice(
+        "Hot corner",
+        match c.hot_corner {
+            HotCorner::Off => "Off: open the overview with the keyboard only",
+            _ => "Push the pointer into this corner of any monitor to open the overview. Not over a fullscreen window, so games and videos don't open it",
+        },
+        [("Top left", HotCorner::TopLeft), ("Top right", HotCorner::TopRight), ("Bottom left", HotCorner::BottomLeft), ("Bottom right", HotCorner::BottomRight), ("Off", HotCorner::Off)]
+            .into_iter()
+            .map(|(n, v)| (n, c.hot_corner == v, m(Msg::HotCorner(v))))
+            .collect(),
+    ));
     let monitors = ui::card(ui::choice(
         "With more than one monitor",
         match c.overview_monitors {
@@ -336,6 +349,8 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
             ui::section("SUPER"),
             tap,
             text("Super+Tab: a plain switcher. Hold Super, press Tab to move through windows, and let go to switch.").size(ui::SIZE - 1.0).color(ui::dim()),
+            ui::section("MOUSE"),
+            corner,
             ui::section("BACKGROUND"),
             look,
             ui::section("MONITORS"),
@@ -382,6 +397,8 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         ui::section("SUPER+TAB"),
         ui::card(card),
         text(mode).size(ui::SIZE - 1.0).color(ui::dim()),
+        ui::section("MOUSE"),
+        corner,
         ui::section("BACKGROUND"),
         look,
         ui::section("MONITORS"),

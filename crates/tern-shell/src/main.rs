@@ -233,6 +233,11 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// The monitors' connectors; none if niri couldn't be asked, which keeps what there was.
+fn screen_names() -> Vec<String> {
+    niri::screens_now().into_iter().map(|(n, _)| n).collect()
+}
+
 /// The monitor UniBar was started on when it's on just the main one (`None`: on all of them).
 static BAR_TARGET: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
 
@@ -448,6 +453,11 @@ struct Shell {
     /// Width of the bar panel in Fit mode, to line the battery menu up with it.
     fit_panel_w: f32,
     bars: Vec<window::Id>,
+    /// The hot corners, one per monitor, and the corner and monitors they were made for.
+    hot_corners: Vec<window::Id>,
+    hot_corner_made: (config::HotCorner, Vec<String>),
+    /// When the overview last closed: a corner the pointer is still in doesn't open it again.
+    sw_closed_at: Option<Instant>,
     /// The tray: the connection to its items, the items (in the order they came), and the menu
     /// open for one (its key, menu path and entries, `None` while loading) with its open submenus.
     tray: Option<tray::Tray>,
@@ -1115,6 +1125,8 @@ enum Message {
     Activate(usize),
     Submit,
     WindowClosed(window::Id),
+    /// The pointer reached a hot corner.
+    HotCorner,
     WindowOpened(window::Id),
     TypeAhead(window::Id, String),
     Key(window::Id, keyboard::key::Named, bool),
@@ -1322,7 +1334,8 @@ impl Shell {
         let mut shell = shell;
         let bg = shell.refresh_switcher_bg();
         let shots = Task::perform(screenshot::recent(SHOTS), Message::ShotsRead);
-        (shell, Task::batch([apps, bg, shots, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
+        let corners = shell.sync_hot_corners(Some(screen_names()));
+        (shell, Task::batch([apps, bg, shots, corners, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
     }
 
     fn style(&self, _: &iced::Theme) -> iced::theme::Style {
@@ -1502,7 +1515,9 @@ impl Shell {
                 }
             }
             Message::Tick => {
-                let mut status = Task::perform(status::read(), Message::Status);
+                // monitors plugged in or out: the hot corners follow
+                let mut status = self.sync_hot_corners(Some(screen_names()));
+                status = Task::batch([status, Task::perform(status::read(), Message::Status)]);
                 if self.config.items().iter().any(|i| i.item == config::BarItem::Bluetooth && i.show) {
                     status = Task::batch([status, Task::perform(bluetooth::quick(), Message::BtStatus)]);
                 }
@@ -2140,7 +2155,7 @@ impl Shell {
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
                     return Task::none();
                 }
-                let extra = self.sw_extra.iter().any(|(e, _)| *e == id);
+                let extra = self.sw_extra.iter().any(|(e, _)| *e == id) || self.hot_corners.contains(&id);
                 if self.overlay != Some(id) && self.switcher != Some(id) && !extra && !menu && !self.bars.contains(&id) {
                     self.bars.push(id);
                 }
@@ -2185,6 +2200,7 @@ impl Shell {
                 }
             }
             Message::WindowClosed(id) => {
+                self.hot_corners.retain(|h| *h != id);
                 if self.toast_window == Some(id) {
                     self.toast_window = None;
                 }
@@ -2377,6 +2393,13 @@ impl Shell {
                 let sticky = self.config.switcher_sticky && !self.sw_super_tap;
                 if !self.sw_sticky && (!sticky || long || cycled) {
                     return self.update(Message::SwitcherCommit);
+                }
+            }
+            Message::HotCorner => {
+                // not straight after the overview closed with the pointer still in the corner
+                let settled = self.sw_closed_at.is_none_or(|t| t.elapsed() > Duration::from_millis(700));
+                if self.switcher.is_none() && self.overlay.is_none() && settled {
+                    return self.update(Message::Ipc(ipc::Command::SwitcherShow));
                 }
             }
             Message::Ipc(ipc::Command::SwitcherShow) => {
@@ -3043,7 +3066,7 @@ impl Shell {
                 self.config = config::Config::load();
                 theme::apply(&self.config);
                 self.night.apply(&self.config);
-                let mut tasks = vec![];
+                let mut tasks = vec![self.sync_hot_corners(None)];
                 if self.config.bar_position != before.1 {
                     let anchor = self.config.bar_anchor();
                     tasks.extend(self.bars.iter().map(|&id| Task::done(Message::AnchorChange { id, anchor })));
@@ -3583,6 +3606,49 @@ impl Shell {
         }
     }
 
+    /// A hot corner on each monitor (set so), made again when the corner or the monitors change.
+    /// On the top layer, which niri puts under fullscreen windows: no overview from a corner in
+    /// the middle of a game or a video.
+    fn sync_hot_corners(&mut self, screens: Option<Vec<String>>) -> Task<Message> {
+        let corner = self.config.hot_corner;
+        let names = match corner {
+            config::HotCorner::Off => vec![],
+            _ => match screens {
+                Some(s) if !s.is_empty() => s,
+                _ => self.hot_corner_made.1.clone(),
+            },
+        };
+        if (corner, names.clone()) == self.hot_corner_made && self.hot_corners.len() == names.len() {
+            return Task::none();
+        }
+        self.hot_corner_made = (corner, names.clone());
+        let mut tasks: Vec<Task<Message>> = std::mem::take(&mut self.hot_corners).into_iter().map(|id| Task::done(Message::RemoveWindow(id))).collect();
+        let anchor = match corner {
+            config::HotCorner::Off => return Task::batch(tasks),
+            config::HotCorner::TopLeft => Anchor::Top | Anchor::Left,
+            config::HotCorner::TopRight => Anchor::Top | Anchor::Right,
+            config::HotCorner::BottomLeft => Anchor::Bottom | Anchor::Left,
+            config::HotCorner::BottomRight => Anchor::Bottom | Anchor::Right,
+        };
+        for name in names {
+            let (id, open) = Message::layershell_open(NewLayerShellSettings {
+                size: Some((1, 1)),
+                layer: Layer::Top,
+                anchor,
+                // -1: the very corner, over UniBar's space rather than beside it
+                exclusive_zone: Some(-1),
+                margin: None,
+                keyboard_interactivity: KeyboardInteractivity::None,
+                output_option: OutputOption::OutputName(name),
+                events_transparent: false,
+                namespace: Some("tern-hot-corner".into()),
+            });
+            self.hot_corners.push(id);
+            tasks.push(open);
+        }
+        Task::batch(tasks)
+    }
+
     /// Take the overview away (after it has zoomed out), bringing the picked window forward.
     fn sw_finish_close(&mut self) -> Task<Message> {
         if let (Some(w), Some(t)) = (self.sw_leave_activate.take(), &self.toplevels) {
@@ -3596,6 +3662,7 @@ impl Shell {
         if let Some(c) = &self.capture {
             c.stop();
         }
+        self.sw_closed_at = Some(Instant::now());
         let extra = std::mem::take(&mut self.sw_extra).into_iter().map(|(id, _)| Task::done(Message::RemoveWindow(id)));
         let main = self.switcher.take().map(|id| Task::done(Message::RemoveWindow(id)));
         Task::batch(main.into_iter().chain(extra))
@@ -3716,6 +3783,9 @@ impl Shell {
             self.view_search()
         } else if Some(id) == self.switcher {
             self.view_switcher(None)
+        } else if self.hot_corners.contains(&id) {
+            // invisible; the pointer arriving is all it's for
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_enter(Message::HotCorner).into()
         } else if let Some((_, o)) = self.sw_extra.iter().find(|(e, _)| *e == id) {
             self.view_switcher(Some(o.clone()))
         } else if Some(id) == self.power_menu {
