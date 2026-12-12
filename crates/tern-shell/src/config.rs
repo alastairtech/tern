@@ -317,7 +317,7 @@ impl PanelCard {
             PanelCard::NowPlaying => "The music or video playing, with its controls",
             PanelCard::Weather => "Beside the clock at the top; click it for the next days (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
-            PanelCard::Settings => "Wi-Fi, Bluetooth, screenshots, clipboard, volume and brightness",
+            PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, volume and brightness",
             PanelCard::System => "CPU, memory, GPU and network over the last five minutes",
         }
     }

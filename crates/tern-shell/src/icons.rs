@@ -41,6 +41,8 @@ pub struct Glyphs {
     pub clipboard: &'static [u8],
     /// Removable drives (bar item and its menu).
     pub drive: &'static [u8],
+    /// Light, dim or dark (the side panel's Mode tile).
+    pub contrast: &'static [u8],
 }
 
 macro_rules! glyphs {
@@ -81,6 +83,7 @@ macro_rules! glyphs {
             camera: include_bytes!(concat!("../icons/", $dir, "/camera.svg")),
             clipboard: include_bytes!(concat!("../icons/", $dir, "/clipboard.svg")),
             drive: include_bytes!(concat!("../icons/", $dir, "/drive.svg")),
+            contrast: include_bytes!(concat!("../icons/", $dir, "/contrast.svg")),
         }
     };
 }

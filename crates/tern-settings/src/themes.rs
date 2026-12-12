@@ -225,24 +225,9 @@ fn theme_row(t: &Theme, in_use: bool, deletable: bool) -> El {
     r.into()
 }
 
-/// Tell apps whether Tern is light or dark: GNOME's colour scheme, which GTK, libadwaita and
-/// the desktop portal pass on, and GTK 3's Adwaita theme when that's the one in use (a theme
-/// someone chose themselves is left alone). Runs in the background; without gsettings it
-/// does nothing.
+/// Tell apps whether Tern is light or dark (see `Mode::tell_apps`).
 pub fn tell_apps(mode: Mode) {
-    std::thread::spawn(move || {
-        let set = |key: &str, value: &str| {
-            let _ = std::process::Command::new("gsettings").args(["set", "org.gnome.desktop.interface", key, value]).status();
-        };
-        set("color-scheme", if mode.is_light() { "default" } else { "prefer-dark" });
-        let gtk = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "gtk-theme"]).output();
-        if let Ok(out) = gtk {
-            let now = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_string();
-            if now == "Adwaita" || now == "Adwaita-dark" {
-                set("gtk-theme", if mode.is_light() { "Adwaita" } else { "Adwaita-dark" });
-            }
-        }
-    });
+    mode.tell_apps();
 }
 
 #[cfg(test)]

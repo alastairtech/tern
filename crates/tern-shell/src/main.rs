@@ -608,6 +608,8 @@ fn battery_state(b: &power::Battery) -> (&str, Option<String>) {
 pub enum PaneSection {
     Wifi,
     Bluetooth,
+    NightLight,
+    Mode,
     Screenshot,
     Clipboard,
 }
@@ -617,7 +619,7 @@ pub enum PaneSection {
 fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Option<bool>, Message)>, open: bool, section: PaneSection) -> Element<'static, Message> {
     let on = power.as_ref().is_some_and(|(on, _)| *on == Some(true));
     let pill = power.map(|(on, power)| pill(on, power));
-    let mut line = row![
+    let mut line: iced::widget::Row<'static, Message> = row![
         svg(svg::Handle::from_memory(icon)).width(16).height(16).style(move |_, _| svg::Style { color: Some(if on { theme::accent() } else { theme::dim() }) }),
         column![text(label).color(theme::text()), text(sub).size(theme::SIZE - 2.0).color(if on { theme::soft() } else { theme::dim() })].spacing(2).width(Length::Fill)
     ]
@@ -628,6 +630,43 @@ fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Op
     }
     line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::dim() }));
     tile_button(line.into(), on, open, section)
+}
+
+/// One of a few, as a strip of buttons: the battery card's power-mode look.
+fn segmented(options: Vec<(&'static str, bool, Message)>) -> Element<'static, Message> {
+    let small = theme::SIZE - 2.0;
+    let mut buttons = row![].spacing(4);
+    for (label, chosen, msg) in options {
+        buttons = buttons.push(
+            button(text(label).size(small + 1.0).color(if chosen { theme::text() } else { theme::soft() }).wrapping(iced::widget::text::Wrapping::None).center().width(Length::Fill))
+                .width(Length::Fill)
+                .padding([6, 2])
+                .on_press(msg)
+                .style(move |_, st| button::Style {
+                    background: (chosen || matches!(st, button::Status::Hovered)).then(|| if chosen { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+        );
+    }
+    container(buttons)
+        .padding(3)
+        .width(Length::Fill)
+        .style(|_| container::Style { background: Some(theme::panel().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 9.0.into() }, ..Default::default() })
+        .into()
+}
+
+/// A quiet link to a Tern Settings page, at the foot of a tile's options.
+fn settings_link(label: &'static str, page: &'static str) -> Element<'static, Message> {
+    row![
+        Space::new().width(Length::Fill),
+        button(text(label).size(theme::SIZE - 1.0).color(theme::dim())).padding([2, 4]).on_press(Message::OpenSettingsPage(page)).style(|_, st| button::Style {
+            background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
+            border: Border { radius: 6.0.into(), ..Default::default() },
+            ..Default::default()
+        }),
+    ]
+    .into()
 }
 
 /// A tile's on/off pill.
@@ -1206,6 +1245,15 @@ enum Message {
     /// Clear one app's notifications (by group key).
     NotesClearGroup(String),
     ToggleDnd,
+    /// The side panel's Night light and Mode tiles.
+    NightToggle,
+    NightSchedule(config::NightSchedule),
+    /// The warmth slider moved; saved on release.
+    NightWarmth(f32),
+    NightSave,
+    SetMode(config::Mode),
+    /// Open Tern Settings on a page ("displays", "theme").
+    OpenSettingsPage(&'static str),
     /// The volume, read alone straight after a sound event.
     VolumeNow(Option<(u8, bool)>),
     /// Show or hide the forecast in the side panel.
@@ -2629,7 +2677,7 @@ impl Shell {
                         return Task::batch([Task::perform(network::details(false), Message::NetRead), Task::perform(network::details(true), Message::NetScanned)]);
                     }
                     Some(PaneSection::Screenshot) => return Task::perform(screenshot::recent(SHOTS), Message::ShotsRead),
-                    Some(PaneSection::Clipboard) => {}
+                    Some(PaneSection::Clipboard | PaneSection::NightLight | PaneSection::Mode) => {}
                     Some(PaneSection::Bluetooth) => {
                         self.bt_error = None;
                         if self.bt.powered {
@@ -2696,6 +2744,29 @@ impl Shell {
             Message::ToggleDnd => {
                 self.config.notify_dnd = !self.config.notify_dnd;
                 self.config.save();
+            }
+            Message::NightToggle => {
+                self.config.night_light = !self.config.night_light;
+                self.save_look();
+            }
+            Message::NightSchedule(v) => {
+                self.config.night_light_schedule = v;
+                self.save_look();
+            }
+            Message::NightWarmth(v) => self.config.night_light_warmth = ((v / 100.0).round() * 100.0) as u32,
+            Message::NightSave => self.save_look(),
+            Message::SetMode(v) => {
+                if v != self.config.mode {
+                    v.tell_apps();
+                }
+                self.config.mode = v;
+                self.save_look();
+            }
+            Message::OpenSettingsPage(page) => {
+                let close = self.update(Message::CloseSearch);
+                // tern-settings focuses its window instead if it is already open
+                spawn(&["tern-settings", page]);
+                return close;
             }
             Message::VolumeNow(v) => {
                 if self.status_seen && v != self.status.volume && self.volume_menu.is_none() && self.switcher.is_none() {
@@ -2982,6 +3053,14 @@ impl Shell {
             _ => {}
         }
         Task::none()
+    }
+
+    /// Save a change made from the side panel and put it in use now, not at the next check.
+    fn save_look(&mut self) {
+        self.config.save();
+        self.config_modified = config_modified();
+        theme::apply(&self.config);
+        self.night.apply(&self.config);
     }
 
     /// Read who you are for the top of the search (cheap; the photo's handle is kept unless the
@@ -4798,6 +4877,20 @@ impl Shell {
             tile(bt_icon, "Bluetooth", bt_sub, Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))), open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth),
         ]
         .spacing(8);
+        let c = &self.config;
+        let hhmm = |s: &str| config::Config::parse_hhmm(s).map_or_else(|| s.to_string(), |v| format!("{:02}:{:02}", v / 60, v % 60));
+        let times = format!("{} to {}", hhmm(&c.night_light_from), hhmm(&c.night_light_to));
+        let place = self.weather_cfg.place.as_ref().map(|p| p.name.clone());
+        let night_sub = match (c.night_light, c.night_light_schedule, &place) {
+            (false, _, _) => "Off".to_string(),
+            (true, config::NightSchedule::Sun, Some(_)) => "Sunset to sunrise".to_string(),
+            (true, _, _) => times.clone(),
+        };
+        let toggles_look = row![
+            tile(glyphs.suspend, "Night light", night_sub, Some((Some(c.night_light), Message::NightToggle)), open == Some(PaneSection::NightLight), PaneSection::NightLight),
+            tile(glyphs.contrast, "Mode", c.mode.name().to_string(), None, open == Some(PaneSection::Mode), PaneSection::Mode),
+        ]
+        .spacing(8);
         let clip_sub = match self.clips.len() {
             0 => "Empty".to_string(),
             1 => "1 item".to_string(),
@@ -4811,6 +4904,46 @@ impl Shell {
         let section: Option<Element<'_, Message>> = match open {
             Some(PaneSection::Wifi) => Some(self.pane_wifi()),
             Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
+            Some(PaneSection::NightLight) => {
+                let sun = c.night_light_schedule == config::NightSchedule::Sun;
+                let when = match (sun, &place) {
+                    (true, Some(p)) => format!("Warmer from sunset to sunrise in {p}"),
+                    (true, None) => format!("No location yet, so {times}"),
+                    (false, _) => format!("Warmer from {times}"),
+                };
+                let warmth = row![
+                    svg(svg::Handle::from_memory(glyphs.suspend)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::dim()) }),
+                    slider(2500.0..=5500.0, c.night_light_warmth as f32, Message::NightWarmth).step(1.0_f32).on_release(Message::NightSave).style(|_, _| slider::Style {
+                        rail: slider::Rail { backgrounds: (theme::text().into(), theme::line().into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
+                        handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::text().into(), border_width: 2.0, border_color: theme::surface() },
+                    }),
+                    text(format!("{} K", c.night_light_warmth)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()).align_x(iced::alignment::Horizontal::Right).width(52),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center);
+                Some(
+                    column![
+                        segmented(vec![
+                            ("Sunset–sunrise", sun, Message::NightSchedule(config::NightSchedule::Sun)),
+                            ("Set times", !sun, Message::NightSchedule(config::NightSchedule::Times)),
+                        ]),
+                        text(when).size(theme::SIZE - 2.0).color(theme::soft()),
+                        warmth,
+                        settings_link("Times and more in Settings", "displays"),
+                    ]
+                    .spacing(10)
+                    .into(),
+                )
+            }
+            Some(PaneSection::Mode) => Some(
+                column![
+                    segmented(config::Mode::ALL.iter().map(|&v| (v.name(), c.mode == v, Message::SetMode(v))).collect()),
+                    text("UniBar, its panels and Tern Settings, and apps that follow light or dark").size(theme::SIZE - 2.0).color(theme::soft()),
+                    settings_link("Saved themes in Settings", "theme"),
+                ]
+                .spacing(10)
+                .into(),
+            ),
             Some(PaneSection::Screenshot) => Some(self.shot_panel(true)),
             Some(PaneSection::Clipboard) => {
                 let mut c = column![self.clip_list(6)].spacing(6);
@@ -4822,10 +4955,13 @@ impl Shell {
             None => None,
         };
         // the open tile's options go under its row
-        let top_open = matches!(open, Some(PaneSection::Wifi | PaneSection::Bluetooth));
         let mut section = section.map(|s| -> Element<'_, Message> { container(s).padding([12, 14]).width(Length::Fill).style(pane_card).into() });
         let mut tiles = column![toggles].spacing(8);
-        if top_open {
+        if matches!(open, Some(PaneSection::Wifi | PaneSection::Bluetooth)) {
+            tiles = tiles.extend(section.take());
+        }
+        tiles = tiles.push(toggles_look);
+        if matches!(open, Some(PaneSection::NightLight | PaneSection::Mode)) {
             tiles = tiles.extend(section.take());
         }
         tiles = tiles.push(toggles2).extend(section);
