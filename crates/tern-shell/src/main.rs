@@ -304,8 +304,6 @@ struct Shell {
     sw_bg: Option<SwitcherBg>,
     /// CPU and memory use over the last five minutes, for the side panel.
     sysmon: sysmon::SysMon,
-    /// What tern-powerd (the Dynamic power profile) is doing, for the side panel's graph.
-    dynamic: power::Dynamic,
     /// Where niri has the overview's windows (by Tern's id), for zooming between there and the grid.
     sw_place: HashMap<u32, niri::Placed>,
     /// The output's workspaces and its size, for the previews down the overview's left edge.
@@ -1197,8 +1195,6 @@ enum Message {
     TogglePower,
     ClosePower,
     PowerRead(power::Power),
-    /// tern-powerd's status and history (None: it isn't running).
-    DynamicRead(Option<(tern_common::powerd::Status, Vec<tern_common::powerd::Point>)>),
     SetProfile(String),
     ProfileSet(Result<(), String>),
     FitPanelWidth(f32),
@@ -2511,33 +2507,7 @@ impl Shell {
                 }
                 return self.sw_finish_close();
             }
-            Message::SysSample => {
-                self.sysmon.sample(&self.config.panel_gpu, &self.config.panel_net);
-                if tern_common::powerd::available() {
-                    return Task::perform(power::read_dynamic(), Message::DynamicRead);
-                } else if !self.dynamic.levels.is_empty() || self.dynamic.status != Default::default() {
-                    self.dynamic = power::Dynamic::default();
-                }
-            }
-            Message::DynamicRead(d) => match d {
-                Some((status, points)) => {
-                    // turned on or off elsewhere (Tern Settings, another program's profile): the
-                    // battery menu's switch follows (off: read which profile is in use now)
-                    let mut reread = false;
-                    if let Some(p) = &mut self.power.profiles {
-                        if status.on {
-                            p.active = tern_common::powerd::PROFILE.into();
-                        } else if p.active == tern_common::powerd::PROFILE {
-                            reread = true;
-                        }
-                    }
-                    self.dynamic.set(status, points);
-                    if reread {
-                        return Task::perform(power::read(), Message::PowerRead);
-                    }
-                }
-                None => self.dynamic = power::Dynamic::default(),
-            },
+            Message::SysSample => self.sysmon.sample(&self.config.panel_gpu, &self.config.panel_net),
             Message::SwitcherPlaced(snap) => {
                 if self.switcher.is_some() {
                     self.sw_place = match_placed(&self.sw_list, snap.windows);
@@ -5261,70 +5231,7 @@ impl Shell {
             let b: Element<'a, Message> = cells.next().unwrap_or_else(|| Space::new().width(Length::Fill).into());
             grid = grid.push(row![a, b].spacing(18));
         }
-        if let Some(d) = self.dynamic_graph(guide) {
-            grid = grid.push(d);
-        }
         grid.into()
-    }
-
-    /// Dynamic power, across the card under the others, while tern-powerd runs: what it's doing
-    /// now, and a graph of the last five minutes: the level it chose shaded behind, the work done
-    /// and the power it took.
-    fn dynamic_graph<'a>(&'a self, guide: Color) -> Option<Element<'a, Message>> {
-        let d = &self.dynamic;
-        if d.status.cpu.is_empty() {
-            return None;
-        }
-        let s = &d.status;
-        let small = theme::SIZE - 1.0;
-        let mono = |t: String, c: Color| text(t).font(theme::mono()).size(small).color(c).wrapping(iced::widget::text::Wrapping::None);
-        let now: Element<'a, Message> = if s.on {
-            let mut t = s.level.clone();
-            if let Some(w) = s.watts {
-                t += &format!(" · {w:.1} W");
-            }
-            mono(t, theme::text()).size(theme::SIZE).into()
-        } else {
-            mono("Off".into(), theme::dim()).size(theme::SIZE).into()
-        };
-        let graph = sysmon::Tuning {
-            levels: &d.levels,
-            work: &d.work,
-            watts: &d.watts,
-            work_color: theme::accent(),
-            watts_color: theme::ACCENT2,
-            level_color: theme::ACCENT3,
-            guide,
-            cache: &d.cache,
-        };
-        // the key, with the latest readings
-        let mut key = row![
-            mono(format!("— work {:.1} {}", s.work, if s.unit.is_empty() { "GHz busy" } else { &s.unit }), theme::accent()),
-            mono(format!("— power {}", s.watts.map_or("–".into(), |w| format!("{w:.1} W"))), theme::ACCENT2),
-        ]
-        .spacing(12);
-        if let Some(w) = s.watts.filter(|w| *w > 0.1) {
-            key = key.push(mono(format!("{:.2} per W", s.work / w), theme::soft()));
-        }
-        key = key.push(Space::new().width(Length::Fill)).push(mono("▮ level".into(), Color { a: 0.8, ..theme::ACCENT3 }));
-        let mut col = column![
-            row![text("Dynamic power").color(theme::soft()).width(Length::Fill), now].spacing(6).align_y(Alignment::Center),
-            iced::widget::canvas(graph).width(Length::Fill).height(56),
-            key,
-        ]
-        .spacing(4)
-        .width(Length::Fill);
-        // what it's doing, in words
-        let (t, c) = if !s.error.is_empty() {
-            (s.error.clone(), theme::error())
-        } else if s.on {
-            let bg = if s.background == "all" { "background work on any core".to_string() } else { format!("background work on CPUs {}", s.background) };
-            (format!("{} · turbo {} · {bg}", s.reason, s.boost), theme::dim())
-        } else {
-            ("Choose Dynamic in the battery menu to let it tune the processor".to_string(), theme::dim())
-        };
-        col = col.push(text(t).size(theme::SIZE - 2.0).color(c));
-        Some(col.into())
     }
 
     /// The power profiles as a segmented switch, the active one raised (battery menu and side

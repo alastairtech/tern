@@ -334,7 +334,7 @@ impl Settings {
                     self.bar_modified = bar_modified();
                 }
             }
-            Message::Power(m) => return self.power.update(m),
+            Message::Power(m) => self.power.update(m),
             Message::TimeWeather(m) => return self.timeweather.update(m),
             Message::Users(m) => return self.users.update(m),
             Message::Privacy(m) => return self.privacy.update(m),
@@ -423,10 +423,6 @@ impl Settings {
                 // apps may ask while the page is open
                 if self.page == Page::Privacy {
                     return Task::batch([slide, self.privacy.reload()]);
-                }
-                // Dynamic power: what it's doing now
-                if self.page == Page::Power {
-                    self.power.tick();
                 }
                 // jobs come and go, and setting printing up finishes in a terminal
                 if self.page == Page::Printers {

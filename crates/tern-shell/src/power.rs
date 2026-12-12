@@ -1,10 +1,6 @@
 //! Battery details from UPower and power profiles from the power-profiles D-Bus service
-//! (power-profiles-daemon or tuned-ppd), for the battery menu; with Tern's own Dynamic profile
-//! next to them when tern-powerd is running, and what it's doing, for the side panel's graph.
+//! (power-profiles-daemon or tuned-ppd), for the battery menu.
 
-use std::collections::VecDeque;
-
-use tern_common::powerd;
 use tokio::process::Command;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -113,20 +109,9 @@ pub fn format_duration(secs: u64) -> String {
 }
 
 async fn profiles() -> Option<Profiles> {
-    let ppd = output("busctl", &["--system", "get-property", PP_DEST, PP_PATH, PP_DEST, "ActiveProfile"]).await.and_then(|s| parse_string(&s));
-    let mut available = match &ppd {
-        Some(_) => parse_profiles(&output("busctl", &["--system", "get-property", PP_DEST, PP_PATH, PP_DEST, "Profiles"]).await.unwrap_or_default()),
-        None => Vec::new(),
-    };
-    let dynamic = tokio::task::spawn_blocking(tern_common::powerd::status).await.ok().flatten();
-    if dynamic.is_some() {
-        available.push(powerd::PROFILE.to_string());
-    }
-    if available.is_empty() {
-        return None;
-    }
-    let active = if dynamic.as_ref().is_some_and(|d| d.on) { powerd::PROFILE.to_string() } else { ppd.unwrap_or_default() };
-    Some(Profiles { active, available })
+    let active = output("busctl", &["--system", "get-property", PP_DEST, PP_PATH, PP_DEST, "ActiveProfile"]).await?;
+    let list = output("busctl", &["--system", "get-property", PP_DEST, PP_PATH, PP_DEST, "Profiles"]).await.unwrap_or_default();
+    Some(Profiles { active: parse_string(&active)?, available: parse_profiles(&list) })
 }
 
 /// `s "balanced"` to `balanced`.
@@ -150,16 +135,8 @@ fn parse_profiles(s: &str) -> Vec<String> {
     out
 }
 
-/// Switch the power profile. Returns an error message to show if it failed. Dynamic is
-/// tern-powerd's; choosing any other turns it off first (which puts the CPU back as the profile
-/// before it had it), then asks power-profiles-daemon.
+/// Switch the power profile. Returns an error message to show if it failed.
 pub async fn set_profile(name: String) -> Result<(), String> {
-    if name == powerd::PROFILE {
-        return tokio::task::spawn_blocking(|| powerd::set_dynamic(true)).await.map_err(|e| e.to_string())?;
-    }
-    if powerd::available() {
-        tokio::task::spawn_blocking(|| powerd::set_dynamic(false)).await.map_err(|e| e.to_string())??;
-    }
     let out = Command::new("busctl")
         .args(["--system", "set-property", PP_DEST, PP_PATH, PP_DEST, "ActiveProfile", "s", &name])
         .output()
@@ -168,55 +145,12 @@ pub async fn set_profile(name: String) -> Result<(), String> {
     if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// What tern-powerd is doing and its recent history, for the side panel's graph, oldest first.
-#[derive(Default)]
-pub struct Dynamic {
-    pub status: powerd::Status,
-    /// The level (0 Idle to 4 Max, None while off), work in GHz and watts, a point each.
-    pub levels: Vec<Option<u8>>,
-    pub work: VecDeque<f32>,
-    pub watts: VecDeque<f32>,
-    pub cache: iced::widget::canvas::Cache,
-}
-
-impl Dynamic {
-    pub fn set(&mut self, status: powerd::Status, points: Vec<powerd::Point>) {
-        self.status = status;
-        self.levels = points.iter().map(|p| p.level).collect();
-        self.work = points.iter().map(|p| p.work).collect();
-        // a missing reading keeps the line where it was
-        let mut last = 0.0;
-        self.watts = points
-            .iter()
-            .map(|p| {
-                last = p.watts.unwrap_or(last);
-                last
-            })
-            .collect();
-        self.cache.clear();
-    }
-}
-
-/// tern-powerd's status and history, when it's running.
-pub async fn read_dynamic() -> Option<(powerd::Status, Vec<powerd::Point>)> {
-    tokio::task::spawn_blocking(|| {
-        if !powerd::available() {
-            return None;
-        }
-        Some((powerd::status()?, powerd::history().unwrap_or_default()))
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 /// A profile's name for people.
 pub fn profile_label(name: &str) -> &str {
     match name {
         "power-saver" => "Battery saver",
         "balanced" => "Balanced",
         "performance" => "Performance",
-        "dynamic" => "Dynamic",
         other => other,
     }
 }

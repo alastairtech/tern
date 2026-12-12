@@ -1,12 +1,11 @@
 //! The Power page: what happens when you leave the computer idle (on AC and on battery), the
-//! battery's charge limit and low level, power profiles, and Dynamic power (tern-powerd: on or
-//! off, what it's doing, or installing it). The same settings as DankMaterialShell's, read from
-//! it until changed here. Saved in `~/.config/tern/power.toml`; tern-shell acts on them.
+//! battery's charge limit and low level, and power profiles. The same settings as
+//! DankMaterialShell's, read from it until changed here. Saved in `~/.config/tern/power.toml`;
+//! tern-shell acts on them.
 
 use iced::widget::{column, row, text};
-use iced::{Alignment, Length, Task};
+use iced::{Alignment, Length};
 use tern_common::power::{self, Idle, Power, SuspendBehavior, TIMEOUTS};
-use tern_common::powerd;
 
 use crate::Message;
 use crate::ui::{self, El};
@@ -32,7 +31,6 @@ impl std::fmt::Display for Profile {
             "power-saver" => "Power saver",
             "balanced" => "Balanced",
             "performance" => "Performance",
-            "dynamic" => "Dynamic",
             other => other,
         })
     }
@@ -61,11 +59,6 @@ pub enum Msg {
     AutoSaver(bool),
     AcProfile(Profile),
     BatteryProfile(Profile),
-    /// Turn Dynamic power on or off, and how that went.
-    Dynamic(bool),
-    DynamicDone(Result<(), String>),
-    /// Install tern-powerd, in a terminal (it needs your password).
-    InstallPowerd,
 }
 
 fn m(msg: Msg) -> Message {
@@ -80,11 +73,6 @@ pub struct PowerPage {
     /// Hibernate and suspend-then-hibernate work here.
     can_hibernate: bool,
     status: Option<Result<String, String>>,
-    /// What tern-powerd is doing (None: it isn't running), read every couple of seconds.
-    dynamic: Option<powerd::Status>,
-    /// Turning it on or off: the switch shows the choice until it's done.
-    dynamic_pending: Option<bool>,
-    dynamic_error: Option<String>,
 }
 
 /// logind says this computer can hibernate.
@@ -104,62 +92,15 @@ impl PowerPage {
 
     pub fn new() -> PowerPage {
         let has_battery = power::has_battery();
-        PowerPage {
-            cfg: Power::load(),
-            battery_tab: has_battery && power::on_battery(),
-            has_battery,
-            can_hibernate: can_hibernate(),
-            status: None,
-            dynamic: read_dynamic(),
-            dynamic_pending: None,
-            dynamic_error: None,
-        }
-    }
-
-    /// Every couple of seconds while the page shows: what Dynamic is doing now.
-    pub fn tick(&mut self) {
-        if self.dynamic_pending.is_none() {
-            self.dynamic = read_dynamic();
-        }
+        PowerPage { cfg: Power::load(), battery_tab: has_battery && power::on_battery(), has_battery, can_hibernate: can_hibernate(), status: None }
     }
 
     fn idle_mut(&mut self) -> &mut Idle {
         if self.battery_tab { &mut self.cfg.battery } else { &mut self.cfg.ac }
     }
 
-    pub fn update(&mut self, msg: Msg) -> Task<Message> {
+    pub fn update(&mut self, msg: Msg) {
         match msg {
-            Msg::Dynamic(on) => {
-                self.dynamic_pending = Some(on);
-                self.dynamic_error = None;
-                return Task::perform(async move { std::thread::spawn(move || powerd::set_dynamic(on)).join().unwrap_or_else(|_| Err("tern-powerd didn't answer".into())) }, |r| {
-                    m(Msg::DynamicDone(r))
-                });
-            }
-            Msg::DynamicDone(r) => {
-                self.dynamic_pending = None;
-                self.dynamic_error = r.err();
-                self.dynamic = read_dynamic();
-                return Task::none();
-            }
-            Msg::InstallPowerd => {
-                let tern = tern_common::home().join(".local/bin/tern");
-                let script = format!(
-                    "echo 'Installing tern-powerd, for Dynamic power (needs your password):'; {} powerd install && echo 'Done: turn Dynamic power on in Tern Settings.' || echo 'It did not work.'; printf 'Press Enter to close. '; read x",
-                    tern.display()
-                );
-                self.dynamic_error = in_terminal(&script).err();
-                return Task::none();
-            }
-            _ => {}
-        }
-        self.update_settings(msg);
-        Task::none()
-    }
-
-    fn update_settings(&mut self, msg: Msg) {
-        match msg {
-            Msg::Dynamic(_) | Msg::DynamicDone(_) | Msg::InstallPowerd => return,
             Msg::Source(b) => {
                 self.battery_tab = b;
                 return;
@@ -286,11 +227,7 @@ impl PowerPage {
             body = body.push(ui::section("BATTERY")).push(ui::card(battery));
         }
 
-        let profiles: Vec<Profile> = std::iter::once(String::new())
-            .chain(power::PROFILES.iter().map(|s| s.to_string()))
-            .chain(self.dynamic.is_some().then(|| powerd::PROFILE.to_string()))
-            .map(Profile)
-            .collect();
+        let profiles: Vec<Profile> = std::iter::once(String::new()).chain(power::PROFILES.iter().map(|s| s.to_string())).map(Profile).collect();
         let mut prof = column![ui::row_with(
             "On AC power",
             "Switch to this profile when plugged in",
@@ -304,7 +241,6 @@ impl PowerPage {
             ));
         }
         body = body.push(ui::section("POWER PROFILES")).push(ui::card(prof));
-        body = body.push(ui::section("DYNAMIC POWER")).push(ui::card(self.dynamic_card()));
 
         match &self.status {
             Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
@@ -313,72 +249,6 @@ impl PowerPage {
         }
         body.push(text(format!("Saved in {}", power::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())).into()
     }
-}
-
-impl PowerPage {
-    /// Dynamic power: a switch for tern-powerd while it runs, with what it's doing; else what it
-    /// is, and installing it.
-    fn dynamic_card(&self) -> El {
-        let what = "Fits the processor to the work as it changes: its energy preference, turbo, and which cores background work runs on, so only the cores needed are awake";
-        let note = |t: String, c| text(t).size(ui::SIZE - 2.0).color(c);
-        let Some(d) = &self.dynamic else {
-            let mut col = column![
-                row![
-                    column![text("Dynamic power"), text(what).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).width(Length::Fill),
-                    ui::action("Install", Some(m(Msg::InstallPowerd))),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .padding(iced::Padding { top: 6.0, bottom: 6.0, ..Default::default() }),
-                note("It needs tern-powerd, a small system service: installing asks for your password in a terminal".into(), ui::dim()),
-            ]
-            .spacing(6);
-            if let Some(e) = &self.dynamic_error {
-                col = col.push(note(e.clone(), ui::error()));
-            }
-            return col.into();
-        };
-        let on = self.dynamic_pending.unwrap_or(d.on);
-        let mut col = column![ui::toggle_row("Dynamic power", what, on, |b| m(Msg::Dynamic(b)))].spacing(6);
-        let mut lines: Vec<(String, iced::Color)> = Vec::new();
-        if let Some(p) = self.dynamic_pending {
-            lines.push((if p { "Turning it on…" } else { "Turning it off…" }.into(), ui::dim()));
-        } else if d.on {
-            let mut t = format!("Now: {} ({})", d.level, d.reason);
-            if let Some(w) = d.watts {
-                t += &format!(" · {w:.1} W, work {:.1} {}", d.work, d.unit);
-            }
-            lines.push((t, ui::dim()));
-            let bg = if d.background == "all" { "any core".to_string() } else { format!("CPUs {}", d.background) };
-            lines.push((format!("Energy preference {} · turbo {} · background work on {bg}", d.epp, d.boost), ui::dim()));
-        } else {
-            lines.push(("Off: the power profile you choose is used as it is. It's also in the battery menu, and on the side panel's graph.".into(), ui::dim()));
-        }
-        if !d.error.is_empty() {
-            lines.push((d.error.clone(), ui::error()));
-        }
-        if let Some(e) = &self.dynamic_error {
-            lines.push((e.clone(), ui::error()));
-        }
-        lines.push((d.cpu.clone(), ui::dim()));
-        for (t, c) in lines {
-            col = col.push(note(t, c));
-        }
-        col.padding(iced::Padding { bottom: 8.0, ..Default::default() }).into()
-    }
-}
-
-/// tern-powerd's status, when it's running.
-fn read_dynamic() -> Option<powerd::Status> {
-    if powerd::available() { powerd::status() } else { None }
-}
-
-/// Run a script in a terminal (for what needs your password: there's no polkit agent in the Tern
-/// session to ask instead).
-fn in_terminal(script: &str) -> Result<(), String> {
-    let term = tern_common::home().join(".local/bin/tern-terminal");
-    let term = if term.exists() { term.display().to_string() } else { "alacritty".into() };
-    std::process::Command::new(term).args(["-e", "sh", "-c", script]).spawn().map(|_| ()).map_err(|e| format!("Couldn't open a terminal: {e}"))
 }
 
 /// What suspending does, for the pick list.
@@ -399,6 +269,8 @@ fn apply_charge_limit(limit: u8) -> Result<String, String> {
         "echo 'Setting the battery charge limit to {limit}% (needs your password):'; echo {limit} | sudo tee {} >/dev/null && echo 'Done.' || echo 'It did not work.'; printf 'Press Enter to close. '; read x",
         file.display()
     );
-    in_terminal(&script)?;
+    let term = tern_common::home().join(".local/bin/tern-terminal");
+    let term = if term.exists() { term.display().to_string() } else { "alacritty".into() };
+    std::process::Command::new(term).args(["-e", "sh", "-c", &script]).spawn().map_err(|e| format!("Couldn't open a terminal: {e}"))?;
     Ok("A terminal is asking for your password to set the limit".into())
 }

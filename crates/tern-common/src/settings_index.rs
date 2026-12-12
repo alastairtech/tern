@@ -103,7 +103,6 @@ pub const SETTINGS: &[Setting] = &[
     s("power", "Battery", "Low battery", "warning"),
     s("power", "Battery", "Power saver when low", "battery saver"),
     s("power", "Power profiles", "Power profile", "performance balanced power saver"),
-    s("power", "Dynamic power", "Dynamic power", "tern-powerd cpu cores turbo efficiency automatic"),
     s("printers", "Printers", "Default printer", "main printer"),
     s("printers", "Printers", "Print a test page", "test"),
     s("printers", "Print queue", "Cancel printing", "job queue stuck"),

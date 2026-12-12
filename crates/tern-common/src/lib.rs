@@ -49,4 +49,3 @@ pub fn parse_hex(s: &str) -> Option<u32> {
 pub mod power;
 pub mod weather;
 pub mod account;
-pub mod powerd;
