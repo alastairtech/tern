@@ -62,6 +62,7 @@ pub const PAGES: &[Page] = &[
     Page { arg: "shortcuts", name: "Shortcuts", group: Admin, blurb: "Key bindings for the Tern session", short: "Key bindings for Tern", keys: "keybindings keys hotkeys binds" },
     Page { arg: "apps", name: "Default apps", group: Admin, blurb: "Which apps open your links and files", short: "Apps for links and files", keys: "default applications open with mime" },
     Page { arg: "time", name: "Time & weather", group: Admin, blurb: "Timezone, location and the weather", short: "Timezone and weather", keys: "clock timezone location weather" },
+    Page { arg: "region", name: "Language & region", group: Admin, blurb: "Your language, and how dates, times, numbers and money look", short: "Language and formats", keys: "language region locale formats date number currency translation" },
     Page { arg: "about", name: "About", group: Admin, blurb: "Tern and the work it's built on", short: "Tern and its credits", keys: "credits version licence" },
 ];
 
@@ -195,6 +196,10 @@ pub const SETTINGS: &[Setting] = &[
     s("apps", "Open with", "PDF documents", "pdf viewer"),
     s("apps", "File dialogs", "File dialogs", "portal gtk kde file chooser"),
     // Time & weather
+    s("region", "Yours", "Language", "language locale translation"),
+    s("region", "Yours", "Formats", "date format number currency money measurement metric paper a4 letter"),
+    s("region", "This computer", "Language for the login screen", "system locale localectl"),
+    s("region", "Add a language", "Add a language", "locale-gen install language"),
     s("time", "Timezone", "Timezone", "time zone clock"),
     s("time", "Location", "Location", "city"),
     s("time", "Weather", "Show the weather", "forecast"),

@@ -18,6 +18,17 @@ case ":$PATH:" in
 *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
 
+# Your language and formats (Tern Settings → Language & region), over whatever the login screen
+# set: Arch's profile script reads this file only when LANG isn't set already. The formats are
+# cleared first, so ones the file leaves out follow its LANG.
+locale_conf="${XDG_CONFIG_HOME:-$HOME/.config}/locale.conf"
+if [ -r "$locale_conf" ]; then
+    unset LC_ALL LC_NUMERIC LC_TIME LC_MONETARY LC_PAPER LC_MEASUREMENT LC_ADDRESS LC_TELEPHONE LC_NAME
+    set -a
+    . "$locale_conf"
+    set +a
+fi
+
 if systemctl --user -q is-active tern.service || systemctl --user -q is-active niri.service; then
     echo 'A niri or Tern session is already running.'
     exit 1

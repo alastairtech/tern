@@ -50,6 +50,9 @@ pub struct Data {
     /// The default printer (or the first) and its state, and jobs waiting.
     pub printer: Option<(String, String)>,
     pub print_jobs: usize,
+    /// Your language's name, and today's date in your formats.
+    pub language: String,
+    pub region_date: String,
 }
 
 pub struct Hero {
@@ -197,6 +200,7 @@ impl canvas::Program<Message> for Hero {
             Page::Shortcuts => shortcuts(&mut p),
             Page::Apps => apps(&mut p, d),
             Page::TimeWeather => time(&mut p, d),
+            Page::Region => region(&mut p, d),
             Page::About => about(&mut p),
             Page::Home | Page::System => {}
         }
@@ -715,6 +719,21 @@ fn apps(p: &mut Pen, d: &Data) {
 }
 
 /// A clock at the time here, a globe with your place, and the weather.
+/// Two speech bubbles in different scripts, your language and today's date in your formats.
+fn region(p: &mut Pen, d: &Data) {
+    let bubble = |p: &mut Pen, x: f32, y: f32, w: f32, fill, label: &str, colour| {
+        p.rect(x, y, w, 56.0, 14.0, Some(fill), Some((ui::line(), 1.5)));
+        // the tail
+        p.line(pt(x + 22.0, y + 56.0), pt(x + 16.0, y + 70.0), ui::line(), 1.5);
+        p.line(pt(x + 16.0, y + 70.0), pt(x + 36.0, y + 56.0), ui::line(), 1.5);
+        p.text(label.to_string(), x + w / 2.0, y + 28.0, ui::SIZE + 10.0, colour, Alignment::Center, false);
+    };
+    bubble(p, 270.0, 30.0, 96.0, ui::surface(), "Aa", ui::text_colour());
+    bubble(p, 340.0, 62.0, 96.0, alpha(p.accent, 0.18), "Ωλ", p.accent);
+    p.label("LANGUAGE", if d.language.is_empty() { "–".to_string() } else { short(&d.language, 30) }, 40.0, 40.0, Alignment::Start);
+    p.label("FORMATS", if d.region_date.is_empty() { "–".to_string() } else { d.region_date.clone() }, 660.0, 40.0, Alignment::End);
+}
+
 fn time(p: &mut Pen, d: &Data) {
     let (cx, cy, r) = (150.0, 72.0, 52.0);
     p.circle(cx, cy, r, Some(ui::surface()), Some((ui::line(), 1.5)));
