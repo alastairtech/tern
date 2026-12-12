@@ -12,9 +12,12 @@
 //!   tern-powerd status    what it's doing
 //!   tern-powerd watch     the same, every second
 //!   tern-powerd on|off    turn Dynamic on or off
+//!   tern-powerd compare   the same workload under each power profile, and the energy each took
+//!                         (--quick: shorter; --all: Performance too; --rounds N)
 //!   tern-powerd detect    the CPU layout and settings it would use, and a few seconds of readings
 //!                         (no root needed; power readings need it)
 
+mod compare;
 mod cpu;
 mod knobs;
 mod policy;
@@ -78,12 +81,13 @@ fn main() {
             Err(e) => fail(&e),
         },
         Some("detect") => detect(),
+        Some("compare") => compare::compare(&args[1..]),
         Some(w @ ("on" | "off")) => {
             if let Err(e) = tern_common::powerd::set_dynamic(w == "on") {
                 fail(&e);
             }
         }
-        Some(other) => fail(&format!("unknown command: {other} (status, watch, history, on, off, detect)")),
+        Some(other) => fail(&format!("unknown command: {other} (status, watch, history, on, off, compare, detect)")),
     }
 }
 
@@ -369,6 +373,9 @@ fn answer(shared: &Mutex<Shared>, line: &str, uid: Option<u32>) -> String {
     match line {
         "status" => shared.lock().unwrap().status.format(),
         "history" => shared.lock().unwrap().history.iter().map(|p| p.format() + "\n").collect(),
+        // the processor package's energy counters, for tern-powerd compare (a line each:
+        // rapl MICROJOULES WRAPS_AT); nothing when there are none
+        "energy" => sample::rapl_counters().into_iter().map(|(uj, range)| format!("rapl {uj} {range}\n")).collect(),
         "dynamic on" | "dynamic off" => {
             if !uid.is_some_and(may_change) {
                 return "error: only someone logged in at this computer can change it\n".into();

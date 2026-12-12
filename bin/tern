@@ -25,6 +25,8 @@
 #                   start it with the computer (asks for your password)
 #   tern powerd remove    stop and remove it (the CPU settings go back as they were)
 #   tern powerd status    what Dynamic is doing (watch: every second)
+#   tern powerd compare   run the same workload under each power profile and compare the energy
+#                   each took (--quick: shorter; --all: Performance too; --rounds N: repeat)
 #   tern cursors    download more cursor themes into ~/.local/share/icons (--force fetches
 #                   them again even when they're there)
 set -euo pipefail
@@ -380,6 +382,12 @@ if [ "$CMD" = greeter ] || [ "$CMD" = powerd ]; then
     [ $# -gt 0 ] && shift
 fi
 NO_BUILD=0 FORCE=0
+# tern powerd compare takes options of its own
+PASS=()
+if [ "$CMD" = powerd ] && [ "$SUB" = compare ]; then
+    PASS=("$@")
+    set --
+fi
 for arg in "$@"; do
     case "$arg" in
     --no-build) NO_BUILD=1 ;;
@@ -513,8 +521,14 @@ powerd)
     status | watch)
         if [ -x "$POWERD_BIN" ]; then "$POWERD_BIN" "$SUB"; else "$REPO/target/release/tern-powerd" "$SUB"; fi
         ;;
+    compare)
+        # this checkout's build, so it's the latest even before tern update installs it
+        say "Building tern-powerd (release)"
+        cargo build -q --release --manifest-path "$REPO/Cargo.toml" -p tern-powerd
+        "$REPO/target/release/tern-powerd" compare "${PASS[@]}"
+        ;;
     *)
-        warn "usage: tern powerd install|remove|status|watch"
+        warn "usage: tern powerd install|remove|status|watch|compare"
         exit 1
         ;;
     esac

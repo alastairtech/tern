@@ -94,8 +94,14 @@ fn rapl_zones() -> Vec<Rapl> {
     out
 }
 
+/// The package energy counters now, each (microjoules, the value it wraps at), for `energy` on
+/// the socket (they're root's to read).
+pub fn rapl_counters() -> Vec<(u64, u64)> {
+    rapl_zones().into_iter().map(|z| (z.last, z.range)).collect()
+}
+
 /// The battery's discharge rate in watts, when it's discharging.
-fn battery_watts() -> Option<f32> {
+pub fn battery_watts() -> Option<f32> {
     let dir = std::fs::read_dir("/sys/class/power_supply").ok()?;
     let mut total = None;
     for e in dir.flatten() {
