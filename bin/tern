@@ -152,7 +152,7 @@ stray_pids() {
         comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
         # tern-shell's own helpers (the lock watcher, status reads), not apps
         case "$comm" in
-        dbus-monitor | udevadm | nmcli | pactl | wpctl | busctl | upower | playerctl | fd | fc-list | gsettings | systemd-run) continue ;;
+        dbus-monitor | udevadm | nmcli | pactl | wpctl | busctl | upower | playerctl | fd | fc-list | gsettings | systemd-run | wlsunset) continue ;;
         esac
         echo "$pid"
     done

@@ -618,10 +618,17 @@ pub enum PaneSection {
 /// have one: `Some((state, message))`) turns it on or off. A tile that's on is tinted.
 fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Option<bool>, Message)>, open: bool, section: PaneSection) -> Element<'static, Message> {
     let on = power.as_ref().is_some_and(|(on, _)| *on == Some(true));
+    // one line, so tiles side by side stay the same height (less room beside a pill)
+    let sub = truncate(&sub, if power.is_some() { 15 } else { 24 });
     let pill = power.map(|(on, power)| pill(on, power));
     let mut line: iced::widget::Row<'static, Message> = row![
         svg(svg::Handle::from_memory(icon)).width(16).height(16).style(move |_, _| svg::Style { color: Some(if on { theme::accent() } else { theme::dim() }) }),
-        column![text(label).color(theme::text()), text(sub).size(theme::SIZE - 2.0).color(if on { theme::soft() } else { theme::dim() })].spacing(2).width(Length::Fill)
+        column![
+            text(label).color(theme::text()).wrapping(iced::widget::text::Wrapping::None),
+            text(sub).size(theme::SIZE - 2.0).color(if on { theme::soft() } else { theme::dim() }).wrapping(iced::widget::text::Wrapping::None)
+        ]
+        .spacing(2)
+        .width(Length::Fill)
     ]
     .spacing(10)
     .align_y(Alignment::Center);
@@ -4879,11 +4886,11 @@ impl Shell {
         .spacing(8);
         let c = &self.config;
         let hhmm = |s: &str| config::Config::parse_hhmm(s).map_or_else(|| s.to_string(), |v| format!("{:02}:{:02}", v / 60, v % 60));
-        let times = format!("{} to {}", hhmm(&c.night_light_from), hhmm(&c.night_light_to));
+        let times = format!("{}–{}", hhmm(&c.night_light_from), hhmm(&c.night_light_to));
         let place = self.weather_cfg.place.as_ref().map(|p| p.name.clone());
         let night_sub = match (c.night_light, c.night_light_schedule, &place) {
             (false, _, _) => "Off".to_string(),
-            (true, config::NightSchedule::Sun, Some(_)) => "Sunset to sunrise".to_string(),
+            (true, config::NightSchedule::Sun, Some(_)) => "Sunset–sunrise".to_string(),
             (true, _, _) => times.clone(),
         };
         let toggles_look = row![
