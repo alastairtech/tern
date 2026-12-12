@@ -20,7 +20,8 @@
 #
 # Environment: TERN_DIR (where the code goes, default ~/.local/share/tern/src),
 # TERN_YES=1 (answer yes to every question), TERN_COSMIC=1 or 0 (the COSMIC apps),
-# TERN_GREETER=1 or 0 (the login screen, offered only when none is set up),
+# TERN_GREETER=1 or 0 (Tern's login screen: on by default when there's none, off when there's
+# another to switch from),
 # TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
 # TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
 # TERN_KEYRING=1 or 0 (GNOME Keyring, unlocked at login; on unless 0),
@@ -606,7 +607,7 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
         "Account    $name (with sudo; root's password is locked)"
         "Computer   $host, $tz, $locale, keyboard $keymap"
         ""
-        "Then       Tern, graphics drivers, the ReGreet login screen"
+        "Then       Tern, graphics drivers, Tern's login screen"
         "           (with fingerprint login), the latest niri,"
         "           NetworkManager, Bluetooth, firewalld, Flatpak"
         "           with Flathub and the Bazaar app store$([ "$cosmic" = 1 ] && echo ',')")
@@ -1187,15 +1188,26 @@ if [ -f "$src/session/tern.desktop" ] && session_current; then
     ok "Tern is on the login screen"
 fi
 
-# A login screen. A minimal install has no login screen (display manager), so offer greetd with
-# ReGreet: a small GTK login screen shown by cage (a kiosk compositor), with no desktop
-# environment behind it. It lists Tern from the session file above. Fingerprint login goes
-# through greetd's PAM stack: touch the sensor, or type the password after 10 seconds (or right
-# away with no finger enrolled). A login screen that's already set up is left alone.
+# A login screen: Tern's own (tern-greeter, in a bare niri, for greetd). It lists Tern from the
+# session file above. Fingerprint login goes through its PAM file: touch the sensor, or type the
+# password (it goes in once the reader stops waiting). A minimal install has no login screen
+# (display manager), so it's set up by default. Another one that's already set up (GDM, SDDM,
+# greetd with ReGreet…) is offered to be switched, off unless ticked: 'tern greeter remove' puts
+# it back. Tern's, already set up, is updated with the rest.
 dm_link=/etc/systemd/system/display-manager.service
-greeter_offer=0
-if [ -e "$dm_link" ]; then
-    ok "Login screen: $(basename "$(readlink -f "$dm_link")" .service)"
+dm_name=""
+[ -e "$dm_link" ] && dm_name=$(basename "$(readlink -f "$dm_link")" .service)
+greeter_offer=0 # 1: there's none, 2: switch from another, 3: Tern's, to update
+if [ "$dm_name" = greetd ] && grep -qs tern-greeter /etc/greetd/config.toml; then
+    greeter_offer=3
+    ok "Login screen: Tern's"
+elif [ -n "$dm_name" ]; then
+    if [ "$dm_name" = greetd ]; then # name its greeter: ReGreet, tuigreet…
+        g=$(sed -n 's/^ *command *= *"\(.*\)"/\1/p' /etc/greetd/config.toml 2>/dev/null | grep -oE '[^ /]*greet[^ ]*' | head -1) || true
+        [ -n "$g" ] && dm_name="greetd with $g"
+    fi
+    ok "Login screen: $dm_name"
+    [ "$PACMAN" = 1 ] && greeter_offer=2
 elif [ "$PACMAN" = 1 ]; then
     greeter_offer=1
     todo "A login screen: there's none, only a text console at boot"
@@ -1213,6 +1225,7 @@ fi
 keyring_pam_file() { # the PAM file of a login screen's service name
     case "$1" in
     gdm) echo /etc/pam.d/gdm-password ;;
+    greetd) [ "$greeter_offer" = 3 ] && echo /etc/pam.d/tern-greeter || echo /etc/pam.d/greetd ;;
     *) echo "/etc/pam.d/$1" ;;
     esac
 }
@@ -1365,9 +1378,11 @@ fi
 if [ "$session_needed" = 1 ]; then
     plan_add session "Tern on the login screen" "its session entry and app permission prompts" "$(default_on)"
 fi
-if [ "$greeter_offer" = 1 ]; then
-    plan_add greeter "Login screen" "greetd with ReGreet, and fingerprint login" "$(default_on "${TERN_GREETER:-${TERN_GDM:-}}")"
-fi
+case "$greeter_offer" in
+1) plan_add greeter "Login screen" "Tern's, with fingerprint login (greetd)" "$(default_on "${TERN_GREETER:-${TERN_GDM:-}}")" ;;
+2) plan_add greeter "Tern's login screen" "in place of $dm_name ('tern greeter remove' puts it back)" "$(default_on "${TERN_GREETER:-0}")" ;;
+3) plan_add greeter "Tern's login screen" "update it with the rest" "$(default_on "${TERN_GREETER:-}")" ;;
+esac
 if [ "$keyring_offer" = 1 ]; then
     keyring_detail="GNOME Keyring for saved passwords: $(printf '%s\n' "${keyring_missing[@]}" | paste -sd, | sed 's/,/, /g')"
     plan_add keyring "Keyring" "$keyring_detail" "$(default_on "${TERN_KEYRING:-1}")"
@@ -1597,32 +1612,37 @@ fi
 # --- a login screen ---
 greeter=0
 if chosen greeter; then
-    greeter=1
-    greeter_pkgs=(greetd greetd-regreet cage fprintd)
-    # GTK needs at least one font; a minimal install may have none.
+    # greeter=1: set up just now (not only updated), for the keyring and what to do next
+    [ "$greeter_offer" = 3 ] || greeter=1
+    greeter_pkgs=(greetd fprintd)
+    # the login screen needs at least one font; a minimal install may have none.
     [ -n "$(fc-list 2>/dev/null | head -1)" ] || greeter_pkgs+=(noto-fonts)
     greeter_install() {
         pacman_s "${greeter_pkgs[@]}"
-        printf '%s\n' '[terminal]' 'vt = 1' '' '[default_session]' \
-            'command = "cage -s -mlast -- regreet"' 'user = "greeter"' |
-            sudo tee /etc/greetd/config.toml >/dev/null
-        # pam_fprintd before the password; it moves on at once when no finger is enrolled.
-        if ! grep -q pam_fprintd /etc/pam.d/greetd 2>/dev/null; then
-            sudo sed -i -E '0,/^auth[[:space:]]+include/s//auth       sufficient   pam_fprintd.so max-tries=1 timeout=10\n&/' /etc/pam.d/greetd
-        fi
-        sys_units enable greetd.service
+        # builds it, then session/tern-greeter-setup installs it as root, turns off any other
+        # login screen and starts greetd at boot
+        "$src/bin/tern" greeter install
         # make sure: a login screen that silently isn't there leaves you at a text console
-        pacman -Q greetd greetd-regreet cage >/dev/null || {
-            echo "greetd, ReGreet or cage didn't install"
+        grep -qs tern-greeter /etc/greetd/config.toml && [ -x /usr/local/bin/tern-greeter ] || {
+            echo "greetd isn't set to show Tern's login screen"
             exit 1
         }
-        enabled greetd.service && [ -L /etc/systemd/system/display-manager.service ] || {
+        enabled greetd.service && [ "$(basename "$(readlink -f /etc/systemd/system/display-manager.service)")" = greetd.service ] || {
             echo "greetd isn't set to start at boot"
             exit 1
         }
     }
-    run "Setting up the ReGreet login screen" greeter_install
-    reboot=1
+    case "$greeter_offer" in
+    3) run "Updating Tern's login screen" greeter_install ;;
+    2)
+        run "Switching from $dm_name to Tern's login screen" greeter_install
+        reboot=1
+        ;;
+    *)
+        run "Setting up Tern's login screen" greeter_install
+        reboot=1
+        ;;
+    esac
 elif [ "$greeter_offer" = 1 ]; then
     warn "Skipped the login screen: start Tern from the console with:  tern-session"
 fi
@@ -1677,7 +1697,7 @@ if chosen firewall; then
 fi
 
 # --- a keyring ---
-# After the login screen, so a ReGreet set up just now gets it too. Each line goes at the end of
+# After the login screen, so one set up just now gets it too. Each line goes at the end of
 # its kind (auth, session, password), after the includes: optional, so a keyring that can't be
 # unlocked never stops a login. Lines already there (Arch's GDM, SDDM and LightDM files have
 # them) are left as they are.
@@ -1699,7 +1719,7 @@ if chosen keyring; then
     keyring_install() {
         pacman -Q gnome-keyring >/dev/null 2>&1 || pacman_s gnome-keyring
         local f
-        [ "$greeter" = 1 ] && keyring_logins+=(/etc/pam.d/greetd)
+        [ "$greeter" = 1 ] && keyring_logins+=(/etc/pam.d/tern-greeter)
         for f in "${keyring_logins[@]}"; do
             pam_add "$f" auth
             pam_add "$f" session auto_start
