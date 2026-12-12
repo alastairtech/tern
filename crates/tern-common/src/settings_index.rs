@@ -50,6 +50,7 @@ pub const PAGES: &[Page] = &[
     Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate, scale and night light", short: "Layout, scale, night light", keys: "monitors screens night light" },
     Page { arg: "input", name: "Keyboard & mouse", group: Hardware, blurb: "Keyboard layout and repeat, the mouse and the touchpad", short: "Keyboard, mouse, touchpad", keys: "input keyboard mouse touchpad trackpad pointer" },
     Page { arg: "power", name: "Power", group: Hardware, blurb: "Idle, sleep, battery and power profiles", short: "Idle, sleep and battery", keys: "battery sleep suspend idle" },
+    Page { arg: "printers", name: "Printers", group: Hardware, blurb: "Your printers, the print queue and adding one", short: "Printers and the queue", keys: "printer printing print cups queue" },
     Page { arg: "theme", name: "Theme", group: Appearance, blurb: "Light or dark, accent colour, icons, fonts and the cursor, and saved themes", short: "Mode, accent, icons", keys: "colour color accent look icons fonts cursor dark light dim mode themes" },
     Page { arg: "wallpaper", name: "Wallpaper", group: Appearance, blurb: "The desktop and lock screen backgrounds", short: "Desktop and lock screen", keys: "background lock screen picture" },
     Page { arg: "unibar", name: "UniBar", group: Appearance, blurb: "The bar, its items, clock and search", short: "Bar items, clock, search", keys: "bar panel taskbar" },
@@ -101,6 +102,10 @@ pub const SETTINGS: &[Setting] = &[
     s("power", "Battery", "Low battery", "warning"),
     s("power", "Battery", "Power saver when low", "battery saver"),
     s("power", "Power profiles", "Power profile", "performance balanced power saver"),
+    s("printers", "Printers", "Default printer", "main printer"),
+    s("printers", "Printers", "Print a test page", "test"),
+    s("printers", "Print queue", "Cancel printing", "job queue stuck"),
+    s("printers", "Add a printer", "Add a printer", "network wifi airprint ipp driverless usb"),
     // Theme
     s("theme", "Accent colour", "Accent colour", "color highlight theme"),
     s("theme", "Accent colour", "Custom colour", "hex accent"),

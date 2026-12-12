@@ -40,6 +40,7 @@ mod term;
 mod users;
 mod timeweather;
 mod powerpage;
+mod printers;
 mod rules;
 mod themes;
 mod ui;
@@ -65,6 +66,7 @@ pub enum Page {
     Displays,
     Input,
     Power,
+    Printers,
     Theme,
     Wallpaper,
     UniBar,
@@ -88,6 +90,7 @@ impl Page {
             Page::Displays => "displays",
             Page::Input => "input",
             Page::Power => "power",
+            Page::Printers => "printers",
             Page::Theme => "theme",
             Page::Wallpaper => "wallpaper",
             Page::UniBar => "unibar",
@@ -129,6 +132,7 @@ impl Page {
             "overview" | "switcher" => Some(Page::Overview),
             "notifications" | "notification" | "osd" | "dnd" => Some(Page::Notifications),
             "power" | "battery" | "idle" | "sleep" => Some(Page::Power),
+            "printers" | "printer" | "printing" | "print" | "cups" => Some(Page::Printers),
             "time" | "timezone" | "location" | "weather" => Some(Page::TimeWeather),
             "users" | "user" | "account" | "fingerprint" => Some(Page::Users),
             "privacy" | "permissions" | "firewall" => Some(Page::Privacy),
@@ -147,6 +151,7 @@ pub enum Message {
     Displays(displays::Msg),
     Wall(wall::Msg),
     Bar(unibar::Msg),
+    Printers(printers::Msg),
     Themes(themes::Msg),
     Look(look::Msg),
     Input(input::Msg),
@@ -185,6 +190,7 @@ struct Settings {
     bar: unibar::UniBar,
     windows: look::Windows,
     themes: themes::Themes,
+    printers: printers::Printers,
     input: input::InputPage,
     keys: keys::Keys,
     power: powerpage::PowerPage,
@@ -228,7 +234,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
@@ -249,6 +255,7 @@ impl Settings {
             Page::System | Page::Home => load_system(),
             Page::Displays => self.displays.refresh(),
             Page::Privacy => self.privacy.refresh(),
+            Page::Printers => self.printers.opened(),
             _ => Task::none(),
         }
     }
@@ -257,6 +264,7 @@ impl Settings {
         match message {
             Message::SystemInfo(i) => self.system = Some(i),
             Message::Displays(m) => return self.displays.update(m),
+            Message::Printers(m) => return self.printers.update(m),
             Message::Page(p) => {
                 let changed = self.page != p;
                 self.page = p;
@@ -401,6 +409,10 @@ impl Settings {
                 // apps may ask while the page is open
                 if self.page == Page::Privacy {
                     return Task::batch([slide, self.privacy.reload()]);
+                }
+                // jobs come and go, and setting printing up finishes in a terminal
+                if self.page == Page::Printers {
+                    return Task::batch([slide, self.printers.refresh()]);
                 }
                 return slide;
             }
@@ -583,9 +595,12 @@ impl Settings {
         let items = c.items();
         let ((lock, off, sleep), on_battery) = self.power.idle_now();
         let (name, fingers, others) = self.users.summary();
+        let (printer, print_jobs) = self.printers.summary();
         let accent = ui::accent();
         let hex = |v: f32| (v * 255.0).round() as u8;
         hero::Data {
+            printer,
+            print_jobs,
             displays: self.system.as_ref().map(|i| i.displays.clone()).unwrap_or_default(),
             battery: self.system.as_ref().and_then(|i| i.battery.clone()),
             idle: (lock, off, sleep),
@@ -637,6 +652,7 @@ impl Settings {
             Page::Overview => overview::view(&self.bar.cfg, &self.overview, &self.overview_status),
             Page::Notifications => notifications::view(&self.bar.cfg),
             Page::Power => self.power.view(),
+            Page::Printers => self.printers.view(),
             Page::TimeWeather => self.timeweather.view(),
             Page::Users => self.users.view(),
             Page::Privacy => self.privacy.view(),

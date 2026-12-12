@@ -47,6 +47,9 @@ pub struct Data {
     pub apps: Vec<(String, String)>,
     pub zone: String,
     pub clock_24h: bool,
+    /// The default printer (or the first) and its state, and jobs waiting.
+    pub printer: Option<(String, String)>,
+    pub print_jobs: usize,
 }
 
 pub struct Hero {
@@ -182,6 +185,7 @@ impl canvas::Program<Message> for Hero {
             Page::Displays => displays(&mut p, d),
             Page::Input => input(&mut p, d),
             Page::Power => power(&mut p, d),
+            Page::Printers => printers(&mut p, d),
             Page::Theme => theme(&mut p, d),
             Page::Wallpaper => wallpaper(&mut p),
             Page::UniBar => unibar(&mut p, d),
@@ -343,6 +347,37 @@ fn power(p: &mut Pen, d: &Data) {
         p.text(*name, x, ly, ui::SIZE - 1.0, if never { ui::dim() } else { ui::text_colour() }, Alignment::Center, false);
         p.text(minutes(*s), x, ly + 15.0, ui::SIZE - 3.0, ui::dim(), Alignment::Center, true);
     }
+}
+
+/// A printer with a page coming out, and the default printer's name, state and queue.
+fn printers(p: &mut Pen, d: &Data) {
+    let (x, y, w, h) = (240.0, 52.0, 220.0, 70.0);
+    // the paper going in at the back
+    p.rect(x + 40.0, y - 30.0, w - 80.0, 40.0, 3.0, Some(ui::surface2()), Some((ui::line(), 1.5)));
+    // the body
+    p.rect(x, y, w, h, 12.0, Some(ui::surface()), Some((ui::line(), 1.5)));
+    p.rect(x + 22.0, y + h - 22.0, w - 44.0, 8.0, 4.0, Some(ui::panel()), Some((ui::line(), 1.0)));
+    let ready = d.printer.is_some();
+    p.circle(x + w - 22.0, y + 18.0, 5.0, Some(if ready { p.accent } else { ui::line() }), None);
+    // the page coming out, with lines of text
+    let (px, py, pw) = (x + 34.0, y + h - 18.0, w - 68.0);
+    p.rect(px, py, pw, 46.0, 3.0, Some(ui::text_colour()), None);
+    for (i, frac) in [0.7, 0.85, 0.55].iter().enumerate() {
+        p.rect(px + 14.0, py + 12.0 + i as f32 * 9.0, (pw - 28.0) * frac, 3.0, 1.5, Some(alpha(ui::panel(), 0.5)), None);
+    }
+    match &d.printer {
+        Some((name, state)) => {
+            p.label("PRINTER", short(name, 26), 40.0, 40.0, Alignment::Start);
+            p.label("STATE", state.clone(), 40.0, 100.0, Alignment::Start);
+        }
+        None => p.label("PRINTER", "None yet", 40.0, 40.0, Alignment::Start),
+    }
+    let q = match d.print_jobs {
+        0 => "Empty".to_string(),
+        1 => "1 job".to_string(),
+        n => format!("{n} jobs"),
+    };
+    p.label("QUEUE", q, 660.0, 40.0, Alignment::End);
 }
 
 /// The accent, the two fonts, the icon set and the cursor.
