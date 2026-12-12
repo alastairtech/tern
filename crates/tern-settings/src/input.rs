@@ -447,6 +447,10 @@ pub enum Msg {
     ClickMethod(&'static str),
     Save,
     Reset,
+    /// The on-screen keyboard: when it opens by itself, and its key height (saved on release).
+    OskAuto(tern_common::osk::Auto),
+    OskKeys(f32),
+    OskSave,
 }
 
 fn m(msg: Msg) -> Message {
@@ -463,6 +467,8 @@ pub struct InputPage {
     others: Vec<std::path::PathBuf>,
     status: Option<Result<String, String>>,
     tern_session: bool,
+    osk: tern_common::osk::Settings,
+    touchscreen: bool,
 }
 
 impl InputPage {
@@ -477,7 +483,7 @@ impl InputPage {
     pub fn new() -> InputPage {
         let (input, managed) = Input::load();
         let (layouts, variants) = xkb_lists();
-        InputPage { input, managed, layouts, variants, touchpad: has_touchpad(), others: other_sources(), status: None, tern_session: niri::in_tern_session() }
+        InputPage { input, managed, layouts, variants, touchpad: has_touchpad(), others: other_sources(), status: None, tern_session: niri::in_tern_session(), osk: tern_common::osk::Settings::load(), touchscreen: tern_common::osk::has_touchscreen() }
     }
 
     fn save(&mut self) {
@@ -502,6 +508,14 @@ impl InputPage {
                 self.status = Some(Err(e));
             }
         }
+    }
+
+    /// tern-osk reads it each time it opens.
+    fn save_osk(&mut self) {
+        self.status = match self.osk.save() {
+            Ok(()) => Some(Ok("Saved: the on-screen keyboard uses it next time it opens".into())),
+            Err(e) => Some(Err(format!("Couldn't save {}: {e}", tern_common::osk::path().display()))),
+        };
     }
 
     pub fn update(&mut self, msg: Msg) {
@@ -548,6 +562,19 @@ impl InputPage {
             Msg::ScrollMethod(s) => i.touchpad.scroll_method = s.into(),
             Msg::ClickMethod(c) => i.touchpad.click_method = c.into(),
             Msg::Save => {}
+            Msg::OskAuto(a) => {
+                self.osk.auto = a;
+                self.save_osk();
+                return;
+            }
+            Msg::OskKeys(v) => {
+                self.osk.key_height = v.round() as u32;
+                return;
+            }
+            Msg::OskSave => {
+                self.save_osk();
+                return;
+            }
             Msg::Reset => {
                 let _ = std::fs::remove_file(toml_path());
                 // niri.kdl has no input block of its own now (until tern update makes it again), so
@@ -701,6 +728,21 @@ impl InputPage {
             body = body.push(text("No touchpad found. These apply when one is connected.").size(ui::SIZE - 1.0).color(ui::dim()));
         }
         body = body.push(ui::card(pad));
+        let o = &self.osk;
+        let osk = column![
+            ui::choice(
+                "Opens by itself",
+                "When a text field is tapped or clicked. UniBar's keyboard button shows or hides it any time",
+                tern_common::osk::Auto::ALL.iter().map(|a| (a.name(), o.auto == *a, m(Msg::OskAuto(*a)))).collect(),
+            ),
+            ui::divider(),
+            ui::slider_row("Key height", o.key_height, 40.0..=80.0, " px", |x| m(Msg::OskKeys(x)), m(Msg::OskSave)),
+        ];
+        body = body.push(ui::section("ON-SCREEN KEYBOARD"));
+        if !self.touchscreen {
+            body = body.push(text("No touchscreen found: “With a touchscreen” keeps it closed until one is connected.").size(ui::SIZE - 1.0).color(ui::dim()));
+        }
+        body = body.push(ui::card(osk));
         match &self.status {
             Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
             Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),

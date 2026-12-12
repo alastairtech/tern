@@ -94,6 +94,8 @@ pub const SETTINGS: &[Setting] = &[
     s("input", "Touchpad", "Tap and drag", "trackpad drag"),
     s("input", "Touchpad", "Touchpad scrolling", "two fingers edge"),
     s("input", "Touchpad", "Right-click", "secondary click corner"),
+    s("input", "On-screen keyboard", "Opens by itself", "osk virtual touch keyboard touchscreen tablet onscreen"),
+    s("input", "On-screen keyboard", "Key height", "osk virtual touch keyboard size bigger"),
     // Power
     s("power", "When idle", "Lock after", "idle timeout away"),
     s("power", "When idle", "Turn off displays after", "screen blank dpms"),

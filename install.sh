@@ -950,10 +950,10 @@ conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 tern_files=(
     "$HOME/.local/bin/tern" "$HOME/.local/bin/tern-shell" "$HOME/.local/bin/tern-lock"
     "$HOME/.local/bin/tern-wallpaper" "$HOME/.local/bin/tern-settings" "$HOME/.local/bin/tern-terminal"
-    "$HOME/.local/bin/tern-session" "$HOME/.local/bin/tern-update"
+    "$HOME/.local/bin/tern-session" "$HOME/.local/bin/tern-update" "$HOME/.local/bin/tern-osk"
     "$conf_dir/systemd/user/tern.service" "$conf_dir/systemd/user/tern-shell.service"
     "$conf_dir/systemd/user/tern-wallpaper.service" "$conf_dir/systemd/user/tern.service.wants"
-    "$conf_dir/systemd/user/tern-update.service"
+    "$conf_dir/systemd/user/tern-update.service" "$conf_dir/systemd/user/tern-osk.service"
     "$data_dir/applications/tern-settings.desktop" "$data_dir/applications/tern-update.desktop"
 )
 # The PATH line this installer adds to your shell profile, below the marker.
@@ -962,7 +962,7 @@ profiles=("$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.zprofile" "$HOME/.pr
 tern_system_files=(/usr/share/wayland-sessions/tern.desktop /usr/local/bin/tern-session
     /usr/share/xdg-desktop-portal/portals/tern.portal /usr/lib/systemd/system-sleep/tern-fprintd)
 remove_tern() { # remove_tern KEEP_SETTINGS KEEP_NIRI
-    systemctl --user disable --quiet tern-shell.service tern-wallpaper.service tern-update.service 2>/dev/null || true
+    systemctl --user disable --quiet tern-shell.service tern-wallpaper.service tern-update.service tern-osk.service 2>/dev/null || true
     rm -rf "${tern_files[@]}"
     if [ "$2" = 1 ]; then
         # Everything in Tern's data folder but niri's code and build (about 10 minutes to redo),

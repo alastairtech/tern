@@ -4489,6 +4489,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-osk"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iced",
+ "iced_layershell",
+ "libc",
+ "serde",
+ "serde_json",
+ "tern-common",
+ "tokio",
+ "toml",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "xkbcommon",
+]
+
+[[package]]
 name = "tern-settings"
 version = "0.1.0"
 dependencies = [

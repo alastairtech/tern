@@ -1195,6 +1195,9 @@ enum Message {
     TogglePower,
     ClosePower,
     PowerRead(power::Power),
+    /// Show or hide the on-screen keyboard (tern-osk), and how that went.
+    ToggleKeyboard,
+    KeyboardToggled(Result<bool, String>),
     SetProfile(String),
     ProfileSet(Result<(), String>),
     FitPanelWidth(f32),
@@ -1557,6 +1560,17 @@ impl Shell {
                 }
             }
             Message::PowerRead(p) => self.power = p,
+            Message::ToggleKeyboard => {
+                return Task::perform(
+                    async { tokio::task::spawn_blocking(|| tern_common::osk::send_starting("toggle")).await.unwrap_or_else(|e| Err(e.to_string())) },
+                    Message::KeyboardToggled,
+                );
+            }
+            Message::KeyboardToggled(r) => {
+                if let Err(e) = r {
+                    eprintln!("tern-shell: the on-screen keyboard: {e}");
+                }
+            }
             Message::SetProfile(name) => {
                 // show the choice straight away; the read afterwards corrects it if it failed
                 if let Some(p) = &mut self.power.profiles {
@@ -3922,6 +3936,7 @@ impl Shell {
                 BarItem::Tray if it.show => self.tray_icons(is),
                 BarItem::Screenshot if it.show => Some(status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu)),
                 BarItem::Clipboard if it.show => Some(status(icon(glyphs.clipboard, theme::accent()), None, Message::ToggleClipMenu)),
+                BarItem::Keyboard if it.show => Some(status(icon(glyphs.keyboard, theme::accent()), None, Message::ToggleKeyboard)),
                 // only while a drive is plugged in
                 BarItem::Drives if it.show && !self.drives.is_empty() => {
                     let drives = self.drives.iter().map(|v| &v.drive).collect::<std::collections::HashSet<_>>().len();

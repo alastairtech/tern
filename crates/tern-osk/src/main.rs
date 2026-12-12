@@ -1,0 +1,573 @@
+//! tern-osk: Tern's on-screen keyboard, for touchscreens.
+//!
+//!   tern-osk           run it (tern-osk.service, with the Tern session): it waits, without a
+//!                      window, until it's asked to show or a text field takes focus
+//!   tern-osk toggle    show or hide it (UniBar's keyboard button); show, hide and status too
+//!
+//! A layer along the bottom of the screen, above everything, that never takes keyboard focus (so
+//! typing goes to the window you're in), with room kept for it (windows move up out of its way).
+//! It types through the virtual keyboard protocol in the layout the physical keyboard has; see
+//! wl.rs. It opens by itself when a text field takes focus (Tern Settings > Keyboard & mouse:
+//! never, with a touchscreen, or always), with the number pad for number fields, and closes again
+//! when the field loses focus, unless it was opened by hand.
+
+#[path = "../../tern-shell/src/config.rs"]
+#[allow(dead_code)]
+mod config;
+#[path = "../../tern-shell/src/fonts.rs"]
+#[allow(dead_code)]
+mod fonts;
+mod keys;
+#[path = "../../tern-settings/src/ui.rs"]
+#[allow(dead_code)]
+mod ui;
+mod wl;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use iced::futures::SinkExt;
+use iced::widget::{column, container, mouse_area, row, text};
+use iced::{Alignment, Border, Color, Element, Length, Subscription, Task, window};
+use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
+use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
+use iced_layershell::to_layer_message;
+use keys::{Action, Key, Layout, Page, code};
+use tern_common::osk;
+
+/// Showing, for the socket's answers.
+static VISIBLE: AtomicBool = AtomicBool::new(false);
+
+const GAP: f32 = 6.0;
+const PAD: f32 = 8.0;
+/// The widest an ordinary key gets, on a big screen.
+const MAX_KEY: f32 = 84.0;
+/// Held this long, a key starts repeating, this often.
+const REPEAT_AFTER: Duration = Duration::from_millis(450);
+const REPEAT_EVERY: Duration = Duration::from_millis(50);
+/// A field losing focus waits this long before hiding (focus may be moving to the next one).
+const HIDE_AFTER: Duration = Duration::from_millis(350);
+/// Two taps of Shift this close lock it (Caps).
+const DOUBLE_TAP: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Show,
+    Hide,
+    Toggle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shift {
+    Off,
+    /// For the next key.
+    Once,
+    Locked,
+}
+
+#[to_layer_message(multi)]
+#[derive(Debug, Clone)]
+enum Message {
+    Wl(wl::Event),
+    Control(Control),
+    /// A key went down (row, column), and anything let go.
+    Down(usize, usize),
+    Up,
+    Tick,
+    /// Ask niri which layout is in use, and its answer (index and name).
+    CheckGroup,
+    Group(Option<(u32, String)>),
+}
+
+struct Osk {
+    window: Option<window::Id>,
+    handle: Option<wl::Handle>,
+    layout: Option<Layout>,
+    group_name: String,
+    page: Page,
+    shift: Shift,
+    shift_at: Option<Instant>,
+    ctrl: bool,
+    alt: bool,
+    /// The key held down, since when, and when it last typed.
+    held: Option<(usize, usize, Instant, Instant)>,
+    focus: wl::Focus,
+    /// Opened by itself for a text field (else by hand, and it stays).
+    auto_shown: bool,
+    /// Hidden by hand while a field had focus: not again for that field.
+    dismissed: bool,
+    hide_at: Option<Instant>,
+    settings: osk::Settings,
+    error: Option<String>,
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(cmd) = args.first() {
+        if !matches!(cmd.as_str(), "toggle" | "show" | "hide" | "status") {
+            eprintln!("usage: tern-osk [toggle|show|hide|status]");
+            return std::process::ExitCode::FAILURE;
+        }
+        let r = if cmd == "status" { osk::send(cmd) } else { osk::send_starting(cmd) };
+        return match r {
+            Ok(shown) => {
+                println!("{}", if shown { "shown" } else { "hidden" });
+                std::process::ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("tern-osk: {e}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    ui::apply(&config::Config::load());
+    let result = iced_layershell::daemon(Osk::new, || "tern-osk".to_string(), Osk::update, Osk::view)
+        .subscription(Osk::subscription)
+        .style(|_: &Osk, _: &iced::Theme| iced::theme::Style { background_color: ui::panel(), text_color: ui::text_colour() })
+        .theme(|_: &Osk, _: window::Id| if ui::mode().is_light() { iced::Theme::Light } else { iced::Theme::Dark })
+        .settings(Settings {
+            layer_settings: LayerShellSettings { start_mode: StartMode::Background, keyboard_interactivity: KeyboardInteractivity::None, ..Default::default() },
+            default_text_size: ui::SIZE.into(),
+            ..Default::default()
+        })
+        .run();
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tern-osk: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// `toggle`, `show`, `hide` and `status` on the socket; each is answered with the state after.
+fn control() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(8, async |mut out| {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Control>();
+        let path = osk::socket();
+        let _ = std::fs::remove_file(&path);
+        let listener = match UnixListener::bind(&path) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("tern-osk: can't listen on {}: {e}", path.display());
+                return;
+            }
+        };
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { continue };
+                conn.set_read_timeout(Some(Duration::from_secs(1))).ok();
+                let mut line = String::new();
+                if BufReader::new(&conn).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let now = VISIBLE.load(Ordering::SeqCst);
+                let (cmd, after) = match line.trim() {
+                    "show" => (Some(Control::Show), true),
+                    "hide" => (Some(Control::Hide), false),
+                    "toggle" => (Some(Control::Toggle), !now),
+                    "status" => (None, now),
+                    other => {
+                        let _ = conn.write_all(format!("error: unknown command: {other}\n").as_bytes());
+                        continue;
+                    }
+                };
+                if let Some(c) = cmd {
+                    let _ = tx.send(c);
+                }
+                let _ = conn.write_all(if after { b"shown\n" } else { b"hidden\n" });
+            }
+        });
+        while let Some(c) = rx.recv().await {
+            if out.send(Message::Control(c)).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// niri's layout in use: its index and name.
+fn niri_group() -> Option<(u32, String)> {
+    let out = std::process::Command::new("niri").args(["msg", "-j", "keyboard-layouts"]).output().ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let idx = v.get("current_idx")?.as_u64()? as u32;
+    let name = v.get("names")?.get(idx as usize)?.as_str()?.to_string();
+    Some((idx, name))
+}
+
+impl Osk {
+    fn new() -> (Osk, Task<Message>) {
+        let osk = Osk {
+            window: None,
+            handle: None,
+            layout: None,
+            group_name: String::new(),
+            page: Page::Letters,
+            shift: Shift::Off,
+            shift_at: None,
+            ctrl: false,
+            alt: false,
+            held: None,
+            focus: wl::Focus::default(),
+            auto_shown: false,
+            dismissed: false,
+            hide_at: None,
+            settings: osk::Settings::load(),
+            error: None,
+        };
+        (osk, Task::none())
+    }
+
+    fn height(&self) -> u32 {
+        let rows = keys::rows(self.page).len() as f32;
+        (rows * self.settings.key_height as f32 + (rows - 1.0) * GAP + PAD * 2.0).round() as u32
+    }
+
+    fn show(&mut self) -> Task<Message> {
+        self.hide_at = None;
+        if self.window.is_some() {
+            return Task::none();
+        }
+        // the look may have changed since it started
+        ui::apply(&config::Config::load());
+        self.settings = osk::Settings::load();
+        let h = self.height();
+        let (id, open) = Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, h)),
+            layer: Layer::Overlay,
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(h as i32),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            output_option: OutputOption::Active,
+            events_transparent: false,
+            namespace: Some("tern-osk".into()),
+        });
+        self.window = Some(id);
+        VISIBLE.store(true, Ordering::SeqCst);
+        Task::batch([open, Task::perform(async { tokio::task::spawn_blocking(niri_group).await.ok().flatten() }, Message::Group)])
+    }
+
+    fn hide(&mut self) -> Task<Message> {
+        self.hide_at = None;
+        self.auto_shown = false;
+        self.held = None;
+        self.shift = Shift::Off;
+        self.ctrl = false;
+        self.alt = false;
+        VISIBLE.store(false, Ordering::SeqCst);
+        match self.window.take() {
+            Some(id) => Task::done(Message::RemoveWindow(id)),
+            None => Task::none(),
+        }
+    }
+
+    /// The page for a kind of field.
+    fn page_for(&self, purpose: wl::Purpose) -> Page {
+        match purpose {
+            wl::Purpose::Number => Page::Numbers,
+            _ if self.page == Page::Numbers => Page::Letters,
+            _ => self.page,
+        }
+    }
+
+    /// The modifier keys to hold for a key: Ctrl and Alt as set, and the level's.
+    fn mods(&self, level: u32) -> Vec<u32> {
+        let mut m = Vec::new();
+        if self.ctrl {
+            m.push(code::LEFTCTRL);
+        }
+        if self.alt {
+            m.push(code::LEFTALT);
+        }
+        m.extend_from_slice(keys::level_mods(level));
+        m
+    }
+
+    fn shifted(&self) -> bool {
+        self.shift != Shift::Off
+    }
+
+    /// Type a key (or act on it); `repeat` when it's held.
+    fn press(&mut self, key: Key, repeat: bool) {
+        let Some(h) = self.handle.clone() else { return };
+        let typed = match key.action {
+            Action::Code(c) => {
+                h.tap(c, &self.mods(if self.shifted() { 1 } else { 0 }));
+                true
+            }
+            Action::Char(ch) => match self.layout.as_ref().and_then(|l| l.find(ch)) {
+                Some((c, level)) => {
+                    h.tap(c, &self.mods(level));
+                    true
+                }
+                None => false,
+            },
+            Action::Special(c, _) => {
+                // Shift held: Shift+arrow selects
+                h.tap(c, &self.mods(if self.shifted() { 1 } else { 0 }));
+                true
+            }
+            Action::Space => {
+                h.tap(code::SPACE, &self.mods(0));
+                true
+            }
+            _ if repeat => false,
+            Action::Shift => {
+                let quick = self.shift_at.is_some_and(|t| t.elapsed() < DOUBLE_TAP);
+                self.shift = match self.shift {
+                    Shift::Off => Shift::Once,
+                    Shift::Once if quick => Shift::Locked,
+                    _ => Shift::Off,
+                };
+                self.shift_at = Some(Instant::now());
+                false
+            }
+            Action::Ctrl => {
+                self.ctrl = !self.ctrl;
+                false
+            }
+            Action::Alt => {
+                self.alt = !self.alt;
+                false
+            }
+            Action::Page(p) => {
+                self.page = p;
+                false
+            }
+            Action::Hide => false,
+        };
+        // a one-off Shift, Ctrl or Alt goes with the key it was for
+        if typed && !repeat {
+            if self.shift == Shift::Once {
+                self.shift = Shift::Off;
+            }
+            self.ctrl = false;
+            self.alt = false;
+        }
+    }
+
+    fn update(&mut self, msg: Message) -> Task<Message> {
+        match msg {
+            Message::Wl(e) => match e {
+                wl::Event::Ready(h) => self.handle = Some(h),
+                wl::Event::Keymap(k) => {
+                    let group = self.layout.as_ref().map_or(0, |l| l.group);
+                    self.layout = Layout::from_string(&k).map(|mut l| {
+                        l.group = group.min(l.groups().saturating_sub(1));
+                        l
+                    });
+                }
+                wl::Event::Focus(f) => {
+                    let was = self.focus.active;
+                    self.focus = f;
+                    if f.active {
+                        self.hide_at = None;
+                        if !was {
+                            self.dismissed = false;
+                        }
+                        self.settings = osk::Settings::load();
+                        if self.window.is_none() && !self.dismissed && self.settings.opens_by_itself() {
+                            self.page = self.page_for(f.purpose);
+                            self.auto_shown = true;
+                            return self.show();
+                        }
+                        if self.window.is_some() {
+                            self.page = self.page_for(f.purpose);
+                        }
+                    } else {
+                        self.dismissed = false;
+                        if self.auto_shown {
+                            self.hide_at = Some(Instant::now() + HIDE_AFTER);
+                        }
+                    }
+                }
+                wl::Event::NoInputMethod => {}
+                wl::Event::Failed(e) => {
+                    eprintln!("tern-osk: {e}");
+                    self.error = Some(e);
+                }
+            },
+            Message::Control(c) => {
+                let show = match c {
+                    Control::Show => true,
+                    Control::Hide => false,
+                    Control::Toggle => self.window.is_none(),
+                };
+                if show {
+                    self.auto_shown = false;
+                    if self.focus.active {
+                        self.page = self.page_for(self.focus.purpose);
+                    }
+                    return self.show();
+                }
+                if self.focus.active {
+                    self.dismissed = true;
+                }
+                return self.hide();
+            }
+            Message::Down(r, c) => {
+                let Some(key) = keys::rows(self.page).get(r).and_then(|row| row.get(c)).copied() else { return Task::none() };
+                if key.action == Action::Hide {
+                    if self.focus.active {
+                        self.dismissed = true;
+                    }
+                    return self.hide();
+                }
+                let before = self.page;
+                self.press(key, false);
+                let now = Instant::now();
+                self.held = Some((r, c, now, now));
+                // a page with more or fewer rows: a new height
+                if self.page != before && keys::rows(before).len() != keys::rows(self.page).len() {
+                    if let Some(id) = self.window {
+                        let h = self.height();
+                        return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id, zone_size: h as i32 })]);
+                    }
+                }
+            }
+            Message::Up => self.held = None,
+            Message::Tick => {
+                if self.hide_at.is_some_and(|t| Instant::now() >= t) {
+                    return self.hide();
+                }
+                if let Some((r, c, since, last)) = self.held {
+                    let key = keys::rows(self.page).get(r).and_then(|row| row.get(c)).copied();
+                    if let Some(key) = key.filter(|k| k.action.repeats()) {
+                        if since.elapsed() >= REPEAT_AFTER && last.elapsed() >= REPEAT_EVERY {
+                            self.press(key, true);
+                            self.held = Some((r, c, since, Instant::now()));
+                        }
+                    }
+                }
+            }
+            Message::CheckGroup => return Task::perform(async { tokio::task::spawn_blocking(niri_group).await.ok().flatten() }, Message::Group),
+            Message::Group(g) => {
+                if let Some((idx, name)) = g {
+                    if let Some(l) = &mut self.layout {
+                        l.group = idx.min(l.groups().saturating_sub(1));
+                    }
+                    self.group_name = name;
+                }
+            }
+            _ => {}
+        }
+        Task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run(wl::stream).map(Message::Wl),
+            Subscription::run(control),
+            // a key let go anywhere (a finger can slide off the key it pressed)
+            iced::event::listen_with(|e, _, _| match e {
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) | iced::Event::Touch(iced::touch::Event::FingerLifted { .. } | iced::touch::Event::FingerLost { .. }) => Some(Message::Up),
+                _ => None,
+            }),
+        ];
+        if self.held.is_some() || self.hide_at.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(25)).map(|_| Message::Tick));
+        }
+        if self.window.is_some() {
+            // the layout in use (switched with the physical keyboard's shortcut, say)
+            subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::CheckGroup));
+        }
+        Subscription::batch(subs)
+    }
+
+    /// A key's label, and a smaller one for what Shift gives (for keys that aren't letters).
+    fn label(&self, key: &Key) -> (String, Option<String>, bool) {
+        let l = self.layout.as_ref();
+        match key.action {
+            Action::Code(c) => {
+                let Some(l) = l else { return (String::new(), None, false) };
+                let (plain, shifted) = (l.label(c, 0), l.label(c, 1));
+                let main = if self.shifted() { shifted.clone() } else { plain.clone() };
+                let hint = (!self.shifted() && !shifted.is_empty() && shifted != plain.to_uppercase()).then_some(shifted);
+                let usable = !main.is_empty();
+                (main, hint, usable)
+            }
+            Action::Char(ch) => (ch.to_string(), None, l.is_some_and(|l| l.find(ch).is_some())),
+            Action::Special(_, name) => (name.to_string(), None, true),
+            Action::Shift => ((if self.shift == Shift::Locked { "⇪" } else { "⇧" }).into(), None, true),
+            Action::Ctrl => ("Ctrl".into(), None, true),
+            Action::Alt => ("Alt".into(), None, true),
+            Action::Space => (self.group_name.clone(), None, true),
+            Action::Page(Page::Letters) => ("ABC".into(), None, true),
+            Action::Page(Page::Symbols) => ("?123".into(), None, true),
+            Action::Page(Page::More) => ("=\\<".into(), None, true),
+            Action::Page(Page::Numbers) => ("123".into(), None, true),
+            Action::Hide => ("Hide".into(), None, true),
+        }
+    }
+
+    fn view(&self, _: window::Id) -> Element<'_, Message> {
+        let rows = keys::rows(self.page);
+        let held = self.held.map(|(r, c, ..)| (r, c));
+        let key_h = self.settings.key_height as f32;
+        let mut col = column![].spacing(GAP);
+        for (r, keys_row) in rows.iter().enumerate() {
+            let mut line = row![].spacing(GAP).height(key_h);
+            for (c, key) in keys_row.iter().copied().enumerate() {
+                let (label, hint, usable) = self.label(&key);
+                let down = held == Some((r, c));
+                let on = match key.action {
+                    Action::Shift => self.shift != Shift::Off,
+                    Action::Ctrl => self.ctrl,
+                    Action::Alt => self.alt,
+                    _ => false,
+                };
+                let ordinary = matches!(key.action, Action::Code(_) | Action::Char(_) | Action::Space);
+                let word = label.chars().count() > 1 && !matches!(key.action, Action::Space);
+                let fg = if down || on {
+                    ui::on_accent()
+                } else if !usable {
+                    Color { a: 0.3, ..ui::text_colour() }
+                } else if matches!(key.action, Action::Space) {
+                    ui::dim()
+                } else {
+                    ui::text_colour()
+                };
+                let size = if matches!(key.action, Action::Space) {
+                    ui::SIZE
+                } else if word {
+                    ui::SIZE + 2.0
+                } else {
+                    (key_h * 0.4).clamp(16.0, 26.0)
+                };
+                let face = text(label).font(ui::font()).size(size).color(fg).center();
+                // the main label in the middle, what Shift gives small in the corner
+                let main = container(face).center(Length::Fill);
+                let content: Element<'_, Message> = match hint {
+                    Some(h) => iced::widget::stack![
+                        main,
+                        container(text(h).size(ui::SIZE - 1.0).color(if down { ui::on_accent() } else { ui::dim() }))
+                            .width(Length::Fill)
+                            .align_right(Length::Fill)
+                            .padding([3, 7]),
+                    ]
+                    .into(),
+                    None => main.into(),
+                };
+                let bg = if down || on {
+                    ui::accent()
+                } else if ordinary {
+                    ui::surface2()
+                } else {
+                    ui::surface()
+                };
+                let face = container(content).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
+                    background: Some(bg.into()),
+                    border: Border { radius: 8.0.into(), ..Default::default() },
+                    ..Default::default()
+                });
+                line = line.push(container(mouse_area(face).on_press(Message::Down(r, c))).width(Length::FillPortion((key.width * 4.0) as u16)));
+            }
+            col = col.push(line);
+        }
+        let max_w = keys::width(self.page) * MAX_KEY + (rows[0].len() as f32 - 1.0) * GAP;
+        container(container(col).max_width(max_w)).center_x(Length::Fill).height(Length::Fill).padding(PAD).align_y(Alignment::Center).into()
+    }
+}

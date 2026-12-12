@@ -229,17 +229,20 @@ pub enum BarItem {
     Clipboard,
     /// Removable drives, while one is plugged in.
     Drives,
+    /// Show or hide the on-screen keyboard.
+    Keyboard,
 }
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 13] = [
+    pub const ALL: [BarItem; 14] = [
         BarItem::Workspaces,
         BarItem::Search,
         BarItem::Tray,
         BarItem::Screenshot,
         BarItem::Clipboard,
         BarItem::Drives,
+        BarItem::Keyboard,
         BarItem::Network,
         BarItem::Bluetooth,
         BarItem::Weather,
@@ -264,6 +267,7 @@ impl BarItem {
             BarItem::Screenshot => "Screenshot",
             BarItem::Clipboard => "Clipboard",
             BarItem::Drives => "Drives",
+            BarItem::Keyboard => "Keyboard",
         }
     }
 
@@ -277,6 +281,7 @@ impl BarItem {
             BarItem::Screenshot => "Screen, window or area, and the latest screenshots",
             BarItem::Clipboard => "What you've copied; click one to copy it again (Super+V)",
             BarItem::Drives => "USB drives and SD cards, while one is plugged in; click to open or remove one",
+            BarItem::Keyboard => "The on-screen keyboard, for a touchscreen: tap to show or hide it",
             _ => "",
         }
     }
@@ -293,7 +298,7 @@ impl BarItem {
             BarItem::Battery => Some("Charge percentage"),
             BarItem::Clock => Some("Date and time"),
             BarItem::Drives => Some("Drive name"),
-            BarItem::Power | BarItem::Tray | BarItem::Screenshot | BarItem::Clipboard => None,
+            BarItem::Power | BarItem::Tray | BarItem::Screenshot | BarItem::Clipboard | BarItem::Keyboard => None,
         }
     }
 }
@@ -720,6 +725,7 @@ impl Config {
                     BarItem::Screenshot => out.iter().position(|o| o.item == BarItem::Tray).map_or(out.len(), |i| i + 1),
                     BarItem::Clipboard => out.iter().position(|o| o.item == BarItem::Screenshot).map_or(out.len(), |i| i + 1),
                     BarItem::Drives => out.iter().position(|o| o.item == BarItem::Clipboard).map_or(out.len(), |i| i + 1),
+                    BarItem::Keyboard => out.iter().position(|o| o.item == BarItem::Drives).map_or(out.len(), |i| i + 1),
                     _ => out.len(),
                 };
                 let show = match item {
@@ -729,6 +735,8 @@ impl Config {
                     BarItem::Battery => self.show_battery,
                     // new: off until you turn it on
                     BarItem::Weather => false,
+                    // on where there's a touchscreen to use it with
+                    BarItem::Keyboard => tern_common::osk::has_touchscreen(),
                     _ => true,
                 };
                 // Wi-Fi was icon-only before its name could be shown; Bluetooth starts as an icon
@@ -786,11 +794,11 @@ mod tests {
         let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
         // Weather (newer than a saved order) goes just before the clock, hidden until turned on
         assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 13);
-        assert_eq!(order[12], BarItem::Power);
-        // the tray, screenshots, clipboard and drives (newer too) go just after the search, before
-        // the status icons
-        assert_eq!(order[3..7], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives]);
+        assert_eq!(order.len(), 14);
+        assert_eq!(order[13], BarItem::Power);
+        // the tray, screenshots, clipboard, drives and keyboard (newer too) go just after the
+        // search, before the status icons
+        assert_eq!(order[3..8], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives, BarItem::Keyboard]);
         assert!(!new.item(BarItem::Weather).show);
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();

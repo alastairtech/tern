@@ -39,6 +39,7 @@ pub struct Glyphs {
     /// Screenshots and the clipboard history (bar items and side panel headings).
     pub camera: &'static [u8],
     pub clipboard: &'static [u8],
+    pub keyboard: &'static [u8],
     /// Removable drives (bar item and its menu).
     pub drive: &'static [u8],
     /// Light, dim or dark (the side panel's Mode tile).
@@ -82,6 +83,7 @@ macro_rules! glyphs {
             activity: include_bytes!(concat!("../icons/", $dir, "/activity.svg")),
             camera: include_bytes!(concat!("../icons/", $dir, "/camera.svg")),
             clipboard: include_bytes!(concat!("../icons/", $dir, "/clipboard.svg")),
+            keyboard: include_bytes!(concat!("../icons/", $dir, "/keyboard.svg")),
             drive: include_bytes!(concat!("../icons/", $dir, "/drive.svg")),
             contrast: include_bytes!(concat!("../icons/", $dir, "/contrast.svg")),
         }

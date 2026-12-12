@@ -1,0 +1,6 @@
+<!-- Drawn for Tern in Iconoir's style (not from the Iconoir set). -->
+<svg width="24" height="24" stroke-width="1.5" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M22 17V7C22 5.89543 21.1046 5 20 5H4C2.89543 5 2 5.89543 2 7V17C2 18.1046 2.89543 19 4 19H20C21.1046 19 22 18.1046 22 17Z" stroke="currentColor"/>
+<path d="M6 9.01L6.01 8.99889M10 9.01L10.01 8.99889M14 9.01L14.01 8.99889M18 9.01L18.01 8.99889M8 12.01L8.01 11.9989M12 12.01L12.01 11.9989M16 12.01L16.01 11.9989" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M7 15.5H17" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

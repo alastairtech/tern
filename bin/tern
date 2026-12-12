@@ -46,11 +46,11 @@ warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
 
 build() {
     if greeter_installed; then
-        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings, tern-update and tern-greeter (release)"
-        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update -p tern-greeter
+        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings, tern-update, tern-osk and tern-greeter (release)"
+        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update -p tern-osk -p tern-greeter
     else
-        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings and tern-update (release)"
-        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update
+        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings, tern-update and tern-osk (release)"
+        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update -p tern-osk
     fi
 }
 
@@ -142,6 +142,7 @@ install_files() {
     install -Dm755 "$REPO/target/release/tern-wallpaper" "$BIN/tern-wallpaper"
     install -Dm755 "$REPO/target/release/tern-settings" "$BIN/tern-settings"
     install -Dm755 "$REPO/target/release/tern-update" "$BIN/tern-update"
+    install -Dm755 "$REPO/target/release/tern-osk" "$BIN/tern-osk"
     install -Dm755 "$REPO/session/tern-terminal" "$BIN/tern-terminal"
     install -Dm644 "$REPO/session/tern-settings.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/tern-settings.desktop"
     install -Dm644 "$REPO/session/tern-update.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/tern-update.desktop"
@@ -156,10 +157,11 @@ install_files() {
     install -Dm644 "$REPO/session/tern-shell.service" "$UNITS/tern-shell.service"
     install -Dm644 "$REPO/session/tern-wallpaper.service" "$UNITS/tern-wallpaper.service"
     install -Dm644 "$REPO/session/tern-update.service" "$UNITS/tern-update.service"
+    install -Dm644 "$REPO/session/tern-osk.service" "$UNITS/tern-osk.service"
     gen_niri_config
     if systemctl --user show-environment >/dev/null 2>&1; then
         systemctl --user daemon-reload
-        systemctl --user enable --quiet tern-shell.service tern-wallpaper.service tern-update.service
+        systemctl --user enable --quiet tern-shell.service tern-wallpaper.service tern-update.service tern-osk.service
         systemctl --user restart tern-update.service 2>/dev/null || true
     else
         # No user session to ask (installed from the Arch USB into the new system): enable them
@@ -168,6 +170,7 @@ install_files() {
         ln -sf "$UNITS/tern-shell.service" "$UNITS/tern.service.wants/tern-shell.service"
         ln -sf "$UNITS/tern-wallpaper.service" "$UNITS/tern.service.wants/tern-wallpaper.service"
         ln -sf "$UNITS/tern-update.service" "$UNITS/tern.service.wants/tern-update.service"
+        ln -sf "$UNITS/tern-osk.service" "$UNITS/tern.service.wants/tern-osk.service"
     fi
     if ! cmp -s "$REPO/session/tern.desktop" "$SESSION_FILE" 2>/dev/null; then
         warn "The login screen entry is missing or out of date. Install it once with:"
@@ -219,10 +222,11 @@ confirm_restart() {
 
 shell_running() { pgrep -u "$UID" -x tern-shell >/dev/null; }
 
-# The wallpaper runs only in the Tern session (DMS draws its own).
+# The wallpaper and the on-screen keyboard run only in the Tern session (DMS draws its own).
 restart_wallpaper() {
     if systemctl --user -q is-active tern.service; then
         systemctl --user restart tern-wallpaper.service
+        systemctl --user restart tern-osk.service 2>/dev/null || true
     fi
 }
 
