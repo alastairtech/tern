@@ -15,6 +15,10 @@
 #                   copy in ~/.local/share/tern/niri) and use it for the
 #                   Tern session from the next login (for window pictures in the switcher)
 #   tern niri-remove  go back to the system's niri at the next login
+#   tern greeter install  build Tern's login screen and make greetd show it (asks for your
+#                   password; needs only greetd and niri, no other greeter)
+#   tern greeter remove   put greetd back as it was before
+#   tern greeter demo     try the login screen in this session (Esc quits)
 #   tern cursors    download more cursor themes into ~/.local/share/icons (--force fetches
 #                   them again even when they're there)
 set -euo pipefail
@@ -316,6 +320,11 @@ get_cursors() {
 
 CMD="${1:-help}"
 [ $# -gt 0 ] && shift
+SUB=""
+if [ "$CMD" = greeter ]; then
+    SUB="${1:-}"
+    [ $# -gt 0 ] && shift
+fi
 NO_BUILD=0 FORCE=0
 for arg in "$@"; do
     case "$arg" in
@@ -408,6 +417,32 @@ niri)
     say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
     ;;
 cursors) get_cursors ;;
+greeter)
+    build_greeter() {
+        say "Building tern-greeter (release)"
+        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-greeter
+    }
+    case "$SUB" in
+    install)
+        [ "$NO_BUILD" = 1 ] || build_greeter
+        look=$(mktemp)
+        "$REPO/target/release/tern-greeter" --look >"$look"
+        say "Installing Tern's login screen (sudo asks for your password)"
+        sudo bash "$REPO/session/tern-greeter-setup" install "$REPO/target/release/tern-greeter" "$look"
+        rm -f "$look"
+        ;;
+    remove) sudo bash "$REPO/session/tern-greeter-setup" remove ;;
+    demo)
+        [ "$NO_BUILD" = 1 ] || build_greeter
+        say "Tern's login screen, as a try-out: any password but 'wrong' logs in (nothing happens); Esc quits"
+        "$REPO/target/release/tern-greeter" --demo
+        ;;
+    *)
+        warn "usage: tern greeter install|remove|demo"
+        exit 1
+        ;;
+    esac
+    ;;
 niri-remove)
     rm -f "$NIRI_TERN"
     say "The Tern session uses $(command -v niri) from your next login"

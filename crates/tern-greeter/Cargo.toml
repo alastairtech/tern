@@ -1,0 +1,17 @@
+[package]
+name = "tern-greeter"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Tern's login screen: a greetd greeter"
+
+[dependencies]
+chrono = "0.4.45"
+iced = { version = "0.14", features = ["canvas", "image", "qr_code", "svg", "tokio"] }
+iced_layershell = "0.19.1"
+iced_runtime = "0.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+tern-common = { path = "../tern-common" }
+tokio = { version = "1.54.1", features = ["rt", "time", "process", "io-util", "sync", "macros"] }
+toml = "1.2.3"

@@ -2047,6 +2047,7 @@ dependencies = [
  "iced_renderer",
  "log",
  "num-traits",
+ "qrcode",
  "rustc-hash 2.1.3",
  "thiserror 2.0.21",
  "unicode-segmentation",
@@ -3535,6 +3536,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "166f136dfdb199f98186f3649cf7a0536534a61417a1a30221b492b4fb60ce3f"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4450,6 +4457,21 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "tern-greeter"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "iced",
+ "iced_layershell",
+ "iced_runtime",
+ "serde",
+ "serde_json",
+ "tern-common",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
