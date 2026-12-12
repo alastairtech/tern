@@ -5,11 +5,18 @@
 //! the demand has stayed lower for a while (so it doesn't flap). On battery it asks for more
 //! before going up.
 //!
-//! The efficiency check: at Busy (turbo on) and Max (EPP performance), the extra speed costs extra
-//! power. When the computer has been working flat out at one of them for a minute, it tries the
-//! level below for two seconds, measuring work done and watts. If the lower level does nearly the
-//! same work for clearly less power, the higher one wasn't paying off: it stays a level lower for
-//! the next minute, then tries again (the workload may have changed).
+//! Turbo stays on at every level: the energy preference decides how readily the processor uses it.
+//! (Turbo off made short bursts of work run longer and cost more than they saved.)
+//!
+//! The efficiency check: Busy and Max ask for more speed than the level below, which costs power.
+//! When the computer has been working flat out at one of them for ten seconds, it tries the level
+//! below for two seconds, measuring work done (instructions, where the counters can be read) and
+//! watts. If the lower level does nearly the same work for clearly less power (cores waiting on
+//! memory, say), the higher one wasn't paying off: it stays a level lower for the next minute,
+//! then tries again (the workload may have changed).
+//!
+//! And at the package's sustained power limit, Max can't make it faster, only use the budget up
+//! sooner: it stays at Heavy.
 
 use std::collections::VecDeque;
 
@@ -52,8 +59,8 @@ impl Level {
     /// What the CPU is set to at this level.
     pub fn want(self) -> Want {
         match self {
-            Level::Idle => Want { epp: &["power", "balance_power"], boost: false, clock: 0.5 },
-            Level::Light => Want { epp: &["balance_power", "power"], boost: false, clock: 0.7 },
+            Level::Idle => Want { epp: &["power", "balance_power"], boost: true, clock: 0.5 },
+            Level::Light => Want { epp: &["balance_power", "power"], boost: true, clock: 0.7 },
             Level::Busy => Want { epp: &["balance_performance", "default", "balance_power"], boost: true, clock: 1.0 },
             Level::Heavy => Want { epp: &["balance_performance", "default", "performance"], boost: true, clock: 1.0 },
             Level::Max => Want { epp: &["performance", "balance_performance"], boost: true, clock: 1.0 },
@@ -75,6 +82,8 @@ pub struct Input {
     pub watts: Option<f32>,
     pub work: f32,
     pub on_battery: bool,
+    /// The package is drawing close to its sustained power limit.
+    pub at_limit: bool,
 }
 
 impl Input {
@@ -107,11 +116,13 @@ pub const HOLD: u32 = 6;
 const MAX_ON_BATTERY: u32 = 4;
 /// Saturated ticks at Busy or Max before trying the level below, how long the try lasts, and how
 /// long a level that didn't pay off is left out.
-const PROBE_AFTER: u32 = 120;
+const PROBE_AFTER: u32 = 20;
 const PROBE_TICKS: u32 = 4;
 const CAP_TICKS: u32 = 120;
 /// Ticks of the level being tried to compare (the first is left out: clocks are settling).
 const WINDOW: usize = 4;
+/// Ticks in a row near the power limit before it counts (a single reading can spike).
+const AT_LIMIT: u32 = 2;
 
 #[derive(Debug, Clone)]
 struct Probe {
@@ -127,6 +138,7 @@ pub struct Policy {
     pub reason: String,
     lower_for: u32,
     max_for: u32,
+    at_limit_for: u32,
     /// Saturated ticks in a row at this level.
     flat_out: u32,
     /// The last few ticks' (work, watts) at this level, saturated.
@@ -138,7 +150,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy { level: Level::Light, reason: String::new(), lower_for: 0, max_for: 0, flat_out: 0, recent: VecDeque::new(), probe: None, cap: None }
+        Policy { level: Level::Light, reason: String::new(), lower_for: 0, max_for: 0, at_limit_for: 0, flat_out: 0, recent: VecDeque::new(), probe: None, cap: None }
     }
 }
 
@@ -163,6 +175,21 @@ impl Policy {
                     target = cap;
                     reason = format!("{} wasn't worth its power just now", Level::from_index(cap as u8 + 1).name());
                 }
+            }
+        }
+
+        // at the power limit, Max buys nothing: Heavy, and down from Max at once
+        self.at_limit_for = if i.at_limit { self.at_limit_for + 1 } else { 0 };
+        if self.at_limit_for >= AT_LIMIT {
+            if target == Level::Max {
+                target = Level::Heavy;
+                reason = "at the processor's power limit: Max wouldn't make it faster".into();
+            }
+            if self.level == Level::Max && self.probe.is_none() {
+                self.level = Level::Heavy;
+                self.lower_for = 0;
+                self.flat_out = 0;
+                self.recent.clear();
             }
         }
 
@@ -269,7 +296,7 @@ mod tests {
     use super::*;
 
     fn input(avg: f32, top: f32, pressure: f32) -> Input {
-        Input { avg, top, pressure, watts: Some(10.0), work: 5.0, on_battery: false }
+        Input { avg, top, pressure, watts: Some(10.0), work: 5.0, on_battery: false, at_limit: false }
     }
 
     #[test]
@@ -329,6 +356,27 @@ mod tests {
             p.step(&max);
         }
         assert_eq!(p.step(&max), Level::Max, "tried again later");
+    }
+
+    #[test]
+    fn no_max_at_the_power_limit() {
+        let mut p = Policy::default();
+        let max = input(1.0, 1.0, 0.5);
+        assert_eq!(p.step(&max), Level::Max);
+        let limited = Input { at_limit: true, ..max };
+        assert_eq!(p.step(&limited), Level::Max, "one reading isn't enough");
+        assert_eq!(p.step(&limited), Level::Heavy);
+        assert!(p.reason.contains("power limit"), "{}", p.reason);
+        assert_eq!(p.step(&limited), Level::Heavy);
+        // off the limit: Max again
+        assert_eq!(p.step(&max), Level::Max);
+    }
+
+    #[test]
+    fn turbo_stays_on() {
+        for l in [Level::Idle, Level::Light, Level::Busy, Level::Heavy, Level::Max] {
+            assert!(l.want().boost, "{}", l.name());
+        }
     }
 
     #[test]

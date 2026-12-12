@@ -5299,12 +5299,12 @@ impl Shell {
         };
         // the key, with the latest readings
         let mut key = row![
-            mono(format!("— work {:.1} GHz", s.work), theme::accent()),
+            mono(format!("— work {:.1} {}", s.work, if s.unit.is_empty() { "GHz busy" } else { &s.unit }), theme::accent()),
             mono(format!("— power {}", s.watts.map_or("–".into(), |w| format!("{w:.1} W"))), theme::ACCENT2),
         ]
         .spacing(12);
         if let Some(w) = s.watts.filter(|w| *w > 0.1) {
-            key = key.push(mono(format!("{:.2} GHz/W", s.work / w), theme::soft()));
+            key = key.push(mono(format!("{:.2} per W", s.work / w), theme::soft()));
         }
         key = key.push(Space::new().width(Length::Fill)).push(mono("▮ level".into(), Color { a: 0.8, ..theme::ACCENT3 }));
         let mut col = column![

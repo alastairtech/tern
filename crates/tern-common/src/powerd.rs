@@ -23,8 +23,10 @@ pub struct Status {
     pub reason: String,
     /// The processor package's power draw, in watts (RAPL, else the battery's rate).
     pub watts: Option<f32>,
-    /// Work being done: the busy share of each core times its clock, summed, in GHz.
+    /// Work being done, in `unit`: billions of instructions a second where the counters can be
+    /// read ("G instr/s"), else the busy share of each core times its clock, summed ("GHz busy").
     pub work: f32,
+    pub unit: String,
     /// The CPU and how tern-powerd groups its cores.
     pub cpu: String,
     /// Where system services and background apps may run: CPU numbers, or "all".
@@ -48,6 +50,7 @@ impl Status {
                 "reason" => s.reason = v,
                 "watts" => s.watts = v.parse().ok(),
                 "work" => s.work = v.parse().unwrap_or(0.0),
+                "unit" => s.unit = v,
                 "cpu" => s.cpu = v,
                 "background" => s.background = v,
                 "epp" => s.epp = v,
@@ -69,6 +72,7 @@ impl Status {
             ("background", &self.background),
             ("epp", &self.epp),
             ("boost", &self.boost),
+            ("unit", &self.unit),
             ("error", &self.error),
         ] {
             out += &format!("{k}={}\n", one(v));
@@ -107,7 +111,7 @@ pub struct Point {
     /// The highest level in the interval, 0 (Idle) to 4 (Max); None while Dynamic was off.
     pub level: Option<u8>,
     pub watts: Option<f32>,
-    /// GHz of busy time, and the average busy share of the CPUs (0 to 1).
+    /// Work, in the status's unit, and the average busy share of the CPUs (0 to 1).
     pub work: f32,
     pub avg: f32,
     /// How many CPUs background work was kept to (0: all).
@@ -190,6 +194,7 @@ mod tests {
             reason: "a little work".into(),
             watts: Some(3.25),
             work: 1.5,
+            unit: "G instr/s".into(),
             cpu: "Intel hybrid".into(),
             background: "4-11".into(),
             epp: "balance_power".into(),

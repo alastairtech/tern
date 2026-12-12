@@ -20,6 +20,7 @@
 mod compare;
 mod cpu;
 mod knobs;
+mod perf;
 mod policy;
 mod sample;
 mod steer;
@@ -109,8 +110,8 @@ fn describe(s: &Status) -> String {
         out += &format!("Background:  {}\n", if s.background == "all" { "any CPU".to_string() } else { format!("CPUs {}", s.background) });
     }
     match s.watts {
-        Some(w) => out += &format!("Power:       {w:.1} W\nWork:        {:.1} GHz busy ({:.2} GHz per watt)\n", s.work, s.work / w.max(0.01)),
-        None => out += &format!("Work:        {:.1} GHz busy\n", s.work),
+        Some(w) => out += &format!("Power:       {w:.1} W\nWork:        {:.1} {} ({:.2} per watt)\n", s.work, s.unit, s.work / w.max(0.01)),
+        None => out += &format!("Work:        {:.1} {}\n", s.work, s.unit),
     }
     out
 }
@@ -128,22 +129,43 @@ fn detect() {
     }
     let mut sampler = sample::Sampler::new();
     let mut policy = policy::Policy::default();
-    println!("Readings (power from {}):", sampler.power_source());
+    println!(
+        "Readings (power from {}{}; work as {}{}):",
+        sampler.power_source(),
+        sampler.limit().map_or(String::new(), |l| format!(", sustained limit {l:.0} W")),
+        sampler.work_unit(),
+        if sampler.work_unit() == "GHz busy" { ": instruction counters need root" } else { "" }
+    );
     for _ in 0..6 {
         std::thread::sleep(TICK);
         let s = sampler.sample();
-        let input = policy::Input { avg: s.avg, top: s.top, pressure: s.pressure, watts: s.watts, work: s.work, on_battery: tern_common::power::on_battery() };
+        let input = policy_input(&s);
         let level = policy.step(&input);
         println!(
-            "  busy {:>3.0}% (busiest CPU {:>3.0}%), waiting {:>4.1}%, {:>5.2} GHz busy, {}: {} ({})",
+            "  busy {:>3.0}% (busiest CPU {:>3.0}%), waiting {:>4.1}%, {:>5.2} {}, {}: {} ({})",
             s.avg * 100.0,
             s.top * 100.0,
             s.pressure * 100.0,
-            s.work,
+            input.work,
+            sampler.work_unit(),
             s.watts.map_or("power unknown".into(), |w| format!("{w:.1} W")),
             level.name(),
             policy.reason
         );
+    }
+}
+
+/// The policy's view of a sample: work as instructions where they can be counted, and whether
+/// the package is close to its sustained power limit.
+fn policy_input(s: &sample::Sample) -> policy::Input {
+    policy::Input {
+        avg: s.avg,
+        top: s.top,
+        pressure: s.pressure,
+        watts: s.watts,
+        work: s.instructions.unwrap_or(s.work),
+        on_battery: tern_common::power::on_battery(),
+        at_limit: s.watts.zip(s.limit).is_some_and(|(w, l)| w >= l * 0.9),
     }
 }
 
@@ -216,7 +238,12 @@ fn daemon() {
         let shared = shared.clone();
         std::thread::spawn(move || serve(shared));
     }
-    eprintln!("tern-powerd: {cpu_text}; power from {}", sampler.power_source());
+    eprintln!(
+        "tern-powerd: {cpu_text}; power from {}{}; work as {}",
+        sampler.power_source(),
+        sampler.limit().map_or(String::new(), |l| format!(" (sustained limit {l:.0} W)")),
+        sampler.work_unit()
+    );
 
     let mut policy = policy::Policy::default();
     let mut engaged: Option<(knobs::Snapshot, Option<String>)> = None;
@@ -272,7 +299,7 @@ fn daemon() {
         }
 
         if engaged.is_some() {
-            let input = policy::Input { avg: s.avg, top: s.top, pressure: s.pressure, watts: s.watts, work: s.work, on_battery: tern_common::power::on_battery() };
+            let input = policy_input(&s);
             let level = policy.step(&input);
             let (e, b, errs) = knobs.apply(&level.want());
             (epp, boost) = (e, b);
@@ -282,7 +309,7 @@ fn daemon() {
 
         // the history, a point every couple of seconds
         let level = engaged.is_some().then_some(policy.level as u8);
-        window.push((level, s.watts, s.work, s.avg, steer.size.unwrap_or(0) as u32));
+        window.push((level, s.watts, s.instructions.unwrap_or(s.work), s.avg, steer.size.unwrap_or(0) as u32));
         if window.len() >= per_point {
             let n = window.len() as f32;
             let watts: Vec<f32> = window.iter().filter_map(|w| w.1).collect();
@@ -308,7 +335,8 @@ fn daemon() {
             level: if on { policy.level.name().into() } else { String::new() },
             reason: if on { policy.reason.clone() } else { String::new() },
             watts: s.watts,
-            work: s.work,
+            work: s.instructions.unwrap_or(s.work),
+            unit: sampler.work_unit().into(),
             cpu: cpu_text.clone(),
             background: steer.describe(),
             epp: if on { epp.clone() } else { String::new() },

@@ -346,7 +346,7 @@ impl PowerPage {
         } else if d.on {
             let mut t = format!("Now: {} ({})", d.level, d.reason);
             if let Some(w) = d.watts {
-                t += &format!(" · {w:.1} W, {:.1} GHz of work", d.work);
+                t += &format!(" · {w:.1} W, work {:.1} {}", d.work, d.unit);
             }
             lines.push((t, ui::dim()));
             let bg = if d.background == "all" { "any core".to_string() } else { format!("CPUs {}", d.background) };

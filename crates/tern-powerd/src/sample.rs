@@ -5,8 +5,10 @@
 //!   surest sign more speed or cores would help;
 //! - the processor package's power (RAPL energy counters, Intel and AMD), else the battery's
 //!   discharge rate;
-//! - the work done: each CPU's busy share times its clock, summed (GHz of busy time), so power
-//!   can be weighed against what it buys;
+//! - the work done: instructions completed (perf.rs), else each CPU's busy share times its clock,
+//!   summed (GHz of busy time), so power can be weighed against what it buys;
+//! - the package's sustained power limit (RAPL's long_term constraint): at it, more speed can't
+//!   be had, only spent;
 //! - the CPU time and pressure of a cgroup (system.slice…), to size where background work runs.
 
 use std::collections::HashMap;
@@ -27,6 +29,10 @@ pub struct Sample {
     pub watts: Option<f32>,
     /// GHz of busy time.
     pub work: f32,
+    /// Billions of instructions completed a second, when the counters can be read.
+    pub instructions: Option<f32>,
+    /// The package's sustained power limit in watts (RAPL only).
+    pub limit: Option<f32>,
 }
 
 struct Rapl {
@@ -39,8 +45,31 @@ pub struct Sampler {
     stat: HashMap<u32, (u64, u64)>,
     psi: Option<u64>,
     rapl: Vec<Rapl>,
+    /// The packages' sustained power limits summed, in watts.
+    limit: Option<f32>,
+    instructions: Option<crate::perf::Instructions>,
     cgroups: HashMap<PathBuf, u64>,
     at: Instant,
+}
+
+/// The packages' long-term (sustained) power limits, summed, in watts.
+fn rapl_limit() -> Option<f32> {
+    let mut total = None;
+    for e in std::fs::read_dir("/sys/class/powercap").ok()?.flatten() {
+        let p = e.path();
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if !name.starts_with("intel-rapl:") || name.matches(':').count() != 1 || !read(p.join("name")).is_some_and(|n| n.starts_with("package")) {
+            continue;
+        }
+        for i in 0..3 {
+            if read(p.join(format!("constraint_{i}_name"))).as_deref() == Some("long_term") {
+                if let Some(uw) = read(p.join(format!("constraint_{i}_power_limit_uw"))).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0) {
+                    *total.get_or_insert(0.0) += uw / 1e6;
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Each CPU's (busy, total) jiffies from /proc/stat.
@@ -120,7 +149,20 @@ impl Sampler {
     pub fn new() -> Sampler {
         let stat = std::fs::read_to_string("/proc/stat").map(|t| parse_stat(&t)).unwrap_or_default();
         let psi = std::fs::read_to_string("/proc/pressure/cpu").ok().and_then(|t| parse_psi_total(&t));
-        Sampler { stat, psi, rapl: rapl_zones(), cgroups: HashMap::new(), at: Instant::now() }
+        let cpus: Vec<u32> = stat.keys().copied().collect();
+        let rapl = rapl_zones();
+        // the limit is the package's, so it's only compared with the package's own power
+        let limit = if rapl.is_empty() { None } else { rapl_limit() };
+        Sampler { stat, psi, rapl, limit, instructions: crate::perf::Instructions::open(&cpus), cgroups: HashMap::new(), at: Instant::now() }
+    }
+
+    /// How work is measured, for the status and the graph's key.
+    pub fn work_unit(&self) -> &'static str {
+        if self.instructions.is_some() { "G instr/s" } else { "GHz busy" }
+    }
+
+    pub fn limit(&self) -> Option<f32> {
+        self.limit
     }
 
     /// The power reading's source, for the status.
@@ -160,6 +202,11 @@ impl Sampler {
             }
             self.psi = Some(total);
         }
+
+        if let Some(c) = &mut self.instructions {
+            s.instructions = Some((c.since() as f64 / 1e9 / dt as f64) as f32);
+        }
+        s.limit = self.limit;
 
         if !self.rapl.is_empty() {
             let mut joules = 0.0;
