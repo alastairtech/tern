@@ -3,6 +3,7 @@
 //!   tern-osk           run it (tern-osk.service, with the Tern session): it waits, without a
 //!                      window, until it's asked to show or a text field takes focus
 //!   tern-osk toggle    show or hide it (UniBar's keyboard button); show, hide and status too
+//!   tern-osk emoji     show it at the emoji picker (for a key binding)
 //!
 //! A layer along the bottom of the screen, above everything, that never takes keyboard focus (so
 //! typing goes to the window you're in), with room kept for it (windows move up out of its way).
@@ -17,6 +18,7 @@ mod config;
 #[path = "../../tern-shell/src/fonts.rs"]
 #[allow(dead_code)]
 mod fonts;
+mod emoji;
 mod keys;
 #[path = "../../tern-settings/src/ui.rs"]
 #[allow(dead_code)]
@@ -29,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use iced::futures::SinkExt;
-use iced::widget::{column, container, mouse_area, row, text};
+use iced::widget::{column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Length, Subscription, Task, window};
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
 use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
@@ -40,6 +42,9 @@ use tern_common::osk;
 /// Showing, for the socket's answers.
 static VISIBLE: AtomicBool = AtomicBool::new(false);
 
+/// Emoji in colour: asked for by name, as a text font that has some of them (DejaVu, Symbola)
+/// would otherwise draw those in black and white.
+const EMOJI_FONT: iced::Font = iced::Font::with_name("Noto Color Emoji");
 const GAP: f32 = 6.0;
 const PAD: f32 = 8.0;
 /// The widest an ordinary key gets, on a big screen.
@@ -55,6 +60,8 @@ const DOUBLE_TAP: Duration = Duration::from_millis(400);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Control {
     Show,
+    /// Show, at the emoji picker.
+    Emoji,
     Hide,
     Toggle,
 }
@@ -72,9 +79,15 @@ enum Shift {
 enum Message {
     Wl(wl::Event),
     Control(Control),
-    /// A key went down (row, column), and anything let go.
-    Down(usize, usize),
+    /// A key went down (row, column, and which half of a split key), and anything let go.
+    Down(usize, usize, u8),
     Up,
+    /// The emoji picker: a category (0 the recent ones), an emoji touched, and let go over one
+    /// (it's typed then, unless the list was scrolled in between).
+    EmojiTab(usize),
+    EmojiDown(String),
+    EmojiUp(String),
+    EmojiScrolled,
     Tick,
     /// Ask niri which layout is in use, and its answer (index and name).
     CheckGroup,
@@ -91,8 +104,13 @@ struct Osk {
     shift_at: Option<Instant>,
     ctrl: bool,
     alt: bool,
-    /// The key held down, since when, and when it last typed.
-    held: Option<(usize, usize, Instant, Instant)>,
+    super_: bool,
+    /// The key held down (row, column, half), since when, and when it last typed.
+    held: Option<(usize, usize, u8, Instant, Instant)>,
+    /// The emoji picker's tab (0: recent), what's being touched, and the recent ones.
+    emoji_tab: usize,
+    emoji_down: Option<String>,
+    recent: Vec<String>,
     focus: wl::Focus,
     /// Opened by itself for a text field (else by hand, and it stays).
     auto_shown: bool,
@@ -106,8 +124,8 @@ struct Osk {
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(cmd) = args.first() {
-        if !matches!(cmd.as_str(), "toggle" | "show" | "hide" | "status") {
-            eprintln!("usage: tern-osk [toggle|show|hide|status]");
+        if !matches!(cmd.as_str(), "toggle" | "show" | "hide" | "status" | "emoji") {
+            eprintln!("usage: tern-osk [toggle|show|hide|status|emoji]");
             return std::process::ExitCode::FAILURE;
         }
         let r = if cmd == "status" { osk::send(cmd) } else { osk::send_starting(cmd) };
@@ -166,6 +184,7 @@ fn control() -> impl iced::futures::Stream<Item = Message> {
                 let now = VISIBLE.load(Ordering::SeqCst);
                 let (cmd, after) = match line.trim() {
                     "show" => (Some(Control::Show), true),
+                    "emoji" => (Some(Control::Emoji), true),
                     "hide" => (Some(Control::Hide), false),
                     "toggle" => (Some(Control::Toggle), !now),
                     "status" => (None, now),
@@ -209,7 +228,11 @@ impl Osk {
             shift_at: None,
             ctrl: false,
             alt: false,
+            super_: false,
             held: None,
+            emoji_tab: 1,
+            emoji_down: None,
+            recent: emoji::load_recent(),
             focus: wl::Focus::default(),
             auto_shown: false,
             dismissed: false,
@@ -257,6 +280,11 @@ impl Osk {
         self.shift = Shift::Off;
         self.ctrl = false;
         self.alt = false;
+        self.super_ = false;
+        self.emoji_down = None;
+        if self.page == Page::Emoji {
+            self.page = Page::Letters;
+        }
         VISIBLE.store(false, Ordering::SeqCst);
         match self.window.take() {
             Some(id) => Task::done(Message::RemoveWindow(id)),
@@ -273,7 +301,7 @@ impl Osk {
         }
     }
 
-    /// The modifier keys to hold for a key: Ctrl and Alt as set, and the level's.
+    /// The modifier keys to hold for a key: Ctrl, Alt and Super as set, and the level's.
     fn mods(&self, level: u32) -> Vec<u32> {
         let mut m = Vec::new();
         if self.ctrl {
@@ -281,6 +309,9 @@ impl Osk {
         }
         if self.alt {
             m.push(code::LEFTALT);
+        }
+        if self.super_ {
+            m.push(code::LEFTMETA);
         }
         m.extend_from_slice(keys::level_mods(level));
         m
@@ -333,20 +364,47 @@ impl Osk {
                 self.alt = !self.alt;
                 false
             }
+            Action::Super => {
+                self.super_ = !self.super_;
+                false
+            }
             Action::Page(p) => {
+                if p == Page::Emoji {
+                    // the recent ones, once there are some
+                    self.emoji_tab = if self.recent.is_empty() { 1 } else { 0 };
+                }
                 self.page = p;
                 false
             }
-            Action::Hide => false,
+            // split keys come here as the half pressed
+            Action::UpDown | Action::Hide => false,
         };
-        // a one-off Shift, Ctrl or Alt goes with the key it was for
+        // a one-off Shift, Ctrl, Alt or Super goes with the key it was for
         if typed && !repeat {
-            if self.shift == Shift::Once {
-                self.shift = Shift::Off;
-            }
-            self.ctrl = false;
-            self.alt = false;
+            self.one_offs_used();
         }
+    }
+
+    fn one_offs_used(&mut self) {
+        if self.shift == Shift::Once {
+            self.shift = Shift::Off;
+        }
+        self.ctrl = false;
+        self.alt = false;
+        self.super_ = false;
+    }
+
+    /// The key at a place on the page (the half pressed, for a split key). The emoji page's ABC
+    /// and Backspace are at row usize::MAX.
+    fn key_at(&self, r: usize, c: usize, sub: u8) -> Option<Key> {
+        if r == usize::MAX {
+            return Some(match c {
+                0 => Key { action: Action::Page(Page::Letters), width: 1.5 },
+                _ => Key { action: Action::Special(code::BACKSPACE, "⌫"), width: 1.0 },
+            });
+        }
+        let key = keys::rows(self.page).get(r)?.get(c).copied()?;
+        Some(Key { action: key.action.half(sub), ..key })
     }
 
     fn update(&mut self, msg: Message) -> Task<Message> {
@@ -392,13 +450,16 @@ impl Osk {
             },
             Message::Control(c) => {
                 let show = match c {
-                    Control::Show => true,
+                    Control::Show | Control::Emoji => true,
                     Control::Hide => false,
                     Control::Toggle => self.window.is_none(),
                 };
                 if show {
                     self.auto_shown = false;
-                    if self.focus.active {
+                    if c == Control::Emoji {
+                        self.emoji_tab = if self.recent.is_empty() { 1 } else { 0 };
+                        self.page = Page::Emoji;
+                    } else if self.focus.active {
                         self.page = self.page_for(self.focus.purpose);
                     }
                     return self.show();
@@ -408,8 +469,8 @@ impl Osk {
                 }
                 return self.hide();
             }
-            Message::Down(r, c) => {
-                let Some(key) = keys::rows(self.page).get(r).and_then(|row| row.get(c)).copied() else { return Task::none() };
+            Message::Down(r, c, sub) => {
+                let Some(key) = self.key_at(r, c, sub) else { return Task::none() };
                 if key.action == Action::Hide {
                     if self.focus.active {
                         self.dismissed = true;
@@ -419,7 +480,7 @@ impl Osk {
                 let before = self.page;
                 self.press(key, false);
                 let now = Instant::now();
-                self.held = Some((r, c, now, now));
+                self.held = Some((r, c, sub, now, now));
                 // a page with more or fewer rows: a new height
                 if self.page != before && keys::rows(before).len() != keys::rows(self.page).len() {
                     if let Some(id) = self.window {
@@ -429,16 +490,29 @@ impl Osk {
                 }
             }
             Message::Up => self.held = None,
+            Message::EmojiTab(t) => self.emoji_tab = t,
+            Message::EmojiDown(e) => self.emoji_down = Some(e),
+            Message::EmojiScrolled => self.emoji_down = None,
+            Message::EmojiUp(e) => {
+                if self.emoji_down.take().as_deref() == Some(e.as_str()) {
+                    if let Some(h) = &self.handle {
+                        h.type_text(&e);
+                    }
+                    // the recent list changes only when you go back to it, so it doesn't move
+                    // under your finger
+                    emoji::used(&mut self.recent, &e);
+                    self.one_offs_used();
+                }
+            }
             Message::Tick => {
                 if self.hide_at.is_some_and(|t| Instant::now() >= t) {
                     return self.hide();
                 }
-                if let Some((r, c, since, last)) = self.held {
-                    let key = keys::rows(self.page).get(r).and_then(|row| row.get(c)).copied();
-                    if let Some(key) = key.filter(|k| k.action.repeats()) {
+                if let Some((r, c, sub, since, last)) = self.held {
+                    if let Some(key) = self.key_at(r, c, sub).filter(|k| k.action.repeats()) {
                         if since.elapsed() >= REPEAT_AFTER && last.elapsed() >= REPEAT_EVERY {
                             self.press(key, true);
-                            self.held = Some((r, c, since, Instant::now()));
+                            self.held = Some((r, c, sub, since, Instant::now()));
                         }
                     }
                 }
@@ -494,6 +568,9 @@ impl Osk {
             Action::Shift => ((if self.shift == Shift::Locked { "⇪" } else { "⇧" }).into(), None, true),
             Action::Ctrl => ("Ctrl".into(), None, true),
             Action::Alt => ("Alt".into(), None, true),
+            Action::Super => ("Super".into(), None, true),
+            Action::UpDown => ("↑↓".into(), None, true),
+            Action::Page(Page::Emoji) => ("☺".into(), None, true),
             Action::Space => (self.group_name.clone(), None, true),
             Action::Page(Page::Letters) => ("ABC".into(), None, true),
             Action::Page(Page::Symbols) => ("?123".into(), None, true),
@@ -503,71 +580,148 @@ impl Osk {
         }
     }
 
+    /// A key's face: its label (and Shift's, small), coloured for down or on.
+    fn face(&self, key: Key, down: bool, on: bool, msg: Message) -> Element<'_, Message> {
+        let key_h = self.settings.key_height as f32;
+        let (label, hint, usable) = self.label(&key);
+        let ordinary = matches!(key.action, Action::Code(_) | Action::Char(_) | Action::Space);
+        let word = label.chars().count() > 1 && !matches!(key.action, Action::Space);
+        let fg = if down || on {
+            ui::on_accent()
+        } else if !usable {
+            Color { a: 0.3, ..ui::text_colour() }
+        } else if matches!(key.action, Action::Space) {
+            ui::dim()
+        } else {
+            ui::text_colour()
+        };
+        let size = if matches!(key.action, Action::Space) {
+            ui::SIZE
+        } else if word {
+            ui::SIZE + 2.0
+        } else {
+            (key_h * 0.4).clamp(16.0, 26.0)
+        };
+        let face = text(label).font(ui::font()).size(size).color(fg).center();
+        // the main label in the middle, what Shift gives small in the corner
+        let main = container(face).center(Length::Fill);
+        let content: Element<'_, Message> = match hint {
+            Some(h) => iced::widget::stack![
+                main,
+                container(text(h).size(ui::SIZE - 1.0).color(if down { ui::on_accent() } else { ui::dim() }))
+                    .width(Length::Fill)
+                    .align_right(Length::Fill)
+                    .padding([3, 7]),
+            ]
+            .into(),
+            None => main.into(),
+        };
+        let bg = if down || on {
+            ui::accent()
+        } else if ordinary {
+            ui::surface2()
+        } else {
+            ui::surface()
+        };
+        let face = container(content).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border { radius: 8.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        mouse_area(face).on_press(msg).into()
+    }
+
     fn view(&self, _: window::Id) -> Element<'_, Message> {
         let rows = keys::rows(self.page);
-        let held = self.held.map(|(r, c, ..)| (r, c));
+        let held = self.held.map(|(r, c, sub, ..)| (r, c, sub));
         let key_h = self.settings.key_height as f32;
         let mut col = column![].spacing(GAP);
-        for (r, keys_row) in rows.iter().enumerate() {
-            let mut line = row![].spacing(GAP).height(key_h);
-            for (c, key) in keys_row.iter().copied().enumerate() {
-                let (label, hint, usable) = self.label(&key);
-                let down = held == Some((r, c));
-                let on = match key.action {
-                    Action::Shift => self.shift != Shift::Off,
-                    Action::Ctrl => self.ctrl,
-                    Action::Alt => self.alt,
-                    _ => false,
-                };
-                let ordinary = matches!(key.action, Action::Code(_) | Action::Char(_) | Action::Space);
-                let word = label.chars().count() > 1 && !matches!(key.action, Action::Space);
-                let fg = if down || on {
-                    ui::on_accent()
-                } else if !usable {
-                    Color { a: 0.3, ..ui::text_colour() }
-                } else if matches!(key.action, Action::Space) {
-                    ui::dim()
-                } else {
-                    ui::text_colour()
-                };
-                let size = if matches!(key.action, Action::Space) {
-                    ui::SIZE
-                } else if word {
-                    ui::SIZE + 2.0
-                } else {
-                    (key_h * 0.4).clamp(16.0, 26.0)
-                };
-                let face = text(label).font(ui::font()).size(size).color(fg).center();
-                // the main label in the middle, what Shift gives small in the corner
-                let main = container(face).center(Length::Fill);
-                let content: Element<'_, Message> = match hint {
-                    Some(h) => iced::widget::stack![
-                        main,
-                        container(text(h).size(ui::SIZE - 1.0).color(if down { ui::on_accent() } else { ui::dim() }))
-                            .width(Length::Fill)
-                            .align_right(Length::Fill)
-                            .padding([3, 7]),
-                    ]
-                    .into(),
-                    None => main.into(),
-                };
-                let bg = if down || on {
-                    ui::accent()
-                } else if ordinary {
-                    ui::surface2()
-                } else {
-                    ui::surface()
-                };
-                let face = container(content).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
-                    background: Some(bg.into()),
-                    border: Border { radius: 8.0.into(), ..Default::default() },
-                    ..Default::default()
-                });
-                line = line.push(container(mouse_area(face).on_press(Message::Down(r, c))).width(Length::FillPortion((key.width * 4.0) as u16)));
+        if self.page == Page::Emoji {
+            col = col.push(self.emoji_grid(3.0 * key_h + 2.0 * GAP)).push(self.emoji_tabs(key_h));
+        } else {
+            for (r, keys_row) in rows.iter().enumerate() {
+                let mut line = row![].spacing(GAP).height(key_h);
+                for (c, key) in keys_row.iter().copied().enumerate() {
+                    let on = match key.action {
+                        Action::Shift => self.shift != Shift::Off,
+                        Action::Ctrl => self.ctrl,
+                        Action::Alt => self.alt,
+                        Action::Super => self.super_,
+                        _ => false,
+                    };
+                    let el: Element<'_, Message> = if key.action == Action::UpDown {
+                        // ↑ over ↓
+                        let half = |sub: u8| -> Element<'_, Message> {
+                            let k = Key { action: key.action.half(sub), ..key };
+                            container(self.face(k, held == Some((r, c, sub)), false, Message::Down(r, c, sub))).height(Length::Fill).into()
+                        };
+                        column![half(0), half(1)].spacing(GAP / 2.0).into()
+                    } else {
+                        self.face(key, held == Some((r, c, 0)), on, Message::Down(r, c, 0))
+                    };
+                    line = line.push(container(el).width(Length::FillPortion((key.width * 4.0) as u16)));
+                }
+                col = col.push(line);
             }
-            col = col.push(line);
         }
         let max_w = keys::width(self.page) * MAX_KEY + (rows[0].len() as f32 - 1.0) * GAP;
         container(container(col).max_width(max_w)).center_x(Length::Fill).height(Length::Fill).padding(PAD).align_y(Alignment::Center).into()
     }
+
+    /// The emoji of the tab, in rows of 12 that scroll.
+    fn emoji_grid(&self, height: f32) -> Element<'_, Message> {
+        const ACROSS: usize = 12;
+        let list: Vec<&str> = match self.emoji_tab {
+            0 => self.recent.iter().map(String::as_str).collect(),
+            t => emoji::CATEGORIES[t - 1].list().collect(),
+        };
+        let cell_h = (self.settings.key_height as f32 * 0.9).round();
+        let size = (cell_h * 0.55).clamp(20.0, 36.0);
+        let mut grid = column![].spacing(2);
+        if list.is_empty() {
+            grid = grid.push(container(text("Emoji you use show here").color(ui::dim())).center_x(Length::Fill).padding(20));
+        }
+        for chunk in list.chunks(ACROSS) {
+            let mut line = row![].spacing(2).height(cell_h);
+            for e in chunk {
+                let down = self.emoji_down.as_deref() == Some(*e);
+                let face = container(text(e.to_string()).font(EMOJI_FONT).size(size).center()).center(Length::Fill).style(move |_| container::Style {
+                    background: down.then(|| ui::surface2().into()),
+                    border: Border { radius: 8.0.into(), ..Default::default() },
+                    ..Default::default()
+                });
+                line = line.push(mouse_area(face).on_press(Message::EmojiDown(e.to_string())).on_release(Message::EmojiUp(e.to_string())));
+            }
+            // a short last row keeps the cells the same size
+            for _ in chunk.len()..ACROSS {
+                line = line.push(iced::widget::Space::new().width(Length::Fill));
+            }
+            grid = grid.push(line);
+        }
+        scrollable(grid).on_scroll(|_| Message::EmojiScrolled).height(height).width(Length::Fill).into()
+    }
+
+    /// ABC, the category tabs (the recent ones first) and Backspace.
+    fn emoji_tabs(&self, key_h: f32) -> Element<'_, Message> {
+        let held = self.held.map(|(r, c, sub, ..)| (r, c, sub));
+        let mut line = row![].spacing(GAP).height(key_h);
+        // ABC and Backspace are the letter page's keys, by place
+        let abc = Key { action: Action::Page(Page::Letters), width: 1.5 };
+        line = line.push(container(self.face(abc, false, false, Message::Down(usize::MAX, 0, 0))).width(Length::FillPortion(6)));
+        let tabs = std::iter::once("🕘").chain(emoji::CATEGORIES.iter().map(|c| c.icon));
+        for (i, icon) in tabs.enumerate() {
+            let on = self.emoji_tab == i;
+            let face = container(text(icon).font(EMOJI_FONT).size((key_h * 0.4).clamp(16.0, 26.0)).center()).center(Length::Fill).style(move |_| container::Style {
+                background: Some(if on { ui::accent() } else { ui::surface() }.into()),
+                border: Border { radius: 8.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+            line = line.push(container(mouse_area(face).on_press(Message::EmojiTab(i))).width(Length::FillPortion(4)));
+        }
+        let back = Key { action: Action::Special(code::BACKSPACE, "⌫"), width: 1.0 };
+        let down = held == Some((usize::MAX, 1, 0));
+        line = line.push(container(self.face(back, down, false, Message::Down(usize::MAX, 1, 0))).width(Length::FillPortion(4)));
+        line.into()
+    }
 }
+

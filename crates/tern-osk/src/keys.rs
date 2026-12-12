@@ -28,6 +28,7 @@ pub mod code {
     pub const DOWN: u32 = 108;
     pub const PAGEDOWN: u32 = 109;
     pub const DELETE: u32 = 111;
+    pub const LEFTMETA: u32 = 125;
 }
 
 /// The keyboard layout: the seat's keymap and the layout (group) in use.
@@ -137,6 +138,8 @@ pub enum Page {
     More,
     /// Digits, for number and phone fields.
     Numbers,
+    /// The emoji picker (laid out apart, in main.rs).
+    Emoji,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +153,10 @@ pub enum Action {
     Shift,
     Ctrl,
     Alt,
+    /// The Super (Windows) key, for the next key: Super+T and the like.
+    Super,
+    /// ↑ over ↓ in one key's room, as on a laptop.
+    UpDown,
     Space,
     Page(Page),
     Hide,
@@ -159,6 +166,15 @@ impl Action {
     /// Held down, it types again and again.
     pub fn repeats(self) -> bool {
         matches!(self, Action::Code(_) | Action::Char(_) | Action::Special(..) | Action::Space)
+    }
+
+    /// The half of a split key that was pressed (UpDown: 0 the top, 1 the bottom).
+    pub fn half(self, sub: u8) -> Action {
+        match self {
+            Action::UpDown if sub == 0 => Action::Special(code::UP, "↑"),
+            Action::UpDown => Action::Special(code::DOWN, "↓"),
+            a => a,
+        }
     }
 }
 
@@ -189,9 +205,11 @@ fn bottom(first: Key) -> Vec<Key> {
     vec![
         first,
         k(Action::Ctrl, 1.0),
+        k(Action::Super, 1.0),
         k(Action::Alt, 1.0),
-        k(Action::Space, 5.5),
+        k(Action::Space, 3.5),
         k(Action::Special(code::LEFT, "←"), 1.0),
+        k(Action::UpDown, 1.0),
         k(Action::Special(code::RIGHT, "→"), 1.0),
         k(Action::Hide, 1.5),
     ]
@@ -205,7 +223,7 @@ pub fn rows(page: Page) -> Vec<Vec<Key>> {
         Page::Letters => vec![
             codes(16..=26).chain([BACKSPACE]).collect(),
             codes(30..=40).chain([ENTER]).collect(),
-            [k(Action::Shift, 1.5)].into_iter().chain(codes(44..=53)).chain([k(Action::Shift, 1.0)]).collect(),
+            [k(Action::Shift, 1.5)].into_iter().chain(codes(44..=53)).chain([to(Page::Emoji, 1.0)]).collect(),
             bottom(to(Page::Symbols, 1.5)),
         ],
         Page::Symbols => vec![
@@ -229,10 +247,7 @@ pub fn rows(page: Page) -> Vec<Vec<Key>> {
                 ENTER,
             ])
             .collect(),
-            [to(Page::Symbols, 1.5)].into_iter().chain([
-                k(Action::Special(code::UP, "↑"), 1.0),
-                k(Action::Special(code::DOWN, "↓"), 1.0),
-            ]).chain(chars("¡¿«»µ×÷±")).chain([to(Page::Symbols, 1.0)]).collect(),
+            [to(Page::Symbols, 1.5)].into_iter().chain(chars("¡¿«»µ×÷±¬¦")).chain([to(Page::Symbols, 1.0)]).collect(),
             bottom(to(Page::Letters, 1.5)),
         ],
         Page::Numbers => vec![
@@ -241,6 +256,8 @@ pub fn rows(page: Page) -> Vec<Vec<Key>> {
             chars("789.").chain([k(Action::Special(code::LEFT, "←"), 1.5)]).collect(),
             vec![to(Page::Letters, 1.0), k(Action::Char(','), 1.0), k(Action::Char('0'), 1.0), k(Action::Char('*'), 1.0), k(Action::Hide, 1.5)],
         ],
+        // its own layout (main.rs), but as tall as the others
+        Page::Emoji => rows(Page::Letters),
     }
 }
 

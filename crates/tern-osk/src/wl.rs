@@ -60,7 +60,31 @@ pub enum Event {
 pub struct Handle {
     conn: Connection,
     vk: Arc<Mutex<Option<ZwpVirtualKeyboardV1>>>,
+    /// A second keyboard for text the layout can't type (emoji): see `type_text`.
+    text_vk: Arc<Mutex<Option<ZwpVirtualKeyboardV1>>>,
+    vk_mgr: ZwpVirtualKeyboardManagerV1,
+    seat: wl_seat::WlSeat,
+    qh: QueueHandle<State>,
     start: Instant,
+}
+
+/// Marks the keymap `type_text` makes, so it isn't taken for the seat's when niri swaps it in.
+const TEXT_KEYMAP: &str = "tern_osk_text";
+
+/// A keymap with each character on a key of its own (evdev codes 1, 2…), as wtype does it.
+pub fn text_keymap(chars: &[char]) -> String {
+    let mut codes = String::new();
+    let mut syms = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        codes.push_str(&format!("    <K{i}> = {};\n", i + 9));
+        syms.push_str(&format!("    key <K{i}> {{ [ U{:04X} ] }};\n", *c as u32));
+    }
+    format!(
+        "xkb_keymap {{\nxkb_keycodes \"{TEXT_KEYMAP}\" {{\n    minimum = 8;\n    maximum = 255;\n{codes}}};\n\
+         xkb_types \"{TEXT_KEYMAP}\" {{ include \"complete\" }};\n\
+         xkb_compatibility \"{TEXT_KEYMAP}\" {{ include \"complete\" }};\n\
+         xkb_symbols \"{TEXT_KEYMAP}\" {{\n{syms}}};\n}};\n"
+    )
 }
 
 impl std::fmt::Debug for Handle {
@@ -89,10 +113,43 @@ impl Handle {
         }
         let _ = self.conn.flush();
     }
+
+    /// Type text no key gives (emoji, flags, ZWJ sequences): through a second virtual keyboard
+    /// whose keymap has each character on a key. niri swaps that keymap in for its keys and puts
+    /// the seat's back at the next key from anything else (this keyboard's own keys too).
+    pub fn type_text(&self, text: &str) {
+        let mut chars: Vec<char> = Vec::new();
+        for c in text.chars() {
+            if !chars.contains(&c) {
+                chars.push(c);
+            }
+        }
+        // X keycodes stop at 255
+        if chars.is_empty() || chars.len() > 240 {
+            return;
+        }
+        let mut bytes = text_keymap(&chars).into_bytes();
+        bytes.push(0);
+        let Some(file) = memfd(&bytes) else { return };
+        let mut g = self.text_vk.lock().unwrap();
+        let vk = g.get_or_insert_with(|| self.vk_mgr.create_virtual_keyboard(&self.seat, &self.qh, ()));
+        vk.keymap(wl_keyboard::KeymapFormat::XkbV1.into(), file.as_fd(), bytes.len() as u32);
+        let t = self.time();
+        for c in text.chars() {
+            let code = chars.iter().position(|x| *x == c).unwrap() as u32 + 1;
+            vk.key(t, code, 1);
+            vk.key(t, code, 0);
+        }
+        // the file has to stay open until the request carrying it is sent
+        let _ = self.conn.flush();
+        drop(file);
+    }
 }
 
-struct State {
+pub struct State {
     seat: wl_seat::WlSeat,
+    /// The last keymap sent on, to send the same one only once.
+    last_keymap: String,
     vk_mgr: ZwpVirtualKeyboardManagerV1,
     vk: Arc<Mutex<Option<ZwpVirtualKeyboardV1>>>,
     /// The keymap's memfd, kept until the request carrying it is sent.
@@ -129,6 +186,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     fn event(state: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         let wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } = event else { return };
         let Some(text) = read_keymap(fd, size) else { return };
+        // type_text's keymap, swapped in for a moment: not the seat's
+        if text.contains(TEXT_KEYMAP) || text == state.last_keymap {
+            return;
+        }
+        state.last_keymap = text.clone();
         // the same keymap for typing, with its terminating NUL, as the protocol has it
         let mut bytes = text.clone().into_bytes();
         bytes.push(0);
@@ -215,7 +277,16 @@ fn run(tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
     let vk_mgr: ZwpVirtualKeyboardManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| "the compositor has no virtual keyboard protocol".to_string())?;
     let im_mgr: Option<ZwpInputMethodManagerV2> = globals.bind(&qh, 1..=1, ()).ok();
     let vk = Arc::new(Mutex::new(None));
-    let _ = tx.send(Event::Ready(Handle { conn: conn.clone(), vk: vk.clone(), start: Instant::now() }));
+    let handle = Handle {
+        conn: conn.clone(),
+        vk: vk.clone(),
+        text_vk: Arc::new(Mutex::new(None)),
+        vk_mgr: vk_mgr.clone(),
+        seat: seat.clone(),
+        qh: qh.clone(),
+        start: Instant::now(),
+    };
+    let _ = tx.send(Event::Ready(handle));
     let _keyboard = seat.get_keyboard(&qh, ());
     let _im = match &im_mgr {
         Some(m) => Some(m.get_input_method(&seat, &qh, ())),
@@ -224,12 +295,31 @@ fn run(tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
             None
         }
     };
-    let mut state = State { seat, vk_mgr, vk, keymap_file: None, pending: Focus::default(), tx };
+    let mut state = State { seat, last_keymap: String::new(), vk_mgr, vk, keymap_file: None, pending: Focus::default(), tx };
     loop {
         queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
         if state.keymap_file.is_some() {
             conn.flush().map_err(|e| e.to_string())?;
             state.keymap_file = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use xkbcommon::xkb;
+
+    // needs the system's xkb data, as niri does
+    #[test]
+    fn text_keymap_compiles() {
+        let chars: Vec<char> = "😀🏳\u{fe0f}\u{200d}🌈#".chars().collect();
+        let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let Some(km) = xkb::Keymap::new_from_string(&ctx, super::text_keymap(&chars), xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS) else {
+            panic!("didn't compile:\n{}", super::text_keymap(&chars));
+        };
+        for (i, c) in chars.iter().enumerate() {
+            let sym = km.key_get_syms_by_level(xkb::Keycode::new(i as u32 + 9), 0, 0)[0];
+            assert_eq!(xkb::keysym_to_utf8(sym), c.to_string());
         }
     }
 }
