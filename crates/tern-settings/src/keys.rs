@@ -540,9 +540,9 @@ impl Keys {
 
     fn keycap(&self, key: &str, state: KeyState) -> El {
         let (fg, bg, line) = match state {
-            KeyState::Normal => (ui::TEXT, ui::PANEL, ui::LINE),
-            KeyState::Changed => (ui::TEXT, Color { a: 0.14, ..ui::accent() }, Color { a: 0.6, ..ui::accent() }),
-            KeyState::Off => (ui::DIM, ui::PANEL, ui::LINE),
+            KeyState::Normal => (ui::text_colour(), ui::panel(), ui::line()),
+            KeyState::Changed => (ui::text_colour(), Color { a: 0.14, ..ui::accent() }, Color { a: 0.6, ..ui::accent() }),
+            KeyState::Off => (ui::dim(), ui::panel(), ui::line()),
             KeyState::Listening => (ui::accent(), Color { a: 0.14, ..ui::accent() }, ui::accent()),
         };
         container(text(key.to_string()).font(ui::mono()).size(ui::SIZE - 1.0).color(fg))
@@ -552,13 +552,13 @@ impl Keys {
     }
 
     fn small(label: &str, msg: Message) -> El {
-        button(text(label.to_string()).size(ui::SIZE - 2.0).color(ui::DIM))
+        button(text(label.to_string()).size(ui::SIZE - 2.0).color(ui::dim()))
             .padding([4, 9])
             .on_press(msg)
             .style(|_, st| button::Style {
-                background: Some(if matches!(st, button::Status::Hovered) { ui::SURFACE2 } else { Color::TRANSPARENT }.into()),
-                text_color: ui::DIM,
-                border: Border { color: if matches!(st, button::Status::Hovered) { ui::LINE } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
+                background: Some(if matches!(st, button::Status::Hovered) { ui::surface2() } else { Color::TRANSPARENT }.into()),
+                text_color: ui::dim(),
+                border: Border { color: if matches!(st, button::Status::Hovered) { ui::line() } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             })
             .into()
@@ -567,17 +567,17 @@ impl Keys {
     pub fn view(&self) -> El {
         let mut body = column![].spacing(12);
         if !self.tern_session {
-            body = body.push(text("You're not in the Tern session: changes are saved for it, and this session's shortcuts stay as they are.").size(ui::SIZE - 1.0).color(ui::DIM));
+            body = body.push(text("You're not in the Tern session: changes are saved for it, and this session's shortcuts stay as they are.").size(ui::SIZE - 1.0).color(ui::dim()));
         }
         body = body.push(
             text("Click a shortcut, then press the keys you want. Keys niri already uses do their job instead of being picked up here, so turn that shortcut off first. Esc cancels.")
                 .size(ui::SIZE - 1.0)
-                .color(ui::DIM),
+                .color(ui::dim()),
         );
         if let Some(s) = &self.status {
             body = body.push(match s {
-                Ok(s) => text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM),
-                Err(e) => text(e.clone()).color(ui::ERROR),
+                Ok(s) => text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim()),
+                Err(e) => text(e.clone()).color(ui::error()),
             });
         }
 
@@ -589,7 +589,7 @@ impl Keys {
             let title = if c.title.is_empty() { c.command.clone() } else { c.title.clone() };
             mine = mine.push(
                 row![
-                    column![text(title).color(ui::TEXT), text(c.command.clone()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
+                    column![text(title).color(ui::text_colour()), text(c.command.clone()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).width(Length::Fill),
                     button(self.keycap(&if listening { "Press keys…".into() } else { display(&c.key) }, if listening { KeyState::Listening } else { KeyState::Changed }))
                         .padding(0)
                         .on_press(if listening { m(Msg::Cancel) } else { m(Msg::Capture(Target::Custom(i))) })
@@ -622,7 +622,7 @@ impl Keys {
                         .padding(0)
                         .on_press(if listening_new { m(Msg::Cancel) } else { m(Msg::Capture(Target::New)) })
                         .style(|_, _| button::Style::default()),
-                    text("The command runs with sh, so pipes and && work").size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                    text("The command runs with sh, so pipes and && work").size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                     ui::action("Add shortcut", can_add.then(|| m(Msg::Add))),
                 ]
                 .spacing(10)
@@ -653,7 +653,7 @@ impl Keys {
             }
         }
         if sections.is_empty() {
-            body = body.push(text("No shortcuts match").color(ui::DIM));
+            body = body.push(text("No shortcuts match").color(ui::dim()));
         }
         for (name, binds) in sections {
             let mut rows = column![container(text(name).size(ui::SIZE - 1.0).color(ui::accent())).padding(iced::Padding { top: 10.0, bottom: 4.0, ..Default::default() })];
@@ -676,11 +676,11 @@ impl Keys {
                     actions = actions.push(Self::small("Reset", m(Msg::Reset(b.key.clone()))));
                 }
                 actions = actions.push(Self::small(if off { "Turn on" } else { "Turn off" }, m(Msg::Disable(b.key.clone(), !off))));
-                let mut desc = column![text(b.title.clone()).color(if off { ui::DIM } else { ui::TEXT })].spacing(2).width(Length::Fill);
+                let mut desc = column![text(b.title.clone()).color(if off { ui::dim() } else { ui::text_colour() })].spacing(2).width(Length::Fill);
                 if moved {
-                    desc = desc.push(text(format!("Was {}", display(&b.key))).size(ui::SIZE - 2.0).color(ui::DIM));
+                    desc = desc.push(text(format!("Was {}", display(&b.key))).size(ui::SIZE - 2.0).color(ui::dim()));
                 } else if off {
-                    desc = desc.push(text("Off").size(ui::SIZE - 2.0).color(ui::DIM));
+                    desc = desc.push(text("Off").size(ui::SIZE - 2.0).color(ui::dim()));
                 }
                 rows = rows.push(
                     row![
@@ -702,7 +702,7 @@ impl Keys {
         let changed = !self.o.rebind.is_empty() || !self.o.disabled.is_empty() || !self.o.custom.is_empty();
         body.push(
             row![
-                text(format!("Saved in {}, applied through {}", toml_path().display(), kdl_path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                text(format!("Saved in {}, applied through {}", toml_path().display(), kdl_path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                 ui::action("Reset all shortcuts", changed.then(|| m(Msg::ResetAll))),
             ]
             .spacing(12)

@@ -598,7 +598,7 @@ impl InputPage {
             }
         }
         if i.layout.is_empty() {
-            keyboard = keyboard.push(text("Pick a layout to change Caps Lock or other XKB options: with the system's layout, niri takes all of them from the system").size(ui::SIZE - 2.0).color(ui::DIM));
+            keyboard = keyboard.push(text("Pick a layout to change Caps Lock or other XKB options: with the system's layout, niri takes all of them from the system").size(ui::SIZE - 2.0).color(ui::dim()));
         } else {
             keyboard = keyboard
                 .push(ui::divider())
@@ -613,26 +613,26 @@ impl InputPage {
         keyboard = keyboard
             .push(ui::divider())
             .push(ui::slider_row("Repeat delay", i.repeat_delay, 150.0..=1000.0, " ms", |x| m(Msg::Num(Num::RepeatDelay, x)), m(Msg::Save)))
-            .push(text("How long a key is held before it starts repeating").size(ui::SIZE - 2.0).color(ui::DIM))
+            .push(text("How long a key is held before it starts repeating").size(ui::SIZE - 2.0).color(ui::dim()))
             .push(ui::divider())
             .push(ui::slider_row("Repeat rate", i.repeat_rate, 5.0..=80.0, " /s", |x| m(Msg::Num(Num::RepeatRate, x)), m(Msg::Save)))
-            .push(text("Characters a second while a key is held").size(ui::SIZE - 2.0).color(ui::DIM))
+            .push(text("Characters a second while a key is held").size(ui::SIZE - 2.0).color(ui::dim()))
             .push(ui::divider())
             .push(toggle("Num Lock on at login", "", i.numlock, Flag::Numlock));
 
         // the speed slider: -100…100, shown with its sign
         let speed = |title: &'static str, v: i32, n: Num| -> El {
             row![
-                text(title).color(ui::TEXT).width(Length::FillPortion(2)),
+                text(title).color(ui::text_colour()).width(Length::FillPortion(2)),
                 iced::widget::slider(-100.0..=100.0, v as f32, move |x| m(Msg::Num(n, x)))
                     .step(1.0_f32)
                     .on_release(m(Msg::Save))
                     .width(Length::FillPortion(3))
                     .style(|_, _| iced::widget::slider::Style {
-                        rail: iced::widget::slider::Rail { backgrounds: (ui::accent().into(), ui::LINE.into()), width: 4.0, border: iced::Border { radius: 2.0.into(), ..Default::default() } },
-                        handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Circle { radius: 7.0 }, background: ui::accent().into(), border_width: 2.0, border_color: ui::SURFACE },
+                        rail: iced::widget::slider::Rail { backgrounds: (ui::accent().into(), ui::line().into()), width: 4.0, border: iced::Border { radius: 2.0.into(), ..Default::default() } },
+                        handle: iced::widget::slider::Handle { shape: iced::widget::slider::HandleShape::Circle { radius: 7.0 }, background: ui::accent().into(), border_width: 2.0, border_color: ui::surface() },
                     }),
-                text(if v == 0 { "0".to_string() } else { format!("{v:+}") }).font(ui::mono()).color(ui::DIM).width(64).align_x(iced::alignment::Horizontal::Right),
+                text(if v == 0 { "0".to_string() } else { format!("{v:+}") }).font(ui::mono()).color(ui::dim()).width(64).align_x(iced::alignment::Horizontal::Right),
             ]
             .spacing(14)
             .align_y(Alignment::Center)
@@ -687,23 +687,23 @@ impl InputPage {
 
         let mut body = column![].spacing(12);
         if !self.tern_session {
-            body = body.push(text("You're not in the Tern session: these settings are saved for it, and this session's niri isn't changed.").size(ui::SIZE - 1.0).color(ui::DIM));
+            body = body.push(text("You're not in the Tern session: these settings are saved for it, and this session's niri isn't changed.").size(ui::SIZE - 1.0).color(ui::dim()));
         }
         for p in &self.others {
             body = body.push(
                 text(format!("{} also sets input. Anything it switches on (tap to click, natural scrolling…) can't be switched off here: niri only adds to it.", p.display()))
                     .size(ui::SIZE - 1.0)
-                    .color(ui::ERROR),
+                    .color(ui::error()),
             );
         }
         body = body.push(ui::section("KEYBOARD")).push(ui::card(keyboard)).push(ui::section("POINTER")).push(pointer).push(ui::section("MOUSE")).push(mouse).push(ui::section("TOUCHPAD"));
         if !self.touchpad {
-            body = body.push(text("No touchpad found. These apply when one is connected.").size(ui::SIZE - 1.0).color(ui::DIM));
+            body = body.push(text("No touchpad found. These apply when one is connected.").size(ui::SIZE - 1.0).color(ui::dim()));
         }
         body = body.push(ui::card(pad));
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
         let where_ = if self.managed {
@@ -713,7 +713,7 @@ impl InputPage {
         };
         body.push(
             row![
-                text(where_).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                text(where_).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                 ui::action("Use my niri config", self.managed.then(|| m(Msg::Reset))),
             ]
             .spacing(12)

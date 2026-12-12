@@ -374,10 +374,10 @@ impl Privacy {
             "Apps from Flatpak run in a sandbox: they ask before using the camera, your location and more, and reach only what they were installed with. Apps from your package manager aren't sandboxed and can use all of it."
         )
         .size(ui::SIZE - 1.0)
-        .color(ui::DIM)]
+        .color(ui::dim())]
         .spacing(12);
         let Some(d) = &self.data else {
-            return col.push(text("Reading permissions…").color(ui::DIM)).into();
+            return col.push(text("Reading permissions…").color(ui::dim())).into();
         };
 
         col = col.push(ui::section("ASKING"));
@@ -399,7 +399,7 @@ impl Privacy {
 
         col = col.push(ui::section("PERMISSIONS"));
         if let Some(e) = &d.store_error {
-            col = col.push(text(format!("Couldn't read the portal's answers: {e}")).size(ui::SIZE - 1.0).color(ui::ERROR));
+            col = col.push(text(format!("Couldn't read the portal's answers: {e}")).size(ui::SIZE - 1.0).color(ui::error()));
         }
         let mut cats = column![];
         for (i, cat) in Cat::ALL.into_iter().enumerate() {
@@ -417,9 +417,9 @@ impl Privacy {
             };
             let head = button(
                 row![
-                    column![text(cat.name()).color(ui::TEXT), text(cat.about()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
-                    text(count).size(ui::SIZE - 1.0).color(if allowed > 0 { ui::TEXT } else { ui::DIM }),
-                    text(if open { "▾" } else { "▸" }).color(ui::DIM).width(14),
+                    column![text(cat.name()).color(ui::text_colour()), text(cat.about()).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).width(Length::Fill),
+                    text(count).size(ui::SIZE - 1.0).color(if allowed > 0 { ui::text_colour() } else { ui::dim() }),
+                    text(if open { "▾" } else { "▸" }).color(ui::dim()).width(14),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -439,8 +439,8 @@ impl Privacy {
         col = col.push(self.firewall_view());
         if let Some(s) = &self.status {
             col = col.push(match s {
-                Ok(t) => text(t.clone()).size(ui::SIZE - 1.0).color(ui::DIM),
-                Err(e) => text(e.clone()).size(ui::SIZE - 1.0).color(ui::ERROR),
+                Ok(t) => text(t.clone()).size(ui::SIZE - 1.0).color(ui::dim()),
+                Err(e) => text(e.clone()).size(ui::SIZE - 1.0).color(ui::error()),
             });
         }
         col.into()
@@ -452,7 +452,7 @@ impl Privacy {
         if cat.store().is_some() {
             col = col.push(sub("ASKED"));
             if asked.is_empty() {
-                col = col.push(text("No app has asked yet.").size(ui::SIZE - 1.0).color(ui::DIM));
+                col = col.push(text("No app has asked yet.").size(ui::SIZE - 1.0).color(ui::dim()));
             }
             for s in asked {
                 let on = s.allowed(cat);
@@ -468,7 +468,7 @@ impl Privacy {
         if !holders.is_empty() || cat.store().is_none() {
             col = col.push(sub("FROM INSTALL"));
             if holders.is_empty() {
-                col = col.push(text("No sandboxed app was installed with this.").size(ui::SIZE - 1.0).color(ui::DIM));
+                col = col.push(text("No sandboxed app was installed with this.").size(ui::SIZE - 1.0).color(ui::dim()));
             }
             for s in holders {
                 let holes: Vec<&(String, String)> = s.holes.iter().filter(|(k, t)| cat.holds(k, t)).collect();
@@ -490,14 +490,14 @@ impl Privacy {
                     }
                 }
             }
-            col = col.push(text("Taking these away changes the app's Flatpak settings; it applies the next time the app starts.").size(ui::SIZE - 2.0).color(ui::DIM));
+            col = col.push(text("Taking these away changes the app's Flatpak settings; it applies the next time the app starts.").size(ui::SIZE - 2.0).color(ui::dim()));
         }
         col.into()
     }
 
     fn firewall_view(&self) -> El {
         let Some(fw) = &self.firewall else {
-            return ui::card(text("Looking for a firewall…").color(ui::DIM).height(40).align_y(Alignment::Center));
+            return ui::card(text("Looking for a firewall…").color(ui::dim()).height(40).align_y(Alignment::Center));
         };
         match fw {
             Firewall::None(install) => {
@@ -521,14 +521,14 @@ impl Privacy {
                         firewall::zone_about(&f.zone),
                         zones.into_iter().map(|z| (zone_title(z), f.zone == z, m(Msg::FwZone(z.to_string())))).collect(),
                     ));
-                    c = c.push(ui::divider()).push(text("ALLOWED IN").font(ui::mono()).size(ui::SIZE - 3.0).color(ui::DIM)).push(iced::widget::Space::new().height(4));
+                    c = c.push(ui::divider()).push(text("ALLOWED IN").font(ui::mono()).size(ui::SIZE - 3.0).color(ui::dim())).push(iced::widget::Space::new().height(4));
                     let allowed: Vec<String> = f.services.iter().chain(&f.ports).cloned().collect();
                     if allowed.is_empty() {
-                        c = c.push(text("Nothing: other computers can't reach this one.").size(ui::SIZE - 1.0).color(ui::DIM));
+                        c = c.push(text("Nothing: other computers can't reach this one.").size(ui::SIZE - 1.0).color(ui::dim()));
                     }
                     for a in allowed {
                         c = c.push(
-                            row![text(a.clone()).font(ui::mono()).color(ui::TEXT).width(Length::Fill), small_button("Remove", m(Msg::FwAllow(a, false)))]
+                            row![text(a.clone()).font(ui::mono()).color(ui::text_colour()).width(Length::Fill), small_button("Remove", m(Msg::FwAllow(a, false)))]
                                 .align_y(Alignment::Center)
                                 .padding([4, 0]),
                         );
@@ -538,7 +538,7 @@ impl Privacy {
                     c = c.push(
                         row![
                             ui::pick(known, self.fw_pick.clone(), |s| m(Msg::FwPick(s)), 200.0, ui::font()),
-                            text("or").color(ui::DIM),
+                            text("or").color(ui::dim()),
                             text_input("port, e.g. 8080/tcp", &self.fw_input).on_input(|s| m(Msg::FwInput(s))).on_submit(m(Msg::FwAdd)).padding([6, 8]).width(Length::Fill).style(ui::input_style(false)),
                             ui::action("Allow", can_add.then(|| m(Msg::FwAdd))),
                         ]
@@ -563,12 +563,12 @@ impl Privacy {
                     match &self.ufw_rules {
                         None => c = c.push(ui::row_with("Allowed in", "Reading ufw's rules needs your password", ui::action("Show", Some(m(Msg::UfwShowRules))))),
                         Some(rules) => {
-                            c = c.push(text("ALLOWED IN").font(ui::mono()).size(ui::SIZE - 3.0).color(ui::DIM));
+                            c = c.push(text("ALLOWED IN").font(ui::mono()).size(ui::SIZE - 3.0).color(ui::dim()));
                             if rules.is_empty() {
-                                c = c.push(text("No rules.").size(ui::SIZE - 1.0).color(ui::DIM));
+                                c = c.push(text("No rules.").size(ui::SIZE - 1.0).color(ui::dim()));
                             }
                             for (n, r) in rules {
-                                c = c.push(row![text(r.clone()).font(ui::mono()).color(ui::TEXT).width(Length::Fill), small_button("Remove", m(Msg::UfwDelete(*n)))].align_y(Alignment::Center).padding([4, 0]));
+                                c = c.push(row![text(r.clone()).font(ui::mono()).color(ui::text_colour()).width(Length::Fill), small_button("Remove", m(Msg::UfwDelete(*n)))].align_y(Alignment::Center).padding([4, 0]));
                             }
                         }
                     }
@@ -616,15 +616,15 @@ fn nothing() -> El {
 }
 
 fn sub(t: &str) -> El {
-    container(text(t.to_string()).font(ui::mono()).size(ui::SIZE - 3.0).color(ui::DIM)).padding(iced::Padding { top: 6.0, bottom: 2.0, ..Default::default() }).into()
+    container(text(t.to_string()).font(ui::mono()).size(ui::SIZE - 3.0).color(ui::dim())).padding(iced::Padding { top: 6.0, bottom: 2.0, ..Default::default() }).into()
 }
 
 fn small_button(t: &str, msg: Message) -> El {
-    button(text(t.to_string()).size(ui::SIZE - 2.0).color(ui::DIM))
+    button(text(t.to_string()).size(ui::SIZE - 2.0).color(ui::dim()))
         .padding([3, 8])
         .on_press(msg)
         .style(|_, st| button::Style {
-            background: matches!(st, button::Status::Hovered).then(|| ui::SURFACE2.into()),
+            background: matches!(st, button::Status::Hovered).then(|| ui::surface2().into()),
             border: Border { radius: 6.0.into(), ..Default::default() },
             ..Default::default()
         })
@@ -636,7 +636,7 @@ fn pill(label: &str, on: bool, msg: Option<Message>) -> El {
 }
 
 fn pill_owned(label: String, on: bool, msg: Option<Message>) -> El {
-    button(text(label).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }))
+    button(text(label).size(ui::SIZE - 1.0).color(if on { ui::text_colour() } else { ui::dim() }))
         .padding([3, 10])
         .on_press_maybe(msg)
         .style(move |_, st| button::Style {
@@ -644,13 +644,13 @@ fn pill_owned(label: String, on: bool, msg: Option<Message>) -> El {
                 if on {
                     Color { a: 0.14, ..ui::accent() }
                 } else if matches!(st, button::Status::Hovered) {
-                    ui::SURFACE2
+                    ui::surface2()
                 } else {
-                    ui::PANEL
+                    ui::panel()
                 }
                 .into(),
             ),
-            border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
+            border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::line() }, width: 1.0, radius: 6.0.into() },
             ..Default::default()
         })
         .into()
@@ -663,11 +663,11 @@ fn app_row(d: &Data, id: &str, detail: Option<String>, controls: El) -> El {
     let icon: El = match info.and_then(|a| a.icon.clone()) {
         Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(24).height(24).into(),
         Some(p) => image(p).width(24).height(24).into(),
-        None => container(text("▣").color(ui::DIM)).center(24).into(),
+        None => container(text("▣").color(ui::dim())).center(24).into(),
     };
-    let mut words = column![text(name).color(ui::TEXT)].spacing(1).width(Length::Fill);
+    let mut words = column![text(name).color(ui::text_colour())].spacing(1).width(Length::Fill);
     if let Some(dt) = detail {
-        words = words.push(text(dt).size(ui::SIZE - 2.0).color(ui::DIM));
+        words = words.push(text(dt).size(ui::SIZE - 2.0).color(ui::dim()));
     }
     row![icon, words, controls].spacing(10).align_y(Alignment::Center).padding([4, 0]).into()
 }

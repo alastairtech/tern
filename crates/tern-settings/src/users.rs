@@ -302,7 +302,7 @@ impl Users {
         match self.photos.get(&u.name) {
             Some((_, h)) => image(h.clone()).width(size).height(size).border_radius(size / 2.0).content_fit(iced::ContentFit::Cover).into(),
             None => container(text(u.initials()).size(size * 0.38).color(ui::accent())).center_x(size).center_y(size).style(move |_| container::Style {
-                background: Some(ui::SURFACE2.into()),
+                background: Some(ui::surface2().into()),
                 border: Border { color: ui::accent(), width: 1.5, radius: (size / 2.0).into() },
                 ..Default::default()
             }).into(),
@@ -338,13 +338,13 @@ impl Users {
     pub fn view(&self) -> El {
         let mut body = column![].spacing(12);
         let Some(me) = &self.me else {
-            return body.push(text("Couldn't find your account in /etc/passwd").color(ui::ERROR)).into();
+            return body.push(text("Couldn't find your account in /etc/passwd").color(ui::error())).into();
         };
 
         // You
         let who = column![
-            text(me.display().to_string()).size(ui::SIZE + 5.0).color(ui::TEXT),
-            text(format!("{} · {}", me.name, if me.admin { "Administrator" } else { "Standard user" })).size(ui::SIZE - 1.0).color(ui::DIM),
+            text(me.display().to_string()).size(ui::SIZE + 5.0).color(ui::text_colour()),
+            text(format!("{} · {}", me.name, if me.admin { "Administrator" } else { "Standard user" })).size(ui::SIZE - 1.0).color(ui::dim()),
             row![ui::action("Change photo…", Some(m(Msg::ChoosePhoto))), ui::action("Remove photo", self.photos.contains_key(&me.name).then(|| m(Msg::RemovePhoto)))].spacing(8),
         ]
         .spacing(6)
@@ -365,8 +365,8 @@ impl Users {
 
         // Fingerprints
         let fp: El = match &self.fingers {
-            None => text("Looking for a fingerprint reader…").color(ui::DIM).into(),
-            Some(Fingerprints { reader: None, .. }) => text("No fingerprint reader found (or fprintd isn't installed)").color(ui::DIM).into(),
+            None => text("Looking for a fingerprint reader…").color(ui::dim()).into(),
+            Some(Fingerprints { reader: None, .. }) => text("No fingerprint reader found (or fprintd isn't installed)").color(ui::dim()).into(),
             Some(f) => {
                 let mut c = column![ui::row_with(
                     "Reader",
@@ -376,7 +376,7 @@ impl Users {
                         1 => "1 finger".to_string(),
                         n => format!("{n} fingers"),
                     })
-                    .color(ui::DIM),
+                    .color(ui::dim()),
                 )];
                 for e in &f.enrolled {
                     c = c.push(ui::divider()).push(ui::row_with(&finger_name(e), "", ui::action("Remove…", Some(m(Msg::AskRemoveFinger(e.clone()))))));
@@ -412,14 +412,14 @@ impl Users {
                 others = others.push(ui::divider());
             }
             let info = column![
-                text(u.display().to_string()).color(ui::TEXT),
-                text(format!("{} · {}", u.name, if u.admin { "Administrator" } else { "Standard user" })).size(ui::SIZE - 2.0).color(ui::DIM),
+                text(u.display().to_string()).color(ui::text_colour()),
+                text(format!("{} · {}", u.name, if u.admin { "Administrator" } else { "Standard user" })).size(ui::SIZE - 2.0).color(ui::dim()),
             ]
             .spacing(2)
             .width(Length::Fill);
             let actions: El = if self.confirm_remove.as_deref() == Some(&u.name) {
                 row![
-                    text(format!("Remove {}?", u.name)).color(ui::ERROR),
+                    text(format!("Remove {}?", u.name)).color(ui::error()),
                     ui::action("Keep files", Some(m(Msg::Remove(u.name.clone(), true)))),
                     ui::action("Delete files too", Some(m(Msg::Remove(u.name.clone(), false)))),
                     ui::action("Cancel", Some(m(Msg::AskRemove(None)))),
@@ -458,10 +458,10 @@ impl Users {
         body = body.push(ui::section("ADD A USER")).push(ui::card(add));
 
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
-        body.push(text("New users get a home folder and can log in straight away. Only you can set your own photo here.").size(ui::SIZE - 2.0).color(ui::DIM)).into()
+        body.push(text("New users get a home folder and can log in straight away. Only you can set your own photo here.").size(ui::SIZE - 2.0).color(ui::dim())).into()
     }
 }

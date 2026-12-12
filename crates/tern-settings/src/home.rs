@@ -32,28 +32,28 @@ fn search_field(query: &str, placeholder: &str, width: f32) -> El {
         .size(ui::SIZE + 1.0)
         .padding([9, 12])
         .style(ui::input_style(false));
-    row![text("⌕").size(ui::SIZE + 4.0).color(ui::DIM), field].spacing(8).align_y(Alignment::Center).width(width).into()
+    row![text("⌕").size(ui::SIZE + 4.0).color(ui::dim()), field].spacing(8).align_y(Alignment::Center).width(width).into()
 }
 
 /// The bar above every page but Home: back to Home, the page's group, and the search.
 pub fn top_bar(page: Page, query: &str) -> El {
     let group = page.info().map(|i| i.group.name()).unwrap_or("");
-    let back = button(row![text("←").color(ui::accent()), text("Settings").color(ui::TEXT)].spacing(8))
+    let back = button(row![text("←").color(ui::accent()), text("Settings").color(ui::text_colour())].spacing(8))
         .padding([7, 12])
         .on_press(Message::Page(Page::Home))
         .style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered) { ui::SURFACE2 } else { ui::SURFACE }.into()),
-            border: Border { color: ui::LINE, width: 1.0, radius: 8.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered) { ui::surface2() } else { ui::surface() }.into()),
+            border: Border { color: ui::line(), width: 1.0, radius: 8.0.into() },
             ..Default::default()
         });
     container(
-        row![back, text(format!("{group} ›")).color(ui::DIM), text(page.name()).color(ui::TEXT), Space::new().width(Length::Fill), search_field(query, "Search settings", 260.0)]
+        row![back, text(format!("{group} ›")).color(ui::dim()), text(page.name()).color(ui::text_colour()), Space::new().width(Length::Fill), search_field(query, "Search settings", 260.0)]
             .spacing(12)
             .align_y(Alignment::Center),
     )
     .padding([12, 20])
     .width(Length::Fill)
-    .style(|_| container::Style { background: Some(ui::SIDEBAR.into()), border: Border { color: ui::LINE, width: 0.0, radius: 0.0.into() }, ..Default::default() })
+    .style(|_| container::Style { background: Some(ui::sidebar().into()), border: Border { color: ui::line(), width: 0.0, radius: 0.0.into() }, ..Default::default() })
     .into()
 }
 
@@ -73,7 +73,7 @@ pub fn view(query: &str, info: &Option<system::Info>) -> El {
 
 /// A link-like row: a name over a dim line, lit when `lit`.
 fn entry(name: String, sub: String, lit: bool, msg: Message) -> El {
-    button(column![text(name).color(ui::TEXT), text(sub).size(ui::SIZE - 2.0).color(ui::DIM).wrapping(iced::widget::text::Wrapping::None)].spacing(2).clip(true))
+    button(column![text(name).color(ui::text_colour()), text(sub).size(ui::SIZE - 2.0).color(ui::dim()).wrapping(iced::widget::text::Wrapping::None)].spacing(2).clip(true))
         .width(Length::Fill)
         .padding([8, 10])
         .on_press(msg)
@@ -82,7 +82,7 @@ fn entry(name: String, sub: String, lit: bool, msg: Message) -> El {
                 if lit {
                     Color { a: 0.14, ..ui::accent() }
                 } else if matches!(st, button::Status::Hovered) {
-                    ui::SURFACE2
+                    ui::surface2()
                 } else {
                     Color::TRANSPARENT
                 }
@@ -97,7 +97,7 @@ fn entry(name: String, sub: String, lit: bool, msg: Message) -> El {
 /// This computer, drawn: a laptop in exploded view with its figures, each part leading to its page.
 fn computer(info: &Option<system::Info>) -> El {
     let details = button(text("Details →").color(ui::accent())).padding([4, 8]).on_press(Message::Page(Page::System)).style(|_, st| button::Style {
-        background: matches!(st, button::Status::Hovered).then(|| ui::SURFACE2.into()),
+        background: matches!(st, button::Status::Hovered).then(|| ui::surface2().into()),
         border: Border { radius: 6.0.into(), ..Default::default() },
         ..Default::default()
     });
@@ -106,7 +106,7 @@ fn computer(info: &Option<system::Info>) -> El {
     container(column![head, drawing].spacing(6))
         .padding([12, 16])
         .width(Length::Fill)
-        .style(|_| container::Style { background: Some(ui::SIDEBAR.into()), border: Border { color: ui::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
+        .style(|_| container::Style { background: Some(ui::sidebar().into()), border: Border { color: ui::line(), width: 1.0, radius: 12.0.into() }, ..Default::default() })
         .into()
 }
 
@@ -136,7 +136,7 @@ fn groups() -> El {
             container(list)
                 .padding([14, 8])
                 .width(Length::FillPortion(1))
-                .style(|_| container::Style { background: Some(ui::SURFACE.into()), border: Border { color: ui::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() }),
+                .style(|_| container::Style { background: Some(ui::surface().into()), border: Border { color: ui::line(), width: 1.0, radius: 12.0.into() }, ..Default::default() }),
         );
     }
     cols.into()
@@ -146,12 +146,12 @@ fn groups() -> El {
 fn results(query: &str) -> El {
     let hits = hits(query);
     if hits.is_empty() {
-        return text(format!("No setting matches “{}”", query.trim())).color(ui::DIM).into();
+        return text(format!("No setting matches “{}”", query.trim())).color(ui::dim()).into();
     }
     let mut list = column![container(ui::section("SETTINGS")).padding([0, 10])].spacing(2);
     for (i, h) in hits.iter().enumerate() {
         list = list.push(entry(h.name().to_string(), h.place(), i == 0, Message::Page(page_of(h))));
     }
-    list = list.push(container(text("Enter opens the first · Esc clears").size(ui::SIZE - 2.0).color(ui::DIM)).padding([8, 10]));
+    list = list.push(container(text("Enter opens the first · Esc clears").size(ui::SIZE - 2.0).color(ui::dim())).padding([8, 10]));
     ui::card(container(list).padding([10, 0]))
 }

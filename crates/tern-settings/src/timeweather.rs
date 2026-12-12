@@ -159,7 +159,7 @@ impl TimeWeather {
         if let Some(z) = &picked {
             tz = tz.push(
                 row![
-                    text(format!("Change the system timezone to {z}? A terminal asks for your password.")).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                    text(format!("Change the system timezone to {z}? A terminal asks for your password.")).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                     ui::action("Set timezone", Some(m(Msg::SetZone(z.clone())))),
                 ]
                 .spacing(12)
@@ -198,14 +198,14 @@ impl TimeWeather {
                 .padding([10, 0]),
         );
         match &self.results {
-            Some(Ok(list)) if list.is_empty() => loc = loc.push(text("No places found").size(ui::SIZE - 1.0).color(ui::DIM)),
+            Some(Ok(list)) if list.is_empty() => loc = loc.push(text("No places found").size(ui::SIZE - 1.0).color(ui::dim())),
             Some(Ok(list)) => {
                 let mut l = column![].spacing(2).padding(iced::Padding { bottom: 10.0, ..Default::default() });
                 for p in list {
                     let tz = p.timezone.clone();
                     l = l.push(
                         button(
-                            row![text(p.label()).color(ui::TEXT).width(Length::Fill), text(tz).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)]
+                            row![text(p.label()).color(ui::text_colour()).width(Length::Fill), text(tz).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())]
                                 .spacing(10)
                                 .align_y(Alignment::Center),
                         )
@@ -213,7 +213,7 @@ impl TimeWeather {
                         .padding([7, 10])
                         .on_press(m(Msg::Pick(p.clone())))
                         .style(|_, st| button::Style {
-                            background: matches!(st, button::Status::Hovered).then(|| ui::SURFACE2.into()),
+                            background: matches!(st, button::Status::Hovered).then(|| ui::surface2().into()),
                             border: Border { radius: 6.0.into(), ..Default::default() },
                             ..Default::default()
                         }),
@@ -221,7 +221,7 @@ impl TimeWeather {
                 }
                 loc = loc.push(l);
             }
-            Some(Err(e)) => loc = loc.push(text(format!("Couldn't search: {e}")).size(ui::SIZE - 1.0).color(ui::ERROR)),
+            Some(Err(e)) => loc = loc.push(text(format!("Couldn't search: {e}")).size(ui::SIZE - 1.0).color(ui::error())),
             None => {}
         }
         body = body.push(ui::section("LOCATION")).push(ui::card(loc));
@@ -259,16 +259,16 @@ impl TimeWeather {
             ),
             (Some(_), Some(Err(e))) => format!("Couldn't get the weather: {e}"),
         };
-        w = w.push(ui::divider()).push(text(now).color(if matches!(self.preview, Some(Err(_))) { ui::ERROR } else { ui::TEXT }).size(ui::SIZE).width(Length::Fill)).push(iced::widget::Space::new().height(10));
+        w = w.push(ui::divider()).push(text(now).color(if matches!(self.preview, Some(Err(_))) { ui::error() } else { ui::text_colour() }).size(ui::SIZE).width(Length::Fill)).push(iced::widget::Space::new().height(10));
         body = body.push(ui::section("WEATHER")).push(ui::card(w));
 
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
-        body.push(text("Weather data by Open-Meteo.com (CC BY 4.0). Searching sends the name you type to Open-Meteo; the weather sends your location's coordinates.").size(ui::SIZE - 2.0).color(ui::DIM))
-            .push(text(format!("Saved in {}", weather::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM))
+        body.push(text("Weather data by Open-Meteo.com (CC BY 4.0). Searching sends the name you type to Open-Meteo; the weather sends your location's coordinates.").size(ui::SIZE - 2.0).color(ui::dim()))
+            .push(text(format!("Saved in {}", weather::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()))
             .into()
     }
 }

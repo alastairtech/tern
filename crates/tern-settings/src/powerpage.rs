@@ -191,13 +191,13 @@ impl PowerPage {
         let mut body = column![].spacing(12);
         if !Power::saved() {
             body = body.push(
-                text("Showing your DankMaterialShell settings (or the defaults). Changing anything saves them for Tern.").size(ui::SIZE - 1.0).color(ui::DIM),
+                text("Showing your DankMaterialShell settings (or the defaults). Changing anything saves them for Tern.").size(ui::SIZE - 1.0).color(ui::dim()),
             );
         }
         body = body
             .push(ui::section("WHEN IDLE"))
             .push(ui::card(idle))
-            .push(text("Apps that keep the screen on, like a playing video, hold these off.").size(ui::SIZE - 2.0).color(ui::DIM));
+            .push(text("Apps that keep the screen on, like a playing video, hold these off.").size(ui::SIZE - 2.0).color(ui::dim()));
 
         if self.has_battery {
             let hw = power::hardware_charge_limit();
@@ -211,7 +211,7 @@ impl PowerPage {
             let mut battery = column![ui::slider_row("Charge limit", c.charge_limit as u32, 50.0..=100.0, " %", |x| m(Msg::ChargeLimit(x)), m(Msg::Save))];
             battery = battery.push(
                 row![
-                    text(hint).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                    text(hint).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                     ui::action("Apply to battery", (file.is_some() && hw != Some(c.charge_limit)).then(|| m(Msg::ApplyChargeLimit))),
                 ]
                 .spacing(12)
@@ -221,7 +221,7 @@ impl PowerPage {
             battery = battery
                 .push(ui::divider())
                 .push(ui::slider_row("Low battery", c.low_threshold as u32, 5.0..=40.0, " %", |x| m(Msg::LowThreshold(x)), m(Msg::Save)))
-                .push(text("Below this the bar's battery turns red").size(ui::SIZE - 2.0).color(ui::DIM))
+                .push(text("Below this the bar's battery turns red").size(ui::SIZE - 2.0).color(ui::dim()))
                 .push(ui::divider())
                 .push(ui::toggle_row("Power saver when low", "Switch to the power saver profile at the low battery level", c.auto_power_saver, |b| m(Msg::AutoSaver(b))));
             body = body.push(ui::section("BATTERY")).push(ui::card(battery));
@@ -243,11 +243,11 @@ impl PowerPage {
         body = body.push(ui::section("POWER PROFILES")).push(ui::card(prof));
 
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
-        body.push(text(format!("Saved in {}", power::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)).into()
+        body.push(text(format!("Saved in {}", power::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())).into()
     }
 }
 

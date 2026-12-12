@@ -4,7 +4,7 @@
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, SearchPosition, WeekStart};
+use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, Mode, SearchPosition, WeekStart};
 use crate::ui::{self, El};
 use crate::{Message, icons};
 
@@ -14,6 +14,7 @@ const DEFAULT_FONT: &str = "Default";
 pub enum Msg {
     Automount(bool),
     BarHeight(f32),
+    Mode(Mode),
     Accent(Accent),
     CustomAccent(String),
     Icons(IconSet),
@@ -115,6 +116,10 @@ impl UniBar {
                 }
             }
             Msg::Icons(i) => c.icons = i,
+            Msg::Mode(v) => {
+                c.mode = v;
+                crate::themes::tell_apps(v);
+            }
             Msg::SearchBox(b) => c.search_box = b,
             Msg::SearchPosition(p) => c.search_position = p,
             Msg::BarPosition(p) => c.bar_position = p,
@@ -191,6 +196,25 @@ impl UniBar {
                 self.custom_hex = c.custom_accent.clone();
             }
         }
+        ui::apply(&self.cfg);
+        self.cfg.save();
+    }
+
+    /// Put a saved theme's mode, accent, icons and fonts in use.
+    pub fn use_theme(&mut self, t: &crate::themes::Theme) {
+        let c = &mut self.cfg;
+        if c.mode != t.mode {
+            crate::themes::tell_apps(t.mode);
+        }
+        c.mode = t.mode;
+        c.accent = t.accent;
+        if !t.custom_accent.is_empty() {
+            c.custom_accent = t.custom_accent.clone();
+            self.custom_hex = t.custom_accent.clone();
+        }
+        c.icons = t.icons;
+        c.font = t.font.clone();
+        c.mono_font = t.mono_font.clone();
         ui::apply(&self.cfg);
         self.cfg.save();
     }
@@ -293,14 +317,14 @@ impl UniBar {
         let mut item_rows = column![
             text("Drag to reorder. Search splits a full-width bar: items above it sit on the left, items below it on the right.")
                 .size(ui::SIZE - 2.0)
-                .color(ui::DIM)
+                .color(ui::dim())
         ]
         .padding(iced::Padding { top: 10.0, bottom: 6.0, ..Default::default() });
         for (i, it) in c.items().into_iter().enumerate() {
             let item = it.item;
             let held = self.drag == Some(item);
             let pill = |label: &'static str, on: bool, msg: Message| -> El {
-                button(text(label).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }))
+                button(text(label).size(ui::SIZE - 1.0).color(if on { ui::text_colour() } else { ui::dim() }))
                     .padding([3, 10])
                     .on_press(msg)
                     .style(move |_, st| button::Style {
@@ -308,13 +332,13 @@ impl UniBar {
                             if on {
                                 Color { a: 0.14, ..ui::accent() }
                             } else if matches!(st, button::Status::Hovered) {
-                                ui::SURFACE2
+                                ui::surface2()
                             } else {
-                                ui::PANEL
+                                ui::panel()
                             }
                             .into(),
                         ),
-                        border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
+                        border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::line() }, width: 1.0, radius: 6.0.into() },
                         ..Default::default()
                     })
                     .into()
@@ -324,10 +348,10 @@ impl UniBar {
                 None => Space::new().width(52).into(),
             };
             let line = row![
-                text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::DIM }).width(18),
+                text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::dim() }).width(18),
                 column![
-                    text(item.name()).color(if it.show { ui::TEXT } else { ui::DIM }),
-                    text(item.text_hint().map(|h| format!("Text: {h}")).unwrap_or_else(|| item.about().into())).size(ui::SIZE - 2.0).color(ui::DIM),
+                    text(item.name()).color(if it.show { ui::text_colour() } else { ui::dim() }),
+                    text(item.text_hint().map(|h| format!("Text: {h}")).unwrap_or_else(|| item.about().into())).size(ui::SIZE - 2.0).color(ui::dim()),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -338,7 +362,7 @@ impl UniBar {
             .align_y(Alignment::Center)
             .padding([8, 8]);
             let line = container(line).width(Length::Fill).style(move |_| container::Style {
-                background: held.then(|| ui::SURFACE2.into()),
+                background: held.then(|| ui::surface2().into()),
                 border: Border { color: if held { ui::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
                 ..Default::default()
             });
@@ -375,9 +399,9 @@ impl UniBar {
             let col = Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
             let chosen = c.accent == a;
             button(
-                container(if a == Accent::Custom { text("+").size(ui::SIZE + 1.0).color(ui::PANEL) } else { text("") }).center(26).style(move |_| container::Style {
+                container(if a == Accent::Custom { text("+").size(ui::SIZE + 1.0).color(ui::on_accent()) } else { text("") }).center(26).style(move |_| container::Style {
                     background: Some(col.into()),
-                    border: Border { color: if chosen { ui::TEXT } else { Color::TRANSPARENT }, width: 2.0, radius: 13.0.into() },
+                    border: Border { color: if chosen { ui::text_colour() } else { Color::TRANSPARENT }, width: 2.0, radius: 13.0.into() },
                     ..Default::default()
                 }),
             )
@@ -409,13 +433,13 @@ impl UniBar {
             let chosen = c.icons == set;
             let g = icons::of(set);
             let glyph = move |bytes: &'static [u8]| {
-                svg(svg::Handle::from_memory(bytes)).width(18).height(18).style(move |_, _| svg::Style { color: Some(if chosen { ui::TEXT } else { ui::DIM }) })
+                svg(svg::Handle::from_memory(bytes)).width(18).height(18).style(move |_, _| svg::Style { color: Some(if chosen { ui::text_colour() } else { ui::dim() }) })
             };
             set_row = set_row.push(
                 button(
                     column![
                         row![glyph(g.volume[2]), glyph(g.battery_medium), glyph(g.wifi[3])].spacing(8),
-                        text(set.name()).size(ui::SIZE - 2.0).color(if chosen { ui::TEXT } else { ui::DIM }),
+                        text(set.name()).size(ui::SIZE - 2.0).color(if chosen { ui::text_colour() } else { ui::dim() }),
                     ]
                     .spacing(8)
                     .align_x(Alignment::Center),
@@ -424,8 +448,8 @@ impl UniBar {
                 .padding([12, 6])
                 .on_press(m(Msg::Icons(set)))
                 .style(move |_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { ui::SURFACE2 } else { ui::PANEL }.into()),
-                    border: Border { color: if chosen { ui::accent() } else { ui::LINE }, width: if chosen { 2.0 } else { 1.0 }, radius: 8.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { ui::surface2() } else { ui::panel() }.into()),
+                    border: Border { color: if chosen { ui::accent() } else { ui::line() }, width: if chosen { 2.0 } else { 1.0 }, radius: 8.0.into() },
                     ..Default::default()
                 }),
             );
@@ -452,7 +476,7 @@ impl UniBar {
         ];
         if c.scale_with_bar {
             sizes = sizes.push(ui::divider()).push(
-                container(text(format!("Now {} px text, {} px icons at a {} px bar", c.bar_text_size(), c.bar_icon_size(), c.bar_height)).size(ui::SIZE - 2.0).color(ui::DIM))
+                container(text(format!("Now {} px text, {} px icons at a {} px bar", c.bar_text_size(), c.bar_icon_size(), c.bar_height)).size(ui::SIZE - 2.0).color(ui::dim()))
                     .padding([10, 0]),
             );
         } else {
@@ -497,7 +521,46 @@ impl UniBar {
             ),
         ]);
 
+        // light, dim and dark, each drawn in its own colours
+        let mut modes = row![].spacing(10);
+        for mode in Mode::ALL {
+            let chosen = c.mode == mode;
+            let p = mode.palette();
+            let rgb = |v: u32| Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8);
+            let (panel, surface, line, fg, dim) = (rgb(p.panel), rgb(p.surface), rgb(p.line), rgb(p.text), rgb(p.dim));
+            let stripe = move |w: f32, col: Color| {
+                container(text("")).width(w).height(5).style(move |_| container::Style { background: Some(col.into()), border: Border { radius: 2.5.into(), ..Default::default() }, ..Default::default() })
+            };
+            let picture = container(
+                container(column![stripe(46.0, fg), stripe(30.0, dim), stripe(20.0, ui::accent())].spacing(5))
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(move |_| container::Style { background: Some(surface.into()), border: Border { color: line, width: 1.0, radius: 5.0.into() }, ..Default::default() }),
+            )
+            .padding(8)
+            .width(Length::Fill)
+            .style(move |_| container::Style { background: Some(panel.into()), border: Border { radius: 6.0.into(), ..Default::default() }, ..Default::default() });
+            modes = modes.push(
+                button(column![picture, text(mode.name()).size(ui::SIZE - 1.0).color(if chosen { ui::text_colour() } else { ui::dim() })].spacing(8).align_x(Alignment::Center))
+                    .width(Length::Fill)
+                    .padding(6)
+                    .on_press(m(Msg::Mode(mode)))
+                    .style(move |_, st| button::Style {
+                        background: Some(if matches!(st, button::Status::Hovered) { ui::surface2() } else { ui::panel() }.into()),
+                        border: Border { color: if chosen { ui::accent() } else { ui::line() }, width: if chosen { 2.0 } else { 1.0 }, radius: 9.0.into() },
+                        ..Default::default()
+                    }),
+            );
+        }
+
         let theme = column![
+            ui::section("MODE"),
+            ui::card(column![
+                container(modes).padding([12, 0]),
+                ui::divider(),
+                container(text("UniBar, its menus and panels, and Tern Settings. Apps that follow the system's light or dark setting change too").size(ui::SIZE - 2.0).color(ui::dim()))
+                    .padding([10, 0]),
+            ]),
             ui::section("ACCENT COLOUR"),
             ui::card(column![container(swatches).padding([10, 0]), ui::divider(), custom]),
             ui::section("ICONS"),
@@ -527,7 +590,7 @@ impl UniBar {
                 |b| m(Msg::Automount(b)),
             )),
             row![
-                text(config::path().display().to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                text(config::path().display().to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                 ui::action("Reset UniBar to defaults", Some(m(Msg::Reset))),
             ]
             .align_y(Alignment::Center)

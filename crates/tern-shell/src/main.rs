@@ -57,18 +57,58 @@ mod theme {
     const fn rgb(hex: u32) -> Color {
         Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
     }
-    pub const PANEL: Color = Color { a: 0.95, ..rgb(0x0d1117) };
-    pub const SURFACE: Color = rgb(0x1b222c);
-    pub const SURFACE2: Color = rgb(0x232c38);
-    pub const LINE: Color = rgb(0x2e3947);
-    pub const TEXT: Color = rgb(0xc9d2de);
+    static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    fn p() -> &'static tern_common::palette::Palette {
+        mode().palette()
+    }
+    /// Light, dim or dark, from the settings.
+    pub fn mode() -> crate::config::Mode {
+        crate::config::Mode::from_u8(MODE.load(std::sync::atomic::Ordering::Relaxed))
+    }
+    pub fn panel() -> Color {
+        Color { a: 0.95, ..rgb(p().panel) }
+    }
+    pub fn surface() -> Color {
+        rgb(p().surface)
+    }
+    pub fn surface2() -> Color {
+        rgb(p().surface2)
+    }
+    pub fn line() -> Color {
+        rgb(p().line)
+    }
+    pub fn text() -> Color {
+        rgb(p().text)
+    }
     /// Labels and quieter text (light enough to read at small sizes on a card).
-    pub const DIM: Color = rgb(0x8b98aa);
-    /// Secondary text on the side panel's cards: between TEXT and DIM.
-    pub const SOFT: Color = rgb(0xa3aebd);
+    pub fn dim() -> Color {
+        rgb(p().dim)
+    }
+    /// Secondary text on the side panel's cards: between text and dim.
+    pub fn soft() -> Color {
+        rgb(p().soft)
+    }
     /// The side panel's cards, a step above the panel, and their edge.
-    pub const CARD: Color = rgb(0x161c25);
-    pub const CARD_LINE: Color = rgb(0x232c38);
+    pub fn card() -> Color {
+        rgb(p().card)
+    }
+    pub fn card_line() -> Color {
+        rgb(p().card_line)
+    }
+    pub fn error() -> Color {
+        rgb(p().error)
+    }
+    /// Text and icons on the accent colour: dark in every mode, as the accents are all bright.
+    pub fn on_accent() -> Color {
+        rgb(tern_common::palette::DARK.panel)
+    }
+    /// A hovered accent button: light grey in the dark modes, a pale step in light.
+    pub fn hover_strong() -> Color {
+        if mode().is_light() { surface2() } else { text() }
+    }
+    pub fn scrim() -> Color {
+        Color { a: 0.55, ..rgb(p().scrim) }
+    }
     static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xf0a64a);
     static BAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
     /// Accent colour from the settings.
@@ -84,7 +124,7 @@ mod theme {
     static BAR_ALPHA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(95);
     /// The bar's background, at the opacity from the settings.
     pub fn bar_bg() -> Color {
-        Color { a: BAR_ALPHA.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0, ..PANEL }
+        Color { a: BAR_ALPHA.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.0, ..panel() }
     }
     static BAR_TEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(13);
     static BAR_ICON: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(15);
@@ -107,6 +147,7 @@ mod theme {
     pub fn apply(cfg: &crate::config::Config) {
         use std::sync::atomic::Ordering::Relaxed;
         ACCENT_RGB.store(cfg.accent_rgb(), Relaxed);
+        MODE.store(cfg.mode.to_u8(), Relaxed);
         BAR.store(cfg.bar_height, Relaxed);
         BAR_TEXT.store(cfg.bar_text_size() as u32, Relaxed);
         BAR_ALPHA.store(cfg.bar_opacity.min(100), Relaxed);
@@ -116,8 +157,6 @@ mod theme {
     pub const ACCENT2: Color = rgb(0x6cc3c9);
     /// The side panel's GPU graph.
     pub const ACCENT3: Color = rgb(0xb48ead);
-    pub const ERROR: Color = rgb(0xe86868);
-    pub const SCRIM: Color = Color { a: 0.55, ..rgb(0x05080c) };
     pub const SIZE: f32 = 13.0;
 }
 
@@ -576,15 +615,15 @@ fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Op
     let on = power.as_ref().is_some_and(|(on, _)| *on == Some(true));
     let pill = power.map(|(on, power)| pill(on, power));
     let mut line = row![
-        svg(svg::Handle::from_memory(icon)).width(16).height(16).style(move |_, _| svg::Style { color: Some(if on { theme::accent() } else { theme::DIM }) }),
-        column![text(label).color(theme::TEXT), text(sub).size(theme::SIZE - 2.0).color(if on { theme::SOFT } else { theme::DIM })].spacing(2).width(Length::Fill)
+        svg(svg::Handle::from_memory(icon)).width(16).height(16).style(move |_, _| svg::Style { color: Some(if on { theme::accent() } else { theme::dim() }) }),
+        column![text(label).color(theme::text()), text(sub).size(theme::SIZE - 2.0).color(if on { theme::soft() } else { theme::dim() })].spacing(2).width(Length::Fill)
     ]
     .spacing(10)
     .align_y(Alignment::Center);
     if let Some(p) = pill {
         line = line.push(p);
     }
-    line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::DIM }));
+    line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::dim() }));
     tile_button(line.into(), on, open, section)
 }
 
@@ -598,7 +637,7 @@ fn pill(on: Option<bool>, power: Message) -> Element<'static, Message> {
     })
     .font(theme::mono())
     .size(theme::SIZE - 1.0)
-    .color(if on_ { theme::PANEL } else { theme::DIM }))
+    .color(if on_ { theme::on_accent() } else { theme::dim() }))
     .padding([3, 10])
     .on_press_maybe(on.is_some().then_some(power))
     .style(move |_, st| button::Style {
@@ -606,13 +645,13 @@ fn pill(on: Option<bool>, power: Message) -> Element<'static, Message> {
             if on_ {
                 theme::accent()
             } else if matches!(st, button::Status::Hovered) {
-                theme::SURFACE2
+                theme::surface2()
             } else {
-                theme::PANEL
+                theme::panel()
             }
             .into(),
         ),
-        border: Border { color: if on_ { theme::accent() } else { theme::LINE }, width: 1.0, radius: 10.0.into() },
+        border: Border { color: if on_ { theme::accent() } else { theme::line() }, width: 1.0, radius: 10.0.into() },
         ..Default::default()
     })
     .into()
@@ -628,15 +667,15 @@ fn tile_button(content: Element<'static, Message>, on: bool, open: bool, section
             if on || open {
                 Color { a: 0.12, ..theme::accent() }
             } else if matches!(s, button::Status::Hovered) {
-                theme::SURFACE2
+                theme::surface2()
             } else {
-                theme::SURFACE
+                theme::surface()
             }
             .into(),
         ),
-        text_color: theme::TEXT,
+        text_color: theme::text(),
         border: Border {
-            color: if open { theme::accent() } else if on { Color { a: 0.55, ..theme::accent() } } else { theme::LINE },
+            color: if open { theme::accent() } else if on { Color { a: 0.55, ..theme::accent() } } else { theme::line() },
             width: 1.0,
             radius: 10.0.into(),
         },
@@ -650,15 +689,15 @@ fn panel_card<'a>(body: impl Into<Element<'a, Message>>) -> Element<'a, Message>
     container(body)
         .padding([14, 16])
         .width(Length::Fill)
-        .style(|_| container::Style { background: Some(theme::CARD.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 14.0.into() }, ..Default::default() })
+        .style(|_| container::Style { background: Some(theme::card().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 14.0.into() }, ..Default::default() })
         .into()
 }
 
 /// A side panel card's heading: its icon and name in small capitals.
 fn section_head(icon: &'static [u8], label: &'static str) -> Element<'static, Message> {
     row![
-        svg(svg::Handle::from_memory(icon)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::DIM) }),
-        text(label).size(theme::SIZE - 1.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::DIM),
+        svg(svg::Handle::from_memory(icon)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::dim()) }),
+        text(label).size(theme::SIZE - 1.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::dim()),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -668,11 +707,11 @@ fn section_head(icon: &'static [u8], label: &'static str) -> Element<'static, Me
 /// Do not disturb, as a switch in the notifications card's heading.
 fn dnd_switch(on: bool) -> Element<'static, Message> {
     let knob = container(Space::new().width(10).height(10))
-        .style(move |_| container::Style { background: Some(if on { theme::PANEL } else { theme::DIM }.into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() });
+        .style(move |_| container::Style { background: Some(if on { theme::panel() } else { theme::dim() }.into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() });
     let track = container(if on { row![Space::new().width(12), knob] } else { row![knob, Space::new().width(12)] })
         .padding(2)
-        .style(move |_| container::Style { background: Some(if on { theme::accent() } else { theme::LINE }.into()), border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() });
-    let fg = if on { theme::TEXT } else { theme::SOFT };
+        .style(move |_| container::Style { background: Some(if on { theme::accent() } else { theme::line() }.into()), border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() });
+    let fg = if on { theme::text() } else { theme::soft() };
     button(
         row![
             svg(svg::Handle::from_memory(MOON.as_bytes())).width(13).height(13).style(move |_, _| svg::Style { color: Some(fg) }),
@@ -689,13 +728,13 @@ fn dnd_switch(on: bool) -> Element<'static, Message> {
             if on {
                 Color { a: 0.12, ..theme::accent() }
             } else if matches!(st, button::Status::Hovered) {
-                theme::SURFACE2
+                theme::surface2()
             } else {
                 Color::TRANSPARENT
             }
             .into(),
         ),
-        border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 14.0.into() },
+        border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 14.0.into() },
         ..Default::default()
     })
     .into()
@@ -703,17 +742,17 @@ fn dnd_switch(on: bool) -> Element<'static, Message> {
 
 /// A side panel card.
 fn pane_card(_: &iced::Theme) -> container::Style {
-    container::Style { background: Some(theme::SURFACE.into()), border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() }, ..Default::default() }
+    container::Style { background: Some(theme::surface().into()), border: Border { color: theme::line(), width: 1.0, radius: 8.0.into() }, ..Default::default() }
 }
 
 /// A small button in the side panel's lists.
 fn pane_btn(t: &'static str, on: Option<Message>) -> Element<'static, Message> {
-    button(text(t).size(theme::SIZE - 1.0).color(if on.is_some() { theme::TEXT } else { theme::DIM }))
+    button(text(t).size(theme::SIZE - 1.0).color(if on.is_some() { theme::text() } else { theme::dim() }))
         .padding([5, 10])
         .on_press_maybe(on)
         .style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::PANEL }.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::panel() }.into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
             ..Default::default()
         })
         .into()
@@ -1226,11 +1265,11 @@ impl Shell {
     }
 
     fn style(&self, _: &iced::Theme) -> iced::theme::Style {
-        iced::theme::Style { background_color: Color::TRANSPARENT, text_color: theme::TEXT }
+        iced::theme::Style { background_color: Color::TRANSPARENT, text_color: theme::text() }
     }
 
     fn theme(&self, _: window::Id) -> iced::Theme {
-        iced::Theme::Dark
+        if theme::mode().is_light() { iced::Theme::Light } else { iced::Theme::Dark }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -2972,7 +3011,7 @@ impl Shell {
         let avatar = image(photo.unwrap_or_else(|| TERN_LOGO.clone())).width(38).height(38).border_radius(19.0).content_fit(iced::ContentFit::Cover);
         let me = row![
             avatar,
-            column![text(truncate(&name, 22)).color(theme::TEXT), text(truncate(&login, 26)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(1),
+            column![text(truncate(&name, 22)).color(theme::text()), text(truncate(&login, 26)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim())].spacing(1),
         ]
         .spacing(10)
         .align_y(Alignment::Center)
@@ -3008,9 +3047,9 @@ impl Shell {
                 .on_press(Message::PinPress(orig))
                 .on_right_press(Message::TogglePin(id.clone()))
                 .interaction(if dragging.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Pointer });
-            let tip = container(text(format!("{}  ·  drag to move, right-click to unpin", app.name)).size(theme::SIZE - 1.0).color(theme::TEXT)).padding([4, 8]).style(|_| container::Style {
-                background: Some(theme::SURFACE2.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            let tip = container(text(format!("{}  ·  drag to move, right-click to unpin", app.name)).size(theme::SIZE - 1.0).color(theme::text())).padding([4, 8]).style(|_| container::Style {
+                background: Some(theme::surface2().into()),
+                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
             pins = pins.push(tooltip(tile, tip, if dragging.is_some() { tooltip::Position::FollowCursor } else { tooltip::Position::Bottom }).gap(4));
@@ -3020,12 +3059,12 @@ impl Shell {
         let middle: Element<'_, Message> = if any {
             scrollable(pins).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))).into()
         } else {
-            text("Press + on a running app below to pin it here").size(theme::SIZE - 1.0).color(theme::DIM).into()
+            text("Press + on a running app below to pin it here").size(theme::SIZE - 1.0).color(theme::dim()).into()
         };
 
         let icon_btn = |icon: &'static [u8], m: Message, on: bool| {
             button(svg(svg::Handle::from_memory(icon)).width(17).height(17).style(move |_, st| svg::Style {
-                color: Some(if on || matches!(st, svg::Status::Hovered) { theme::accent() } else { theme::DIM }),
+                color: Some(if on || matches!(st, svg::Status::Hovered) { theme::accent() } else { theme::dim() }),
             }))
             .padding(8)
             .on_press(m)
@@ -3034,13 +3073,13 @@ impl Shell {
                     if on {
                         Color { a: 0.16, ..theme::accent() }
                     } else if matches!(st, button::Status::Hovered) {
-                        theme::SURFACE2
+                        theme::surface2()
                     } else {
-                        theme::SURFACE
+                        theme::surface()
                     }
                     .into(),
                 ),
-                border: Border { color: if on { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 8.0.into() },
                 ..Default::default()
             })
         };
@@ -3060,11 +3099,11 @@ impl Shell {
         let Some(m) = &self.pane.media else {
             return panel_card(
                 row![
-                    container(svg(svg::Handle::from_memory(glyphs.music)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::DIM) }))
+                    container(svg(svg::Handle::from_memory(glyphs.music)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::dim()) }))
                         .center_x(44)
                         .center_y(44)
-                        .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }),
-                    column![text("Nothing playing").color(theme::TEXT), text("Music and videos show up here").size(theme::SIZE - 2.0).color(theme::DIM)].spacing(2),
+                        .style(|_| container::Style { background: Some(theme::surface().into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }),
+                    column![text("Nothing playing").color(theme::text()), text("Music and videos show up here").size(theme::SIZE - 2.0).color(theme::dim())].spacing(2),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
@@ -3081,8 +3120,8 @@ impl Shell {
         };
         let artist = if m.artist.is_empty() { "Unknown artist" } else { &m.artist };
         let info = column![
-            text(truncate(&m.title, 60)).size(theme::SIZE + 2.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::TEXT),
-            text(truncate(&format!("{artist} · {}", m.source()), 60)).color(theme::SOFT),
+            text(truncate(&m.title, 60)).size(theme::SIZE + 2.0).font(iced::Font { weight: iced::font::Weight::Semibold, ..theme::font() }).color(theme::text()),
+            text(truncate(&format!("{artist} · {}", m.source()), 60)).color(theme::soft()),
         ]
         .spacing(2);
         let mut body = column![info].spacing(8).width(Length::Fill);
@@ -3093,8 +3132,8 @@ impl Shell {
             let at = m.position_us.unwrap_or(0) + if m.playing { self.media_at.map_or(0, |t| t.elapsed().as_micros() as u64) } else { 0 };
             let pos = self.media_seek.map_or(at.min(len), |s| (s as f64 * 1e6) as u64);
             body = body.push(slider(0.0..=(len as f64 / 1e6) as f32, (pos as f64 / 1e6) as f32, Message::MediaSeek).step(1.0_f32).on_release(Message::MediaSeekDone).style(|_, _| slider::Style {
-                rail: slider::Rail { backgrounds: (theme::accent().into(), theme::LINE.into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
-                handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 6.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::CARD },
+                rail: slider::Rail { backgrounds: (theme::accent().into(), theme::line().into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
+                handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 6.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::card() },
             }));
             times = format!("{} / {}", pane::clock(pos), pane::clock(len));
         }
@@ -3103,7 +3142,7 @@ impl Shell {
         let round = |icon: &'static str, size: f32, main: bool, cmd: &'static str| {
             button(
                 container(svg(svg::Handle::from_memory(icon.as_bytes())).width(size * 0.45).height(size * 0.45).style(move |_, _| svg::Style {
-                    color: Some(if main { theme::PANEL } else { theme::TEXT }),
+                    color: Some(if main { theme::on_accent() } else { theme::text() }),
                 }))
                 .center_x(size)
                 .center_y(size),
@@ -3117,7 +3156,7 @@ impl Shell {
                         if main {
                             if hover { Color { a: 0.85, ..theme::accent() } } else { theme::accent() }
                         } else if hover {
-                            theme::SURFACE2
+                            theme::surface2()
                         } else {
                             Color::TRANSPARENT
                         }
@@ -3130,7 +3169,7 @@ impl Shell {
         };
         body = body.push(
             row![
-                text(times).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill),
+                text(times).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()).width(Length::Fill),
                 round(MEDIA_PREV, 30.0, false, "previous"),
                 round(if m.playing { MEDIA_PAUSE } else { MEDIA_PLAY }, 34.0, true, "play-pause"),
                 round(MEDIA_NEXT, 30.0, false, "next"),
@@ -3141,7 +3180,7 @@ impl Shell {
         container(row![art, body].spacing(14).align_y(Alignment::Center))
             .padding(16)
             .width(Length::Fill)
-            .style(|_| container::Style { background: Some(theme::CARD.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 14.0.into() }, ..Default::default() })
+            .style(|_| container::Style { background: Some(theme::card().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 14.0.into() }, ..Default::default() })
             .into()
     }
 
@@ -3205,14 +3244,14 @@ impl Shell {
                 chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map(|x| x.weekday().to_string()).unwrap_or_default()
             };
             let mut col = column![
-                text(name).size(small).color(theme::DIM),
+                text(name).size(small).color(theme::dim()),
                 text(tern_common::weather::symbol(d.code, true)).size(sym).color(theme::accent()),
-                text(format!("{:.0}° {:.0}°", d.max, d.min)).font(theme::mono()).size(temp).color(theme::TEXT),
+                text(format!("{:.0}° {:.0}°", d.max, d.min)).font(theme::mono()).size(temp).color(theme::text()),
             ]
             .spacing(if big { 6 } else { 3 })
             .align_x(Alignment::Center);
             if let Some(p) = d.precip_chance.filter(|p| *p >= 20) {
-                col = col.push(text(format!("☂ {p}%")).size(small - 1.0).color(theme::DIM));
+                col = col.push(text(format!("☂ {p}%")).size(small - 1.0).color(theme::dim()));
             }
             r = r.push(container(col).width(Length::FillPortion(1)).center_x(Length::Fill));
         }
@@ -3358,7 +3397,7 @@ impl Shell {
                 // not worked out yet (just after start): an opaque panel until it is, so the
                 // windows don't flash through
                 None => {
-                    self.sw_bg = Some(SwitcherBg::Colour(Color { a: 1.0, ..theme::PANEL }));
+                    self.sw_bg = Some(SwitcherBg::Colour(Color { a: 1.0, ..theme::panel() }));
                     self.refresh_switcher_bg()
                 }
             }
@@ -3617,7 +3656,7 @@ impl Shell {
         use config::BarItem;
         let ts = theme::bar_text();
         let is = theme::bar_icon();
-        let dim = |s: String| text(s).font(theme::mono()).size(ts).color(theme::DIM);
+        let dim = |s: String| text(s).font(theme::mono()).size(ts).color(theme::dim());
         let icon = |bytes: &'static [u8], color: Color| -> Element<'static, Message> {
             svg(svg::Handle::from_memory(bytes)).width(is).height(is).style(move |_, _| svg::Style { color: Some(color) }).into()
         };
@@ -3639,7 +3678,7 @@ impl Shell {
                 BarItem::Workspaces if it.show && !self.workspaces.is_empty() => {
                     let mut dots = row![].spacing(6).align_y(Alignment::Center);
                     for ws in bar_workspaces(&self.workspaces) {
-                        let (w, color) = if ws.active { (18.0, theme::accent()) } else if ws.urgent { (8.0, theme::ACCENT2) } else { (8.0, theme::LINE) };
+                        let (w, color) = if ws.active { (18.0, theme::accent()) } else if ws.urgent { (8.0, theme::ACCENT2) } else { (8.0, theme::line()) };
                         dots = dots.push(
                             mouse_area(container(Space::new()).width(w).height(8).style(move |_| container::Style {
                                 background: Some(color.into()),
@@ -3655,7 +3694,7 @@ impl Shell {
                     let hint: Element<'_, Message> = if it.show {
                         let mut r = row![text("⌕").color(theme::accent()).size(ts + 2.0)].spacing(ICON_GAP).align_y(Alignment::Center);
                         if it.text {
-                            r = r.push(text("Search apps, windows, files").size(ts).color(theme::DIM));
+                            r = r.push(text("Search apps, windows, files").size(ts).color(theme::dim()));
                         }
                         // an accent outline, so it reads as a search field
                         let field = container(r).padding([1.0, if it.text { 10.0 } else { 6.0 }]).style(|_| container::Style {
@@ -3683,12 +3722,12 @@ impl Shell {
                     } else {
                         None
                     };
-                    let glyph = icon(glyphs.wifi(connected.map(|c| c.1), w.enabled), if connected.is_some() { theme::accent() } else { theme::DIM });
+                    let glyph = icon(glyphs.wifi(connected.map(|c| c.1), w.enabled), if connected.is_some() { theme::accent() } else { theme::dim() });
                     Some(status(glyph, label.map(dim), Message::ToggleNetwork))
                 }
                 BarItem::Bluetooth if it.show => self.bt_status.as_ref().map(|q| {
                     let connected = q.connected.as_ref();
-                    let glyph = icon(glyphs.bluetooth(q.powered, connected.is_some()), if connected.is_some() { theme::accent() } else { theme::DIM });
+                    let glyph = icon(glyphs.bluetooth(q.powered, connected.is_some()), if connected.is_some() { theme::accent() } else { theme::dim() });
                     let label = it.text.then(|| match connected {
                         Some(name) => truncate(name, 18),
                         None if q.powered => "On".into(),
@@ -3704,14 +3743,14 @@ impl Shell {
                     _ => None,
                 },
                 BarItem::Volume if it.show => self.status.volume.map(|(v, muted)| {
-                    let glyph = icon(glyphs.volume(v, muted), if muted { theme::DIM } else { theme::accent() });
+                    let glyph = icon(glyphs.volume(v, muted), if muted { theme::dim() } else { theme::accent() });
                     status(glyph, (it.text && !muted).then(|| dim(v.to_string())), Message::ToggleVolume)
                 }),
                 BarItem::Battery if it.show => self.status.battery_shown(self.config.battery_scale_to_limit).map(|(b, plugged)| {
                     // low is judged on the real charge, not the scaled figure
                     let low = !plugged && self.status.battery.is_some_and(|(raw, _)| raw < self.power_cfg.low_threshold);
-                    let color = if low { theme::ERROR } else { theme::DIM };
-                    let glyph = icon(glyphs.battery(b, plugged), if low { theme::ERROR } else { theme::accent() });
+                    let color = if low { theme::error() } else { theme::dim() };
+                    let glyph = icon(glyphs.battery(b, plugged), if low { theme::error() } else { theme::accent() });
                     status(glyph, it.text.then(|| text(format!("{b}%")).font(theme::mono()).size(ts).color(color)), Message::TogglePower)
                 }),
                 BarItem::Power if it.show => Some(status(icon(glyphs.power, theme::accent()), None, Message::ToggleSession)),
@@ -3742,7 +3781,7 @@ impl Shell {
             let radius = if top { iced::border::Radius::default().bottom(r) } else { iced::border::Radius::default().top(r) };
             let panel = container(bar.padding([0.0, BAR_PAD])).height(Length::Fill).style(move |_| container::Style {
                 background: Some(theme::bar_bg().into()),
-                border: Border { color: theme::LINE, width: 1.0, radius },
+                border: Border { color: theme::line(), width: 1.0, radius },
                 ..Default::default()
             });
             return container(sensor(panel).on_show(|s| Message::FitPanelWidth(s.width)).on_resize(|s| Message::FitPanelWidth(s.width)))
@@ -3751,7 +3790,7 @@ impl Shell {
                 .into();
         }
 
-        let line = container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+        let line = container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()));
         let body = container(bar.padding([0.0, BAR_PAD])).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::bar_bg()));
         if top { column![body, line].into() } else { column![line, body].into() }
     }
@@ -3813,7 +3852,7 @@ impl Shell {
     }
 
     fn view_search(&self) -> Element<'_, Message> {
-        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::SCRIM)))
+        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::scrim())))
             .on_press(Message::CloseSearch);
         if self.config.search_position == config::SearchPosition::Middle {
             return stack![scrim, self.search_middle()].into();
@@ -3827,8 +3866,8 @@ impl Shell {
         let first = if self.search_power { "POWER" } else { self.results.first().map(|r| r.group.label()).unwrap_or("NOTHING HERE YET") };
         let mut list = column![
             self.search_header(),
-            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)),
-            container(text(first).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)).padding(iced::Padding { top: 8.0, bottom: 2.0, left: 10.0, right: 0.0 }),
+            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())),
+            container(text(first).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim())).padding(iced::Padding { top: 8.0, bottom: 2.0, left: 10.0, right: 0.0 }),
         ]
         .spacing(2);
         let mut last_group = self.results.first().map(|r| r.group);
@@ -3839,7 +3878,7 @@ impl Shell {
             if last_group != Some(item.group) {
                 last_group = Some(item.group);
                 list = list.push(
-                    container(text(item.group.label()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM))
+                    container(text(item.group.label()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()))
                         .padding(iced::Padding { top: if i == 0 { 2.0 } else { 10.0 }, bottom: 4.0, left: 10.0, right: 0.0 }),
                 );
             }
@@ -3852,8 +3891,8 @@ impl Shell {
                 .width(Length::Fill)
                 .max_width(720.0)
                 .style(|_| container::Style {
-                    background: Some(theme::PANEL.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 10.0.into() },
+                    background: Some(theme::panel().into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 10.0.into() },
                     ..Default::default()
                 }),
         )
@@ -3876,9 +3915,9 @@ impl Shell {
             .style(|_, _| text_input::Style {
                 background: Color::TRANSPARENT.into(),
                 border: Border::default(),
-                icon: theme::DIM,
-                placeholder: theme::DIM,
-                value: theme::TEXT,
+                icon: theme::dim(),
+                placeholder: theme::dim(),
+                value: theme::text(),
                 selection: Color { a: 0.4, ..theme::accent() },
             });
         row![text(glyph).color(theme::accent()).size(size + 1.0), input].spacing(10).align_y(Alignment::Center).into()
@@ -3903,7 +3942,7 @@ impl Shell {
                     .center_y(Length::Fixed(FIELD_H))
                     .width(w * (0.85 + 0.15 * ease))
                     .style(|_| container::Style {
-                        background: Some(theme::PANEL.into()),
+                        background: Some(theme::panel().into()),
                         border: Border { color: theme::accent(), width: 1.5, radius: 12.0.into() },
                         shadow: iced::Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 },
                         ..Default::default()
@@ -3945,7 +3984,7 @@ impl Shell {
                 .center_y(Length::Fixed(h))
                 .width(w)
                 .style(move |_| container::Style {
-                    background: Some(theme::PANEL.into()),
+                    background: Some(theme::panel().into()),
                     border: if boxed {
                         Border { color: theme::accent(), width: 1.5, radius: (box_h / 2.0).min(10.0).into() }
                     } else {
@@ -3963,7 +4002,7 @@ impl Shell {
             container(strip)
                 .width(Length::Fill)
                 .height(Length::Fixed(bar_h))
-                .style(|_| container::background(theme::PANEL)),
+                .style(|_| container::background(theme::panel())),
         )
         .on_press(Message::Noop);
 
@@ -3992,7 +4031,7 @@ impl Shell {
         let p = self.sw_progress();
         let fade = |c: Color| Color { a: c.a * p, ..c };
         // over the wallpaper only a light dim is needed to read the cards
-        let dim = fade(if self.sw_bg.is_some() { Color { a: 0.3, ..theme::SCRIM } } else { theme::SCRIM });
+        let dim = fade(if self.sw_bg.is_some() { Color { a: 0.3, ..theme::scrim() } } else { theme::scrim() });
         let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(dim)))
             .on_press(Message::SwitcherClose);
         let scrim: Element<'_, Message> = match &self.sw_bg {
@@ -4035,12 +4074,12 @@ impl Shell {
         let label = |t: String, c: Color| text(t).font(theme::mono()).size(theme::SIZE - 1.0).color(fade(c));
         let mut counts = row![].spacing(10).align_y(Alignment::Center);
         if spaces > 0 {
-            counts = counts.push(label(plural(spaces, "Workspace", "Workspaces"), theme::PANEL)).push(label("|".into(), Color { a: 0.55, ..theme::PANEL }));
+            counts = counts.push(label(plural(spaces, "Workspace", "Workspaces"), theme::panel())).push(label("|".into(), Color { a: 0.55, ..theme::panel() }));
         }
-        counts = counts.push(label(windows, theme::PANEL));
+        counts = counts.push(label(windows, theme::panel()));
         // an accent pill with dark text, so it reads on any wallpaper
         let pill_bg = fade(Color { a: 0.92, ..theme::accent() });
-        let pill_line = fade(Color { a: 0.4, ..theme::PANEL });
+        let pill_line = fade(Color { a: 0.4, ..theme::panel() });
         let heading = container(counts)
             .padding([SW_PILL_Y, 12.0])
             .style(move |_| container::Style {
@@ -4155,14 +4194,14 @@ impl Shell {
                 let sc = screen.clone().unwrap_or_default();
                 // the monitor's name at the group's top left, sliding in with the overview
                 let label = row![
-                    text(sc.label).size(theme::SIZE - 1.0).color(Color { a: p, ..theme::TEXT }),
-                    text(sc.name).font(theme::mono()).size(theme::SIZE - 3.0).color(Color { a: p, ..theme::DIM }),
+                    text(sc.label).size(theme::SIZE - 1.0).color(Color { a: p, ..theme::text() }),
+                    text(sc.name).font(theme::mono()).size(theme::SIZE - 3.0).color(Color { a: p, ..theme::dim() }),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center);
                 let label = container(label).padding([2, 8]).style(move |_| container::Style {
-                    background: Some(Color { a: 0.85 * p, ..theme::PANEL }.into()),
-                    border: Border { color: Color { a: p, ..theme::LINE }, width: 1.0, radius: 6.0.into() },
+                    background: Some(Color { a: 0.85 * p, ..theme::panel() }.into()),
+                    border: Border { color: Color { a: p, ..theme::line() }, width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 });
                 layers = layers.push(iced::widget::pin(label).x(12.0 - 40.0 * (1.0 - p)).y(y - 2.0));
@@ -4204,7 +4243,7 @@ impl Shell {
             // in the half that shows while it's tucked away
             row![
                 Space::new().width(Length::FillPortion(1)),
-                container(text("+").size((h * 0.55).clamp(16.0, 30.0)).color(if drop { theme::accent() } else { theme::DIM })).center_x(Length::FillPortion(1)).center_y(Length::Fill),
+                container(text("+").size((h * 0.55).clamp(16.0, 30.0)).color(if drop { theme::accent() } else { theme::dim() })).center_x(Length::FillPortion(1)).center_y(Length::Fill),
             ]
             .into()
         } else {
@@ -4215,13 +4254,13 @@ impl Shell {
         let mut corner = row![].spacing(4).align_y(Alignment::Center);
         if let Slot::Ws(ws) = slot {
             if self.sw_slot_removable(slot) {
-                let minus = button(text("−").size(theme::SIZE).color(theme::TEXT).center().width(Length::Fill))
+                let minus = button(text("−").size(theme::SIZE).color(theme::text()).center().width(Length::Fill))
                     .width(20)
                     .padding(0)
                     .on_press(Message::SwWsRemove(ws.id))
                     .style(|_, st| button::Style {
-                        background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::ERROR } else { Color { a: 0.85, ..theme::PANEL } }.into()),
-                        border: Border { color: theme::LINE, width: 1.0, radius: 5.0.into() },
+                        background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::error() } else { Color { a: 0.85, ..theme::panel() } }.into()),
+                        border: Border { color: theme::line(), width: 1.0, radius: 5.0.into() },
                         ..Default::default()
                     });
                 corner = corner.push(minus);
@@ -4232,8 +4271,8 @@ impl Shell {
                 Slot::Ws(ws) => ws.label(),
                 Slot::Blank(i, _) | Slot::Plus(i, _) => (i + 1).to_string(),
             };
-            corner = corner.push(container(text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(if active { theme::PANEL } else { theme::TEXT })).padding([1, 6]).style(move |_| container::Style {
-                background: Some(if active { theme::accent() } else { Color { a: 0.85, ..theme::PANEL } }.into()),
+            corner = corner.push(container(text(label).font(theme::mono()).size(theme::SIZE - 2.0).color(if active { theme::on_accent() } else { theme::text() })).padding([1, 6]).style(move |_| container::Style {
+                background: Some(if active { theme::accent() } else { Color { a: 0.85, ..theme::panel() } }.into()),
                 border: Border { radius: 5.0.into(), ..Default::default() },
                 ..Default::default()
             }));
@@ -4243,9 +4282,9 @@ impl Shell {
             .height(h)
             .clip(true)
             .style(move |_| container::Style {
-                background: Some(if drop { Color { a: 0.22, ..theme::accent() } } else if plus { Color { a: 0.55 * p, ..theme::SURFACE } } else { Color { a: 0.92 * p, ..theme::SURFACE } }.into()),
+                background: Some(if drop { Color { a: 0.22, ..theme::accent() } } else if plus { Color { a: 0.55 * p, ..theme::surface() } } else { Color { a: 0.92 * p, ..theme::surface() } }.into()),
                 border: Border {
-                    color: if drop || active { theme::accent() } else { theme::LINE },
+                    color: if drop || active { theme::accent() } else { theme::line() },
                     width: if drop { 2.0 } else { 1.0 },
                     radius: 8.0.into(),
                 },
@@ -4299,8 +4338,8 @@ impl Shell {
                     }
                 };
                 let tile = container(inner).width(tw).height(th).clip(true).style(|_| container::Style {
-                    background: Some(theme::SURFACE2.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 3.0.into() },
+                    background: Some(theme::surface2().into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 3.0.into() },
                     ..Default::default()
                 });
                 tiles = tiles.push(iced::widget::pin(tile).x(x).y(y));
@@ -4309,7 +4348,7 @@ impl Shell {
             x += cw * k + COL_GAP * k;
         }
         if cols.is_empty() {
-            tiles = tiles.push(container(text("Empty").size(theme::SIZE - 2.0).color(theme::DIM)).center(Length::Fill));
+            tiles = tiles.push(container(text("Empty").size(theme::SIZE - 2.0).color(theme::dim())).center(Length::Fill));
         }
         tiles.into()
     }
@@ -4331,7 +4370,7 @@ impl Shell {
             None => container(app_icon(&self.apps, &w.app_id, 40.0)).center(Length::Fill).into(),
         };
         let ghost = container(inner).width(gw).height(gh).clip(true).style(|_| container::Style {
-            background: Some(theme::SURFACE2.into()),
+            background: Some(theme::surface2().into()),
             border: Border { color: theme::accent(), width: 1.5, radius: 8.0.into() },
             shadow: iced::Shadow { color: Color { a: 0.5, ..Color::BLACK }, offset: iced::Vector::new(0.0, 6.0), blur_radius: 18.0 },
             ..Default::default()
@@ -4414,8 +4453,8 @@ impl Shell {
                 None => Space::new().into(),
             };
             let ghost = container(inner).width(w).height(h).clip(true).style(move |_| container::Style {
-                background: Some(Color { a: theme::SURFACE.a * a, ..theme::SURFACE }.into()),
-                border: Border { color: Color { a: theme::LINE.a * a, ..theme::LINE }, width: 1.0, radius: 6.0.into() },
+                background: Some(Color { a: theme::surface().a * a, ..theme::surface() }.into()),
+                border: Border { color: Color { a: theme::line().a * a, ..theme::line() }, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
             layers = layers.push(iced::widget::pin(ghost).x(cx - w / 2.0).y(cy - h / 2.0));
@@ -4484,8 +4523,8 @@ impl Shell {
             Some(t) => stack![
                 container(image(t.handle.clone()).content_fit(iced::ContentFit::Contain).width(Length::Fill).height(Length::Fill)).center(Length::Fill),
                 container(container(icon(24.0)).padding(4).style(|_| container::Style {
-                    background: Some(Color { a: 0.85, ..theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    background: Some(Color { a: 0.85, ..theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 }))
                 .align_bottom(Length::Fill)
@@ -4496,25 +4535,25 @@ impl Shell {
             None => container(icon((ph * 0.4).clamp(32.0, 96.0))).center(Length::Fill).into(),
         };
         let preview = container(preview).width(pw).height(ph).clip(true).style(move |_| container::Style {
-            background: Some(theme::SURFACE.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            background: Some(theme::surface().into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
             ..Default::default()
         });
         // close button: an X in an accented box, top right
-        let x = svg(svg::Handle::from_memory(CLOSE_SVG)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::PANEL) });
+        let x = svg(svg::Handle::from_memory(CLOSE_SVG)).width(14).height(14).style(|_, _| svg::Style { color: Some(theme::on_accent()) });
         let close = button(container(x).center(Length::Fixed(24.0))).padding(0).on_press(Message::SwitcherCloseWindow(i)).style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::TEXT } else { theme::accent() }.into()),
-            border: Border { color: Color { a: 0.4, ..theme::PANEL }, width: 1.0, radius: 6.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::hover_strong() } else { theme::accent() }.into()),
+            border: Border { color: Color { a: 0.4, ..theme::panel() }, width: 1.0, radius: 6.0.into() },
             shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
             ..Default::default()
         });
         // beside it, a cog: this app's window rules in Tern Settings
         let cog = svg(svg::Handle::from_memory(icons::of(self.config.icons).settings)).width(14).height(14).style(|_, st| svg::Style {
-            color: Some(if matches!(st, svg::Status::Hovered) { theme::PANEL } else { theme::TEXT }),
+            color: Some(if matches!(st, svg::Status::Hovered) { theme::on_accent() } else { theme::text() }),
         });
         let rules = button(container(cog).center(Length::Fixed(24.0))).padding(0).on_press(Message::SwitcherRules(i)).style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::accent() } else { Color { a: 0.9, ..theme::PANEL } }.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { theme::accent() } else { Color { a: 0.9, ..theme::panel() } }.into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
             shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
             ..Default::default()
         });
@@ -4523,9 +4562,9 @@ impl Shell {
         let ws_num = self.sw_place.get(&w.id).and_then(|pl| pl.workspace).and_then(|id| self.sw_spaces.iter().find(|s| s.id == id)).map(|s| s.idx);
         if let Some(n) = ws_num {
             const D: f32 = 22.0;
-            let badge = container(text(n.to_string()).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::PANEL).center()).center(Length::Fixed(D)).style(|_| container::Style {
+            let badge = container(text(n.to_string()).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::on_accent()).center()).center(Length::Fixed(D)).style(|_| container::Style {
                 background: Some(theme::accent().into()),
-                border: Border { color: Color { a: 0.4, ..theme::PANEL }, width: 1.0, radius: (D / 2.0).into() },
+                border: Border { color: Color { a: 0.4, ..theme::panel() }, width: 1.0, radius: (D / 2.0).into() },
                 shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 1.0), blur_radius: 4.0 },
                 ..Default::default()
             });
@@ -4538,8 +4577,8 @@ impl Shell {
         let chars = ((pw / 7.5) as usize).max(12);
         let card = column![
             preview,
-            text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(Color::WHITE)),
-            text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::TEXT)),
+            text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(if theme::mode().is_light() { theme::text() } else { Color::WHITE })),
+            text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::text())),
         ]
         .spacing(6);
         // the whole card shaded in the accent (as strongly as the Overview settings say); the
@@ -4561,7 +4600,7 @@ impl Shell {
     fn pane_wifi(&self) -> Element<'_, Message> {
         let mut col = column![].spacing(8);
         if !self.status.wifi.enabled && !self.net.wifi.enabled {
-            col = col.push(text("Wi-Fi is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::DIM));
+            col = col.push(text("Wi-Fi is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::dim()));
         } else {
             if let Some((ssid, signal)) = &self.net.wifi.connected {
                 let mut info = format!("{signal}%");
@@ -4570,7 +4609,7 @@ impl Shell {
                 }
                 col = col.push(
                     row![
-                        column![text(truncate(ssid, 28)).color(theme::accent()), text(format!("Connected · {info}")).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM)]
+                        column![text(truncate(ssid, 28)).color(theme::accent()), text(format!("Connected · {info}")).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim())]
                             .spacing(2)
                             .width(Length::Fill),
                         pane_btn("Disconnect", self.net.device.clone().map(|dev| Message::NetCmd(network::Cmd::Disconnect(dev)))),
@@ -4585,7 +4624,7 @@ impl Shell {
             col = col.push(text(b.clone()).size(theme::SIZE - 1.0).color(theme::accent()));
         }
         if let Some(e) = &self.net_error {
-            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::ERROR));
+            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::error()));
         }
         col = col.push(row![Space::new().width(Length::Fill), pane_btn("Network settings", Some(Message::NetSettings))]);
         col.into()
@@ -4597,11 +4636,11 @@ impl Shell {
         let b = &self.bt;
         let mut col = column![].spacing(8);
         if !b.available {
-            col = col.push(text("No Bluetooth adapter found (or bluetoothctl isn't installed).").size(theme::SIZE - 1.0).color(theme::DIM));
+            col = col.push(text("No Bluetooth adapter found (or bluetoothctl isn't installed).").size(theme::SIZE - 1.0).color(theme::dim()));
             return col.into();
         }
         if !b.powered {
-            col = col.push(text("Bluetooth is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::DIM));
+            col = col.push(text("Bluetooth is off. Turn it on with the switch above.").size(theme::SIZE - 1.0).color(theme::dim()));
         }
         let busy = self.bt_busy.is_some();
         let device = |d: &bluetooth::Device| -> Element<'_, Message> {
@@ -4628,8 +4667,8 @@ impl Shell {
             }
             row![
                 column![
-                    text(truncate(&d.name, 26)).color(if d.connected { theme::accent() } else { theme::TEXT }),
-                    text(note).font(theme::mono()).size(small).color(theme::DIM),
+                    text(truncate(&d.name, 26)).color(if d.connected { theme::accent() } else { theme::text() }),
+                    text(note).font(theme::mono()).size(small).color(theme::dim()),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -4641,7 +4680,7 @@ impl Shell {
         };
         let paired: Vec<&bluetooth::Device> = b.devices.iter().filter(|d| d.paired).collect();
         let nearby: Vec<&bluetooth::Device> = b.devices.iter().filter(|d| !d.paired).take(10).collect();
-        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::dim());
         if !paired.is_empty() {
             col = col.push(label("MY DEVICES"));
             for d in paired {
@@ -4657,7 +4696,7 @@ impl Shell {
                 col = col.push(
                     text(if self.bt_scanning { "Looking for devices… put yours in pairing mode" } else { "Nothing new found. Put the device in pairing mode and scan" })
                         .size(theme::SIZE - 1.0)
-                        .color(theme::DIM),
+                        .color(theme::dim()),
                 );
             }
             for d in nearby {
@@ -4668,7 +4707,7 @@ impl Shell {
             col = col.push(text(t.clone()).size(theme::SIZE - 1.0).color(theme::accent()));
         }
         if let Some(e) = &self.bt_error {
-            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::ERROR));
+            col = col.push(text(e.clone()).size(theme::SIZE - 1.0).color(theme::error()));
         }
         if which("blueman-manager") {
             col = col.push(row![Space::new().width(Length::Fill), pane_btn("Bluetooth settings", Some(Message::BtSettings))]);
@@ -4684,8 +4723,8 @@ impl Shell {
     fn pane_view(&self) -> Element<'_, Message> {
         let glyphs = icons::of(self.config.icons);
         let link = |t: &'static str, m: Message| {
-            button(text(t).size(theme::SIZE - 1.0).color(theme::DIM)).padding([2, 4]).on_press(m).style(|_, st| button::Style {
-                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+            button(text(t).size(theme::SIZE - 1.0).color(theme::dim())).padding([2, 4]).on_press(m).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                 border: Border { radius: 6.0.into(), ..Default::default() },
                 ..Default::default()
             })
@@ -4696,7 +4735,7 @@ impl Shell {
         let mut notes = column![row![section_head(glyphs.bell, "NOTIFICATIONS"), Space::new().width(Length::Fill), dnd_switch(dnd)].spacing(8).align_y(Alignment::Center)].spacing(12);
         if dnd {
             notes = notes.push(
-                container(text("Pop-ups are off. Notifications still collect here; urgent ones still show.").size(theme::SIZE - 1.0).color(theme::TEXT))
+                container(text("Pop-ups are off. Notifications still collect here; urgent ones still show.").size(theme::SIZE - 1.0).color(theme::text()))
                     .padding([8, 10])
                     .width(Length::Fill)
                     .style(|_| container::Style { background: Some(Color { a: 0.12, ..theme::accent() }.into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }),
@@ -4711,12 +4750,12 @@ impl Shell {
         let slider_row = |icon: &'static [u8], value: Option<u8>, msg: fn(f32) -> Message| {
             let v = value.unwrap_or(0) as f32;
             row![
-                svg(svg::Handle::from_memory(icon)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::DIM) }),
+                svg(svg::Handle::from_memory(icon)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::dim()) }),
                 slider(0.0..=100.0, v, msg).step(1.0_f32).style(|_, _| slider::Style {
-                    rail: slider::Rail { backgrounds: (theme::TEXT.into(), theme::LINE.into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
-                    handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::TEXT.into(), border_width: 2.0, border_color: theme::CARD },
+                    rail: slider::Rail { backgrounds: (theme::text().into(), theme::line().into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
+                    handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::text().into(), border_width: 2.0, border_color: theme::card() },
                 }),
-                text(value.map(|v| format!("{v}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM).align_x(iced::alignment::Horizontal::Right).width(36),
+                text(value.map(|v| format!("{v}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()).align_x(iced::alignment::Horizontal::Right).width(36),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
@@ -4797,14 +4836,14 @@ impl Shell {
                 row![
                     section_head(glyphs.battery(shown.round() as u8, plugged), "BATTERY"),
                     Space::new().width(Length::Fill),
-                    text(format!("{shown:.0}%")).size(20).color(if low { theme::ERROR } else { theme::TEXT }),
-                    text(when.unwrap_or_else(|| state.to_string())).color(theme::SOFT),
+                    text(format!("{shown:.0}%")).size(20).color(if low { theme::error() } else { theme::text() }),
+                    text(when.unwrap_or_else(|| state.to_string())).color(theme::soft()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
                 iced::widget::progress_bar(0.0..=100.0, shown).girth(4).style(move |_| iced::widget::progress_bar::Style {
-                    background: theme::LINE.into(),
-                    bar: if low { theme::ERROR } else { theme::ACCENT2 }.into(),
+                    background: theme::line().into(),
+                    bar: if low { theme::error() } else { theme::ACCENT2 }.into(),
                     border: Border { radius: 2.0.into(), ..Default::default() },
                 }),
                 self.profile_buttons(),
@@ -4815,7 +4854,7 @@ impl Shell {
         cards.insert(config::PanelCard::Settings, panel_card(settings));
         cards.insert(
             config::PanelCard::System,
-            panel_card(column![row![section_head(glyphs.activity, "SYSTEM"), Space::new().width(Length::Fill), text("last 5 min").size(theme::SIZE - 1.0).color(theme::DIM)].align_y(Alignment::Center), self.sys_cards()].spacing(12)),
+            panel_card(column![row![section_head(glyphs.activity, "SYSTEM"), Space::new().width(Length::Fill), text("last 5 min").size(theme::SIZE - 1.0).color(theme::dim())].align_y(Alignment::Center), self.sys_cards()].spacing(12)),
         );
 
         let show_weather = self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);
@@ -4826,7 +4865,7 @@ impl Shell {
         for c in self.config.cards().into_iter().filter(|c| c.show) {
             content = content.extend(cards.remove(&c.card));
         }
-        let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::PANEL };
+        let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::panel() };
         mouse_area(
             // the scrollbar beside the content, not over it, and thin
             container(
@@ -4837,7 +4876,7 @@ impl Shell {
                         s.vertical_rail.background = None;
                         s.vertical_rail.border = Border::default();
                         s.vertical_rail.scroller.border = Border { radius: 2.0.into(), ..Default::default() };
-                        s.vertical_rail.scroller.background = theme::LINE.into();
+                        s.vertical_rail.scroller.background = theme::line().into();
                         s
                     }),
             )
@@ -4846,7 +4885,7 @@ impl Shell {
             .height(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(panel.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 0.0.into() },
+                border: Border { color: theme::line(), width: 1.0, radius: 0.0.into() },
                 ..Default::default()
             }),
         )
@@ -4860,8 +4899,8 @@ impl Shell {
         use tern_common::weather::{describe, symbol};
         let now = chrono::Local::now();
         let clock = column![
-            text(now.format("%A %-d %B").to_string()).color(theme::DIM),
-            text(now.format(self.config.time_format()).to_string()).font(theme::mono()).size(48).color(theme::TEXT),
+            text(now.format("%A %-d %B").to_string()).color(theme::dim()),
+            text(now.format(self.config.time_format()).to_string()).font(theme::mono()).size(48).color(theme::text()),
         ]
         .spacing(2)
         .width(Length::Fill);
@@ -4879,11 +4918,11 @@ impl Shell {
                         column![
                             row![
                                 text(symbol(w.code, w.is_day)).size(22).color(theme::accent()),
-                                text(format!("{:.0}{}", w.temperature, c.temp_symbol())).size(26).color(theme::TEXT),
+                                text(format!("{:.0}{}", w.temperature, c.temp_symbol())).size(26).color(theme::text()),
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),
-                            text(sub).size(theme::SIZE - 1.0).color(if open { theme::accent() } else { theme::DIM }),
+                            text(sub).size(theme::SIZE - 1.0).color(if open { theme::accent() } else { theme::dim() }),
                         ]
                         .spacing(2)
                         .align_x(Alignment::End),
@@ -4891,14 +4930,14 @@ impl Shell {
                     .padding([4, 8])
                     .on_press(Message::WeatherExpand(!open))
                     .style(move |_, st| button::Style {
-                        background: (open || matches!(st, button::Status::Hovered)).then(|| theme::CARD.into()),
+                        background: (open || matches!(st, button::Status::Hovered)).then(|| theme::card().into()),
                         border: Border { radius: 10.0.into(), ..Default::default() },
                         ..Default::default()
                     })
                     .into()
                 }
-                Some(Err(_)) => text("No weather").size(theme::SIZE - 1.0).color(theme::DIM).into(),
-                None => text("Getting the weather…").size(theme::SIZE - 1.0).color(theme::DIM).into(),
+                Some(Err(_)) => text("No weather").size(theme::SIZE - 1.0).color(theme::dim()).into(),
+                None => text("Getting the weather…").size(theme::SIZE - 1.0).color(theme::dim()).into(),
             };
             r = r.push(container(w).padding(iced::Padding { bottom: 6.0, ..Default::default() }));
         }
@@ -4919,9 +4958,9 @@ impl Shell {
                     info.push_str(&format!(" · humidity {h}%"));
                 }
                 let place = c.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                column![text(place).color(theme::TEXT), text(info).size(theme::SIZE - 1.0).color(theme::DIM), self.forecast_row(5, true)].spacing(10).into()
+                column![text(place).color(theme::text()), text(info).size(theme::SIZE - 1.0).color(theme::dim()), self.forecast_row(5, true)].spacing(10).into()
             }
-            Some(Err(e)) => text(format!("No weather: {e}")).size(theme::SIZE - 1.0).color(theme::DIM).into(),
+            Some(Err(e)) => text(format!("No weather: {e}")).size(theme::SIZE - 1.0).color(theme::dim()).into(),
             None => return None,
         };
         Some(panel_card(body))
@@ -4933,17 +4972,17 @@ impl Shell {
     /// five minutes under them. The GPU or network can be left out in the settings.
     fn sys_cards<'a>(&'a self) -> Element<'a, Message> {
         let m = &self.sysmon;
-        let guide = Color { a: 0.5, ..theme::LINE };
+        let guide = Color { a: 0.5, ..theme::line() };
         let cell = |label: &'static str, now: Element<'a, Message>, graph: sysmon::Graph<'a>| -> Element<'a, Message> {
             column![
-                row![text(label).color(theme::SOFT).width(Length::Fill), now].spacing(6).align_y(Alignment::Center),
+                row![text(label).color(theme::soft()).width(Length::Fill), now].spacing(6).align_y(Alignment::Center),
                 iced::widget::canvas(graph).width(Length::Fill).height(34),
             ]
             .spacing(4)
             .width(Length::Fill)
             .into()
         };
-        let value = |s: String| -> Element<'a, Message> { text(s).font(theme::mono()).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None).into() };
+        let value = |s: String| -> Element<'a, Message> { text(s).font(theme::mono()).color(theme::text()).wrapping(iced::widget::text::Wrapping::None).into() };
         let pct = |v: Option<&f32>| v.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into());
         let gib = |kib: u64| kib as f64 / 1024.0 / 1024.0;
         let mem = if m.mem_total > 0 { format!("{:.1} / {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { pct(m.mem.back()) };
@@ -4975,18 +5014,18 @@ impl Shell {
     fn profile_buttons(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
         let Some(p) = &self.power.profiles else {
-            return text("No power profile service (power-profiles-daemon or tuned-ppd)").size(small).color(theme::DIM).into();
+            return text("No power profile service (power-profiles-daemon or tuned-ppd)").size(small).color(theme::dim()).into();
         };
         let mut buttons = row![].spacing(4);
         for name in &p.available {
             let chosen = *name == p.active;
             buttons = buttons.push(
-                button(text(power::profile_label(name)).size(small + 1.0).color(if chosen { theme::TEXT } else { theme::SOFT }).wrapping(iced::widget::text::Wrapping::None).center().width(Length::Fill))
+                button(text(power::profile_label(name)).size(small + 1.0).color(if chosen { theme::text() } else { theme::soft() }).wrapping(iced::widget::text::Wrapping::None).center().width(Length::Fill))
                     .width(Length::Fill)
                     .padding([6, 2])
                     .on_press(Message::SetProfile(name.clone()))
                     .style(move |_, st| button::Style {
-                        background: (chosen || matches!(st, button::Status::Hovered)).then(|| if chosen { theme::SURFACE2 } else { theme::SURFACE }.into()),
+                        background: (chosen || matches!(st, button::Status::Hovered)).then(|| if chosen { theme::surface2() } else { theme::surface() }.into()),
                         border: Border { radius: 6.0.into(), ..Default::default() },
                         ..Default::default()
                     }),
@@ -4995,21 +5034,21 @@ impl Shell {
         container(buttons)
             .padding(3)
             .width(Length::Fill)
-            .style(|_| container::Style { background: Some(theme::PANEL.into()), border: Border { color: theme::CARD_LINE, width: 1.0, radius: 9.0.into() }, ..Default::default() })
+            .style(|_| container::Style { background: Some(theme::panel().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 9.0.into() }, ..Default::default() })
             .into()
     }
 
     /// The battery menu: a card next to the battery in the bar, over a click-anywhere-to-close layer.
     fn view_power(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
-        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::dim());
         let detail = |name: &'static str, value: String| -> Element<'static, Message> {
-            row![text(name).color(theme::DIM).width(Length::Fill), text(value).font(theme::mono()).color(theme::TEXT)].align_y(Alignment::Center).into()
+            row![text(name).color(theme::dim()).width(Length::Fill), text(value).font(theme::mono()).color(theme::text())].align_y(Alignment::Center).into()
         };
 
         let mut body = column![].spacing(12);
         match &self.power.battery {
-            None => body = body.push(text("No battery found").color(theme::DIM)),
+            None => body = body.push(text("No battery found").color(theme::dim())),
             Some(b) => {
                 let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
                 let (state, when) = battery_state(b);
@@ -5017,10 +5056,10 @@ impl Shell {
                     row![
                         text(format!("{shown:.0}%")).font(theme::mono()).size(30).color(theme::accent()),
                         column![
-                            text(state).color(theme::TEXT),
+                            text(state).color(theme::text()),
                             text(when.unwrap_or_else(|| if b.state == "discharging" { "Working out time left…".into() } else { String::new() }))
                                 .size(small)
-                                .color(theme::DIM),
+                                .color(theme::dim()),
                         ]
                         .spacing(2),
                     ]
@@ -5029,8 +5068,8 @@ impl Shell {
                 );
                 let low = b.state == "discharging" && b.percent < self.power_cfg.low_threshold as f32;
                 body = body.push(iced::widget::progress_bar(0.0..=100.0, shown).girth(6).style(move |_| iced::widget::progress_bar::Style {
-                    background: theme::LINE.into(),
-                    bar: if low { theme::ERROR } else { theme::accent() }.into(),
+                    background: theme::line().into(),
+                    bar: if low { theme::error() } else { theme::accent() }.into(),
                     border: Border { radius: 3.0.into(), ..Default::default() },
                 }));
 
@@ -5060,11 +5099,11 @@ impl Shell {
             }
         }
 
-        body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)));
+        body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())));
         body = body.push(label("POWER PROFILE"));
         body = body.push(self.profile_buttons());
         if let Some(e) = &self.power_error {
-            body = body.push(text(e.clone()).size(small).color(theme::ERROR));
+            body = body.push(text(e.clone()).size(small).color(theme::error()));
         }
 
         self.popup(body.into(), 380.0, Message::ClosePower)
@@ -5087,7 +5126,7 @@ impl Shell {
         let mut tiles = row![].spacing(8);
         for a in self.session_actions() {
             let asking = self.session_confirm == Some(a);
-            let colour = if asking { theme::ERROR } else { theme::TEXT };
+            let colour = if asking { theme::error() } else { theme::text() };
             tiles = tiles.push(
                 button(
                     column![
@@ -5103,21 +5142,21 @@ impl Shell {
                 .style(move |_, st| button::Style {
                     background: Some(
                         if asking {
-                            Color { a: 0.12, ..theme::ERROR }
+                            Color { a: 0.12, ..theme::error() }
                         } else if matches!(st, button::Status::Hovered) {
-                            theme::SURFACE2
+                            theme::surface2()
                         } else {
-                            theme::SURFACE
+                            theme::surface()
                         }
                         .into(),
                     ),
-                    border: Border { color: if asking { theme::ERROR } else { theme::LINE }, width: 1.0, radius: 10.0.into() },
+                    border: Border { color: if asking { theme::error() } else { theme::line() }, width: 1.0, radius: 10.0.into() },
                     ..Default::default()
                 }),
             );
         }
         let hint = if self.session_confirm.is_some() { "Click again to confirm · type to go back" } else { "Log out, restart and shut down ask you to click twice · type to go back" };
-        column![tiles, text(hint).size(theme::SIZE - 2.0).color(theme::DIM)].spacing(8).padding([6, 4]).into()
+        column![tiles, text(hint).size(theme::SIZE - 2.0).color(theme::dim())].spacing(8).padding([6, 4]).into()
     }
 
     fn view_session(&self) -> Element<'_, Message> {
@@ -5127,7 +5166,7 @@ impl Shell {
         let mut body = column![].spacing(2);
         for (i, a) in actions.into_iter().enumerate() {
             if i > 0 && a == SessionAction::Logout {
-                body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)));
+                body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())));
             }
             let asking = self.session_confirm == Some(a);
             let (title, sub) = if asking { (format!("{}?", a.label()), "Click again to confirm, Esc to cancel") } else { (a.label().to_string(), a.hint()) };
@@ -5137,10 +5176,10 @@ impl Shell {
                         svg(svg::Handle::from_memory(a.icon(glyphs)))
                             .width(18)
                             .height(18)
-                            .style(move |_, _| svg::Style { color: Some(if asking { theme::ERROR } else { theme::TEXT }) }),
+                            .style(move |_, _| svg::Style { color: Some(if asking { theme::error() } else { theme::text() }) }),
                         column![
-                            text(title).color(if asking { theme::ERROR } else { theme::TEXT }),
-                            text(sub).size(small).color(theme::DIM),
+                            text(title).color(if asking { theme::error() } else { theme::text() }),
+                            text(sub).size(small).color(theme::dim()),
                         ]
                         .spacing(2),
                     ]
@@ -5153,15 +5192,15 @@ impl Shell {
                 .style(move |_, st| button::Style {
                     background: Some(
                         if asking {
-                            Color { a: 0.12, ..theme::ERROR }
+                            Color { a: 0.12, ..theme::error() }
                         } else if matches!(st, button::Status::Hovered) {
-                            theme::SURFACE2
+                            theme::surface2()
                         } else {
                             Color::TRANSPARENT
                         }
                         .into(),
                     ),
-                    border: Border { color: if asking { theme::ERROR } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
+                    border: Border { color: if asking { theme::error() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
                     ..Default::default()
                 }),
             );
@@ -5179,23 +5218,23 @@ impl Shell {
         let this_month = first.year() == today.year() && first.month() == today.month();
 
         let nav = |t: &'static str, m: Message| -> Element<'static, Message> {
-            button(text(t).size(theme::SIZE + 2.0).color(theme::TEXT).center().width(Length::Fill))
+            button(text(t).size(theme::SIZE + 2.0).color(theme::text()).center().width(Length::Fill))
                 .width(30)
                 .padding([2, 0])
                 .on_press(m)
                 .style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 })
                 .into()
         };
-        let mut header = row![text(first.format("%B %Y").to_string()).color(theme::TEXT).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+        let mut header = row![text(first.format("%B %Y").to_string()).color(theme::text()).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
         if !this_month {
             header = header.push(
-                button(text("Today").size(small + 1.0).color(theme::TEXT)).padding([3, 10]).on_press(Message::CalShift(0)).style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                button(text("Today").size(small + 1.0).color(theme::text())).padding([3, 10]).on_press(Message::CalShift(0)).style(|_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 }),
             );
@@ -5208,12 +5247,12 @@ impl Shell {
         let weeks = self.config.week_numbers;
         let mut head = row![];
         if weeks {
-            head = head.push(text("Wk").font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::DIM }).center().width(WEEK_COL));
+            head = head.push(text("Wk").font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::dim() }).center().width(WEEK_COL));
         }
         for i in 0..7 {
             let wd = (0..i).fold(week_start, |d, _| d.succ());
             let name = &wd.to_string()[..2];
-            head = head.push(text(name.to_string()).font(theme::mono()).size(small).color(theme::DIM).center().width(CELL));
+            head = head.push(text(name.to_string()).font(theme::mono()).size(small).color(theme::dim()).center().width(CELL));
         }
         let mut grid = column![head].spacing(2);
         let back = (first.weekday().num_days_from_monday() as i64 - week_start.num_days_from_monday() as i64).rem_euclid(7);
@@ -5224,7 +5263,7 @@ impl Shell {
                 // ISO weeks run Monday to Sunday; the row's middle day decides its number
                 let n = (start + chrono::Duration::days(week * 7 + 3)).iso_week().week();
                 r = r.push(
-                    container(text(n.to_string()).font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::DIM }))
+                    container(text(n.to_string()).font(theme::mono()).size(small - 1.0).color(Color { a: 0.6, ..theme::dim() }))
                         .center_x(WEEK_COL)
                         .center_y(32),
                 );
@@ -5235,13 +5274,13 @@ impl Shell {
                 let is_today = day == today;
                 let weekend = matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
                 let color = if is_today {
-                    theme::PANEL
+                    theme::panel()
                 } else if !in_month {
-                    Color { a: 0.35, ..theme::DIM }
+                    Color { a: 0.35, ..theme::dim() }
                 } else if weekend {
-                    theme::DIM
+                    theme::dim()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 };
                 r = r.push(
                     container(text(day.day().to_string()).font(theme::mono()).size(small + 1.0).color(color))
@@ -5260,16 +5299,16 @@ impl Shell {
         let body = column![
             column![
                 text(now.format(self.config.time_format()).to_string()).font(theme::mono()).size(30).color(theme::accent()),
-                text(now.format("%A %-d %B %Y").to_string()).color(theme::DIM),
+                text(now.format("%A %-d %B %Y").to_string()).color(theme::dim()),
             ]
             .spacing(2),
-            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE)),
+            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())),
             header,
             grid,
         ]
         .spacing(12);
         let body = match (&self.weather, self.weather_cfg.enabled) {
-            (Some(Ok(_)), true) => body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE))).push(self.forecast_row(5, false)),
+            (Some(Ok(_)), true) => body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()))).push(self.forecast_row(5, false)),
             _ => body,
         };
         self.popup(body.into(), CELL * 7.0 + if weeks { WEEK_COL } else { 0.0 } + 32.0, Message::CloseCalendar)
@@ -5280,15 +5319,15 @@ impl Shell {
     /// (the bar's network menu and the overview's side panel).
     fn wifi_networks(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
-        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::dim());
         let glyphs = icons::of(self.config.icons);
         let glyph = move |bytes: &'static [u8], color: Color| -> Element<'static, Message> {
             svg(svg::Handle::from_memory(bytes)).width(16).height(16).style(move |_, _| svg::Style { color: Some(color) }).into()
         };
         let small_btn = |t: &'static str, on: Option<Message>| -> Element<'static, Message> {
-            let b = button(text(t).size(small + 1.0).color(theme::TEXT)).padding([5, 10]).style(|_, st| button::Style {
-                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            let b = button(text(t).size(small + 1.0).color(theme::text())).padding([5, 10]).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
             match on {
@@ -5307,7 +5346,7 @@ impl Shell {
         );
         let others: Vec<&network::Network> = d.networks.iter().filter(|n| !n.in_use).take(8).collect();
         if others.is_empty() {
-            body = body.push(text(if self.net_scanning { "Looking for networks…" } else { "No other networks found" }).size(small + 1.0).color(theme::DIM));
+            body = body.push(text(if self.net_scanning { "Looking for networks…" } else { "No other networks found" }).size(small + 1.0).color(theme::dim()));
         }
         let mut list = column![].spacing(2);
         for n in others {
@@ -5321,9 +5360,9 @@ impl Shell {
             list = list.push(
                 button(
                     row![
-                        glyph(glyphs.wifi(Some(n.signal), true), theme::DIM),
-                        text(truncate(&n.ssid, 30)).color(theme::TEXT).width(Length::Fill),
-                        text(note).size(small).color(theme::DIM),
+                        glyph(glyphs.wifi(Some(n.signal), true), theme::dim()),
+                        text(truncate(&n.ssid, 30)).color(theme::text()).width(Length::Fill),
+                        text(note).size(small).color(theme::dim()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -5332,7 +5371,7 @@ impl Shell {
                 .padding([7, 8])
                 .on_press(Message::NetPick(n.clone()))
                 .style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 6.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
@@ -5348,15 +5387,15 @@ impl Shell {
                     .font(theme::font())
                     .padding([6, 8])
                     .style(|_, st| text_input::Style {
-                        background: theme::SURFACE.into(),
+                        background: theme::surface().into(),
                         border: Border {
-                            color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::LINE },
+                            color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::line() },
                             width: 1.0,
                             radius: 6.0.into(),
                         },
-                        icon: theme::DIM,
-                        placeholder: theme::DIM,
-                        value: theme::TEXT,
+                        icon: theme::dim(),
+                        placeholder: theme::dim(),
+                        value: theme::text(),
                         selection: Color { a: 0.4, ..theme::accent() },
                     });
                 if let Some(m) = connect.clone() {
@@ -5381,9 +5420,9 @@ impl Shell {
             svg(svg::Handle::from_memory(bytes)).width(16).height(16).style(move |_, _| svg::Style { color: Some(color) }).into()
         };
         let small_btn = |t: &'static str, on: Option<Message>| -> Element<'static, Message> {
-            let b = button(text(t).size(small + 1.0).color(theme::TEXT)).padding([5, 10]).style(|_, st| button::Style {
-                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            let b = button(text(t).size(small + 1.0).color(theme::text())).padding([5, 10]).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
             match on {
@@ -5391,20 +5430,20 @@ impl Shell {
                 None => b.into(),
             }
         };
-        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()));
         let d = &self.net;
         let on = d.wifi.enabled;
 
         let mut body = column![
             row![
-                text("Wi-Fi").size(theme::SIZE + 2.0).color(theme::TEXT).width(Length::Fill),
+                text("Wi-Fi").size(theme::SIZE + 2.0).color(theme::text()).width(Length::Fill),
                 toggler(on).on_toggle(|b| Message::NetCmd(network::Cmd::Radio(b))).size(20.0).style(|_, st| {
                     let on = matches!(st, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
                     toggler::Style {
-                        background: if on { theme::accent() } else { theme::LINE }.into(),
+                        background: if on { theme::accent() } else { theme::line() }.into(),
                         background_border_width: 0.0,
                         background_border_color: Color::TRANSPARENT,
-                        foreground: if on { theme::PANEL } else { theme::DIM }.into(),
+                        foreground: if on { theme::panel() } else { theme::dim() }.into(),
                         foreground_border_width: 0.0,
                         foreground_border_color: Color::TRANSPARENT,
                         text_color: None,
@@ -5418,7 +5457,7 @@ impl Shell {
         .spacing(10);
 
         if d.wifi.wired {
-            body = body.push(text("Ethernet connected").size(small + 1.0).color(theme::DIM));
+            body = body.push(text("Ethernet connected").size(small + 1.0).color(theme::dim()));
         }
         if let Some((ssid, signal)) = &d.wifi.connected {
             let mut info = format!("Connected · {signal}%");
@@ -5428,7 +5467,7 @@ impl Shell {
             body = body.push(
                 row![
                     glyph(glyphs.wifi(Some(*signal), true), theme::accent()),
-                    column![text(truncate(ssid, 30)).color(theme::TEXT), text(info).font(theme::mono()).size(small).color(theme::DIM)]
+                    column![text(truncate(ssid, 30)).color(theme::text()), text(info).font(theme::mono()).size(small).color(theme::dim())]
                         .spacing(2)
                         .width(Length::Fill),
                     small_btn("Disconnect", d.device.clone().map(|dev| Message::NetCmd(network::Cmd::Disconnect(dev)))),
@@ -5437,7 +5476,7 @@ impl Shell {
                 .align_y(Alignment::Center),
             );
         } else if on {
-            body = body.push(text("Not connected").size(small + 1.0).color(theme::DIM));
+            body = body.push(text("Not connected").size(small + 1.0).color(theme::dim()));
         }
 
         if on {
@@ -5448,7 +5487,7 @@ impl Shell {
             body = body.push(text(b.clone()).size(small + 1.0).color(theme::accent()));
         }
         if let Some(e) = &self.net_error {
-            body = body.push(text(e.clone()).size(small + 1.0).color(theme::ERROR));
+            body = body.push(text(e.clone()).size(small + 1.0).color(theme::error()));
         }
         body = body.push(divider());
         body = body.push(row![Space::new().width(Length::Fill), small_btn("Network settings", Some(Message::NetSettings))]);
@@ -5459,14 +5498,14 @@ impl Shell {
     fn view_bluetooth(&self) -> Element<'_, Message> {
         let on = self.bt.powered;
         let header = row![
-            text("Bluetooth").size(theme::SIZE + 2.0).color(theme::TEXT).width(Length::Fill),
+            text("Bluetooth").size(theme::SIZE + 2.0).color(theme::text()).width(Length::Fill),
             toggler(on).on_toggle(|b| Message::BtCmd(bluetooth::Cmd::Power(b))).size(20.0).style(|_, st| {
                 let on = matches!(st, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
                 toggler::Style {
-                    background: if on { theme::accent() } else { theme::LINE }.into(),
+                    background: if on { theme::accent() } else { theme::line() }.into(),
                     background_border_width: 0.0,
                     background_border_color: Color::TRANSPARENT,
-                    foreground: if on { theme::PANEL } else { theme::DIM }.into(),
+                    foreground: if on { theme::panel() } else { theme::dim() }.into(),
                     foreground_border_width: 0.0,
                     foreground_border_color: Color::TRANSPARENT,
                     text_color: None,
@@ -5483,7 +5522,7 @@ impl Shell {
     /// The volume menu: output and input device, volume and mute, and each app's volume.
     fn view_volume(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
-        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::DIM);
+        let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::dim());
         let glyphs = icons::of(self.config.icons);
         let vol_slider = |v: u8, muted: bool, f: Box<dyn Fn(u8) -> audio::Cmd>| -> Element<'static, Message> {
             row![
@@ -5493,18 +5532,18 @@ impl Shell {
                     .width(Length::Fill)
                     .style(move |_, _| slider::Style {
                         rail: slider::Rail {
-                            backgrounds: (if muted { theme::DIM } else { theme::accent() }.into(), theme::LINE.into()),
+                            backgrounds: (if muted { theme::dim() } else { theme::accent() }.into(), theme::line().into()),
                             width: 4.0,
                             border: Border { radius: 2.0.into(), ..Default::default() },
                         },
                         handle: slider::Handle {
                             shape: slider::HandleShape::Circle { radius: 7.0 },
-                            background: if muted { theme::DIM } else { theme::accent() }.into(),
+                            background: if muted { theme::dim() } else { theme::accent() }.into(),
                             border_width: 2.0,
-                            border_color: theme::PANEL,
+                            border_color: theme::panel(),
                         },
                     }),
-                text(format!("{v}")).font(theme::mono()).size(small + 1.0).color(if muted { theme::DIM } else { theme::TEXT }).width(30).align_x(iced::alignment::Horizontal::Right),
+                text(format!("{v}")).font(theme::mono()).size(small + 1.0).color(if muted { theme::dim() } else { theme::text() }).width(30).align_x(iced::alignment::Horizontal::Right),
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -5517,8 +5556,8 @@ impl Shell {
                 .padding([5, 0])
                 .on_press(on)
                 .style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 })
                 .into()
@@ -5527,13 +5566,13 @@ impl Shell {
             svg(svg::Handle::from_memory(glyphs.volume(v, muted)))
                 .width(16)
                 .height(16)
-                .style(move |_, _| svg::Style { color: Some(if muted { theme::DIM } else { theme::accent() }) })
+                .style(move |_, _| svg::Style { color: Some(if muted { theme::dim() } else { theme::accent() }) })
                 .into()
         };
         let picker = |devices: &[audio::Device], current: &str, f: fn(String) -> audio::Cmd| -> Element<'static, Message> {
             let chosen = devices.iter().find(|d| d.name == current).or(devices.first());
             if devices.len() < 2 {
-                return text(chosen.map(|d| d.description.clone()).unwrap_or_else(|| "None".into())).color(theme::TEXT).into();
+                return text(chosen.map(|d| d.description.clone()).unwrap_or_else(|| "None".into())).color(theme::text()).into();
             }
             let pairs: Vec<(String, String)> = devices.iter().map(|d| (d.description.clone(), d.name.clone())).collect();
             let options: Vec<String> = pairs.iter().map(|p| p.0.clone()).collect();
@@ -5545,32 +5584,32 @@ impl Shell {
             .width(Length::Fill)
             .padding([6, 10])
             .style(|_, st| pick_list::Style {
-                text_color: theme::TEXT,
-                placeholder_color: theme::DIM,
-                handle_color: theme::DIM,
-                background: theme::SURFACE.into(),
+                text_color: theme::text(),
+                placeholder_color: theme::dim(),
+                handle_color: theme::dim(),
+                background: theme::surface().into(),
                 border: Border {
-                    color: if matches!(st, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { theme::accent() } else { theme::LINE },
+                    color: if matches!(st, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { theme::accent() } else { theme::line() },
                     width: 1.0,
                     radius: 6.0.into(),
                 },
             })
             .menu_style(|_| iced::overlay::menu::Style {
-                background: theme::SURFACE.into(),
-                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
-                text_color: theme::TEXT,
-                selected_text_color: theme::PANEL,
+                background: theme::surface().into(),
+                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
+                text_color: theme::text(),
+                selected_text_color: theme::on_accent(),
                 selected_background: theme::accent().into(),
                 shadow: Default::default(),
             })
             .into()
         };
-        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE));
+        let divider = || container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()));
 
         let a = &self.audio;
         let mut body = column![label("OUTPUT")].spacing(10);
         match a.sink() {
-            None => body = body.push(text("No output device").color(theme::DIM)),
+            None => body = body.push(text("No output device").color(theme::dim())),
             Some(d) => {
                 let (name, v, m) = (d.name.clone(), d.volume, d.muted);
                 body = body.push(picker(&a.sinks, &a.default_sink, audio::Cmd::DefaultSink));
@@ -5587,12 +5626,12 @@ impl Shell {
         }
         body = body.push(divider()).push(label("INPUT"));
         match a.source() {
-            None => body = body.push(text("No microphone").color(theme::DIM)),
+            None => body = body.push(text("No microphone").color(theme::dim())),
             Some(d) => {
                 let (name, v, m) = (d.name.clone(), d.volume, d.muted);
                 body = body.push(picker(&a.sources, &a.default_source, audio::Cmd::DefaultSource));
                 let n2 = name.clone();
-                let mic = text(if m { "OFF" } else { "MIC" }).font(theme::mono()).size(small).color(if m { theme::ERROR } else { theme::accent() });
+                let mic = text(if m { "OFF" } else { "MIC" }).font(theme::mono()).size(small).color(if m { theme::error() } else { theme::accent() });
                 body = body.push(
                     row![
                         mute_btn(mic.into(), Message::Audio(audio::Cmd::SourceMute(name, !m), true)),
@@ -5607,7 +5646,7 @@ impl Shell {
             body = body.push(divider()).push(label("APPS"));
             for st in &a.streams {
                 let (i, v, m) = (st.index, st.volume, st.muted);
-                body = body.push(text(truncate(&st.app, 40)).size(small + 1.0).color(theme::TEXT));
+                body = body.push(text(truncate(&st.app, 40)).size(small + 1.0).color(theme::text()));
                 body = body.push(
                     row![
                         mute_btn(speaker(v, m), Message::Audio(audio::Cmd::StreamMute(i, !m), true)),
@@ -5627,7 +5666,7 @@ impl Shell {
     fn shot_panel(&self, compact: bool) -> Element<'_, Message> {
         let glyphs = icons::of(self.config.icons);
         let kind_btn = |k: screenshot::Kind| -> Element<'_, Message> {
-            let label = text(k.label()).size(theme::SIZE).color(theme::TEXT);
+            let label = text(k.label()).size(theme::SIZE).color(theme::text());
             let inner: Element<'_, Message> = if compact {
                 container(label).center_x(Length::Fill).into()
             } else {
@@ -5642,8 +5681,8 @@ impl Shell {
                 .padding(if compact { [7, 6] } else { [12, 6] })
                 .on_press(Message::Screenshot(k))
                 .style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 8.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 8.0.into() },
                     ..Default::default()
                 })
                 .into()
@@ -5660,7 +5699,7 @@ impl Shell {
                         .on_press(Message::ShotOpen(shot.file.clone()))
                         .style(|_, st| button::Style {
                             border: Border {
-                                color: if matches!(st, button::Status::Hovered) { theme::accent() } else { theme::LINE },
+                                color: if matches!(st, button::Status::Hovered) { theme::accent() } else { theme::line() },
                                 width: 1.0,
                                 radius: 6.0.into(),
                             },
@@ -5676,9 +5715,9 @@ impl Shell {
         }
         body = body.push(
             row![
-                text(if self.shots.is_empty() { "Screenshots are saved and copied" } else { "Saved and copied" }).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill),
+                text(if self.shots.is_empty() { "Screenshots are saved and copied" } else { "Saved and copied" }).size(theme::SIZE - 2.0).color(theme::dim()).width(Length::Fill),
                 button(text("Open folder").size(theme::SIZE - 2.0).color(theme::accent())).padding([2, 6]).on_press(Message::ShotsFolder).style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 6.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
@@ -5691,18 +5730,18 @@ impl Shell {
     /// The newest `n` clipboard entries: click one to copy it again, × to forget it.
     fn clip_list(&self, n: usize) -> Element<'_, Message> {
         if self.clips.is_empty() {
-            return container(text("Text and images you copy show up here").size(theme::SIZE - 1.0).color(theme::DIM)).padding([6, 6]).into();
+            return container(text("Text and images you copy show up here").size(theme::SIZE - 1.0).color(theme::dim())).padding([6, 6]).into();
         }
         let mut list = column![].spacing(2);
         for c in self.clips.iter().take(n) {
             let what: Element<'_, Message> = match &c.content {
-                clipboard::Content::Text(t) => text(clipboard::one_line(t, 120)).size(theme::SIZE).color(theme::TEXT).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
+                clipboard::Content::Text(t) => text(clipboard::one_line(t, 120)).size(theme::SIZE).color(theme::text()).wrapping(iced::widget::text::Wrapping::None).width(Length::Fill).into(),
                 clipboard::Content::Image { picture, .. } => row![
                     container(image(picture.clone()).content_fit(iced::ContentFit::Cover).width(56).height(32)).style(|_| container::Style {
-                        border: Border { color: theme::LINE, width: 1.0, radius: 4.0.into() },
+                        border: Border { color: theme::line(), width: 1.0, radius: 4.0.into() },
                         ..Default::default()
                     }),
-                    text("Image").size(theme::SIZE).color(theme::DIM),
+                    text("Image").size(theme::SIZE).color(theme::dim()),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center)
@@ -5711,9 +5750,9 @@ impl Shell {
             };
             let line = row![
                 container(what).width(Length::Fill).clip(true),
-                text(ago(c.time)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
-                button(text("×").size(theme::SIZE + 1.0).color(theme::DIM).center()).width(22).height(22).padding(0).on_press(Message::ClipRemove(c.id)).style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                text(ago(c.time)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()),
+                button(text("×").size(theme::SIZE + 1.0).color(theme::dim()).center()).width(22).height(22).padding(0).on_press(Message::ClipRemove(c.id)).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 11.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
@@ -5721,24 +5760,24 @@ impl Shell {
             .spacing(8)
             .align_y(Alignment::Center);
             list = list.push(button(line).width(Length::Fill).padding([6, 8]).on_press(Message::ClipCopy(c.id)).style(|_, st| button::Style {
-                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                 border: Border { radius: 6.0.into(), ..Default::default() },
                 ..Default::default()
             }));
         }
         if self.clips.len() > n {
             let more = self.clips.len() - n;
-            list = list.push(container(text(format!("{more} more: Super+V")).size(theme::SIZE - 2.0).color(theme::DIM)).padding([4, 8]));
+            list = list.push(container(text(format!("{more} more: Super+V")).size(theme::SIZE - 2.0).color(theme::dim())).padding([4, 8]));
         }
         list.into()
     }
 
     fn view_clip_menu(&self) -> Element<'_, Message> {
         let small = theme::SIZE - 2.0;
-        let mut head = row![text("CLIPBOARD").font(theme::mono()).size(small).color(theme::DIM).width(Length::Fill)].align_y(Alignment::Center);
+        let mut head = row![text("CLIPBOARD").font(theme::mono()).size(small).color(theme::dim()).width(Length::Fill)].align_y(Alignment::Center);
         if !self.clips.is_empty() {
             head = head.push(button(text("Clear").size(small).color(theme::accent())).padding([2, 6]).on_press(Message::ClipClear).style(|_, st| button::Style {
-                background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                 border: Border { radius: 6.0.into(), ..Default::default() },
                 ..Default::default()
             }));
@@ -5776,12 +5815,12 @@ impl Shell {
         let small = theme::SIZE - 2.0;
         let g = icons::of(self.config.icons);
         let flat = |label: &'static str, on: Option<Message>, accent: bool| {
-            button(text(label).size(small + 1.0).color(if on.is_none() { theme::DIM } else if accent { theme::accent() } else { theme::TEXT }))
+            button(text(label).size(small + 1.0).color(if on.is_none() { theme::dim() } else if accent { theme::accent() } else { theme::text() }))
                 .padding([4, 10])
                 .on_press_maybe(on)
                 .style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 })
         };
@@ -5806,8 +5845,8 @@ impl Shell {
                 let mut line = row![
                     svg(svg::Handle::from_memory(g.drive)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }),
                     column![
-                        text(truncate(&v.name, 32)).color(theme::TEXT),
-                        text(truncate_middle(&sub, 44)).font(theme::mono()).size(small).color(theme::DIM).wrapping(iced::widget::text::Wrapping::None),
+                        text(truncate(&v.name, 32)).color(theme::text()),
+                        text(truncate_middle(&sub, 44)).font(theme::mono()).size(small).color(theme::dim()).wrapping(iced::widget::text::Wrapping::None),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -5824,7 +5863,7 @@ impl Shell {
             let can_remove = first.power_off || first.eject;
             let any_mounted = vols.iter().any(|v| v.mount.is_some());
             let action: Element<'_, Message> = if working {
-                text("Working…").size(small).color(theme::DIM).into()
+                text("Working…").size(small).color(theme::dim()).into()
             } else if can_remove {
                 flat(if first.eject && !first.power_off { "Eject" } else { "Safely remove" }, (!busy).then(|| Message::DriveRemove(d.to_string())), false).into()
             } else if any_mounted {
@@ -5833,22 +5872,22 @@ impl Shell {
             } else {
                 Space::new().into()
             };
-            card = card.push(row![text(first.kind).font(theme::mono()).size(small).color(theme::DIM).width(Length::Fill), action].align_y(Alignment::Center));
+            card = card.push(row![text(first.kind).font(theme::mono()).size(small).color(theme::dim()).width(Length::Fill), action].align_y(Alignment::Center));
             list = list.push(container(card).padding(12).width(Length::Fill).style(|_| container::Style {
-                background: Some(theme::SURFACE.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 10.0.into() },
+                background: Some(theme::surface().into()),
+                border: Border { color: theme::line(), width: 1.0, radius: 10.0.into() },
                 ..Default::default()
             }));
         }
-        let mut body = column![text("DRIVES").font(theme::mono()).size(small).color(theme::DIM), list].spacing(10);
+        let mut body = column![text("DRIVES").font(theme::mono()).size(small).color(theme::dim()), list].spacing(10);
         if let Some(e) = &self.drives_error {
-            body = body.push(text(e.clone()).size(small).color(theme::ERROR));
+            body = body.push(text(e.clone()).size(small).color(theme::error()));
         }
         self.popup(body.into(), 380.0, Message::CloseDrivesMenu)
     }
 
     fn view_shot_menu(&self) -> Element<'_, Message> {
-        let body = column![text("SCREENSHOT").font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM), self.shot_panel(false)].spacing(10);
+        let body = column![text("SCREENSHOT").font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()), self.shot_panel(false)].spacing(10);
         self.popup(body.into(), 340.0, Message::CloseShotMenu)
     }
 
@@ -5948,12 +5987,12 @@ impl Shell {
         } else {
             app_icon(&self.apps, &a.app_id, 48.0)
         };
-        let mut words = column![text(a.title.clone()).size(theme::SIZE + 5.0).color(theme::TEXT)].spacing(6);
+        let mut words = column![text(a.title.clone()).size(theme::SIZE + 5.0).color(theme::text())].spacing(6);
         if !a.subtitle.is_empty() {
-            words = words.push(text(a.subtitle.clone()).size(theme::SIZE).color(theme::TEXT));
+            words = words.push(text(a.subtitle.clone()).size(theme::SIZE).color(theme::text()));
         }
         if !a.body.is_empty() {
-            words = words.push(text(a.body.clone()).size(small + 1.0).color(theme::DIM));
+            words = words.push(text(a.body.clone()).size(small + 1.0).color(theme::dim()));
         }
         let mut body = column![icon, words].spacing(16).align_x(Alignment::Center);
         // the portal's checkboxes and options
@@ -5962,19 +6001,19 @@ impl Shell {
                 let on = c.value == "true";
                 body = body.push(
                     row![
-                        text(c.label.clone()).size(small + 1.0).color(theme::TEXT).width(Length::Fill),
+                        text(c.label.clone()).size(small + 1.0).color(theme::text()).width(Length::Fill),
                         toggler(on).size(18).on_toggle(move |b| Message::AccessChoice(i, if b { "true" } else { "false" }.into())),
                     ]
                     .align_y(Alignment::Center),
                 );
             } else {
-                let mut opts = row![text(c.label.clone()).size(small + 1.0).color(theme::TEXT).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+                let mut opts = row![text(c.label.clone()).size(small + 1.0).color(theme::text()).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
                 for (oid, label) in &c.options {
                     let chosen = c.value == *oid;
-                    opts = opts.push(button(text(label.clone()).size(small).color(if chosen { theme::TEXT } else { theme::DIM })).padding([3, 10]).on_press(Message::AccessChoice(i, oid.clone())).style(
+                    opts = opts.push(button(text(label.clone()).size(small).color(if chosen { theme::text() } else { theme::dim() })).padding([3, 10]).on_press(Message::AccessChoice(i, oid.clone())).style(
                         move |_, st| button::Style {
-                            background: Some(if chosen { Color { a: 0.14, ..theme::accent() } } else if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                            border: Border { color: if chosen { Color { a: 0.6, ..theme::accent() } } else { theme::LINE }, width: 1.0, radius: 6.0.into() },
+                            background: Some(if chosen { Color { a: 0.14, ..theme::accent() } } else if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                            border: Border { color: if chosen { Color { a: 0.6, ..theme::accent() } } else { theme::line() }, width: 1.0, radius: 6.0.into() },
                             ..Default::default()
                         },
                     ));
@@ -5983,7 +6022,7 @@ impl Shell {
             }
         }
         let btn = |t: String, primary: bool, m: Message| -> Element<'static, Message> {
-            button(container(text(t).size(theme::SIZE).color(if primary { theme::PANEL } else { theme::TEXT })).center_x(Length::Fill))
+            button(container(text(t).size(theme::SIZE).color(if primary { theme::on_accent() } else { theme::text() })).center_x(Length::Fill))
                 .width(Length::Fill)
                 .padding([9, 16])
                 .on_press(m)
@@ -5993,11 +6032,11 @@ impl Shell {
                         background: Some(match (primary, hover) {
                             (true, false) => theme::accent(),
                             (true, true) => Color { a: 0.85, ..theme::accent() },
-                            (false, true) => theme::SURFACE2,
-                            (false, false) => theme::SURFACE,
+                            (false, true) => theme::surface2(),
+                            (false, false) => theme::surface(),
                         }
                         .into()),
-                        border: Border { color: if primary { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                        border: Border { color: if primary { theme::accent() } else { theme::line() }, width: 1.0, radius: 8.0.into() },
                         ..Default::default()
                     }
                 })
@@ -6005,20 +6044,20 @@ impl Shell {
         };
         body = body.push(row![btn(a.deny.clone(), false, Message::AccessAnswer(false)), btn(a.grant.clone(), true, Message::AccessAnswer(true))].spacing(10));
         match &self.access_finger_step {
-            Some(fingerprint::Step::Waiting) => body = body.push(text("Or touch the fingerprint reader to allow").size(small + 1.0).color(theme::DIM)),
-            Some(fingerprint::Step::Again(t)) => body = body.push(text(t.clone()).size(small + 1.0).color(theme::ERROR)),
+            Some(fingerprint::Step::Waiting) => body = body.push(text("Or touch the fingerprint reader to allow").size(small + 1.0).color(theme::dim())),
+            Some(fingerprint::Step::Again(t)) => body = body.push(text(t.clone()).size(small + 1.0).color(theme::error())),
             _ => {}
         }
-        body = body.push(text("You can change this later in Settings → Privacy.").size(small).color(theme::DIM));
+        body = body.push(text("You can change this later in Settings → Privacy.").size(small).color(theme::dim()));
         if self.access_queue.len() > 1 {
-            body = body.push(text(format!("{} more waiting", self.access_queue.len() - 1)).size(small).color(theme::DIM));
+            body = body.push(text(format!("{} more waiting", self.access_queue.len() - 1)).size(small).color(theme::dim()));
         }
         let card = container(body).padding(24).width(400).style(|_| container::Style {
-            background: Some(theme::PANEL.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 14.0.into() },
+            background: Some(theme::panel().into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 14.0.into() },
             ..Default::default()
         });
-        container(card).center(Length::Fill).style(|_| container::background(theme::SCRIM)).into()
+        container(card).center(Length::Fill).style(|_| container::background(theme::scrim())).into()
     }
 
     /// Answer the helper's question.
@@ -6044,17 +6083,17 @@ impl Shell {
             let pic: Element<'_, Message> = match &t.icon {
                 Some(tray::Icon::File(p)) if p.extension().is_some_and(|e| e == "svg") => {
                     // one-colour icons are drawn for light panels: give them the bar's text colour
-                    let tint = t.symbolic.then_some(theme::TEXT);
+                    let tint = t.symbolic.then_some(theme::text());
                     svg(svg::Handle::from_path(p)).width(px).height(px).style(move |_, _| svg::Style { color: tint }).into()
                 }
                 Some(tray::Icon::File(p)) => image(p.clone()).width(px).height(px).into(),
                 Some(tray::Icon::Pixels(h)) => image(h.clone()).width(px).height(px).into(),
                 None => {
                     let letter = t.title.chars().next().unwrap_or('?').to_uppercase().to_string();
-                    container(text(letter).size(px * 0.6).color(theme::PANEL))
+                    container(text(letter).size(px * 0.6).color(theme::panel()))
                         .center(px)
                         .style(move |_| container::Style {
-                            background: Some(theme::DIM.into()),
+                            background: Some(theme::dim().into()),
                             border: Border { radius: (px / 2.0).into(), ..Default::default() },
                             ..Default::default()
                         })
@@ -6098,10 +6137,10 @@ impl Shell {
         };
         let title = self.tray_items.iter().find(|t| &t.key == key).map(|t| t.title.clone()).unwrap_or_default();
         let mut body = column![
-            container(text(title.to_uppercase()).font(theme::mono()).size(small).color(theme::DIM)).padding(iced::Padding { left: 8.0, bottom: 4.0, ..Default::default() })
+            container(text(title.to_uppercase()).font(theme::mono()).size(small).color(theme::dim())).padding(iced::Padding { left: 8.0, bottom: 4.0, ..Default::default() })
         ]
         .spacing(1);
-        let note = |t: &'static str| container(text(t).size(small + 1.0).color(theme::DIM)).padding([4, 8]);
+        let note = |t: &'static str| container(text(t).size(small + 1.0).color(theme::dim())).padding([4, 8]);
         match entries {
             None => body = body.push(note("Loading…")),
             Some(v) if v.iter().all(|e| e.separator) => body = body.push(note("This app's menu is empty")),
@@ -6122,11 +6161,11 @@ impl Shell {
         let small = theme::SIZE - 2.0;
         for e in entries {
             if e.separator {
-                out.push(container(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::LINE))).padding([4, 8]).into());
+                out.push(container(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()))).padding([4, 8]).into());
                 continue;
             }
             let open = self.tray_menu_open.contains(&e.id);
-            let color = if e.enabled { theme::TEXT } else { theme::DIM };
+            let color = if e.enabled { theme::text() } else { theme::dim() };
             let lead: Element<'a, Message> = match (&e.toggle, &e.icon) {
                 (Some((radio, on)), _) => {
                     let mark = match (radio, on) {
@@ -6144,14 +6183,14 @@ impl Shell {
             };
             let mut line = row![lead, text(e.label.clone()).size(theme::SIZE).color(color).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
             if !e.children.is_empty() {
-                line = line.push(text(if open { "⌄" } else { "›" }).size(theme::SIZE).color(theme::DIM));
+                line = line.push(text(if open { "⌄" } else { "›" }).size(theme::SIZE).color(theme::dim()));
             }
             let msg = if e.children.is_empty() { Message::TrayMenuPick(e.id) } else { Message::TraySubmenu(e.id) };
             let b = button(line)
                 .width(Length::Fill)
                 .padding(iced::Padding { top: 6.0, bottom: 6.0, left: 8.0 + 16.0 * depth as f32, right: 8.0 })
                 .style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 6.0.into(), ..Default::default() },
                     ..Default::default()
                 });
@@ -6175,8 +6214,8 @@ impl Shell {
                 ..Default::default()
             }),
             column![
-                text("Authentication required").size(theme::SIZE + 5.0).color(theme::TEXT),
-                text(r.message.clone()).size(theme::SIZE).color(theme::DIM),
+                text("Authentication required").size(theme::SIZE + 5.0).color(theme::text()),
+                text(r.message.clone()).size(theme::SIZE).color(theme::dim()),
             ]
             .spacing(4)
             .width(Length::Fill),
@@ -6185,7 +6224,7 @@ impl Shell {
         .align_y(Alignment::Center);
 
         let btn = |t: &'static str, primary: bool, on: Option<Message>| -> Element<'static, Message> {
-            let b = button(text(t).size(theme::SIZE).color(if primary { theme::PANEL } else { theme::TEXT })).padding([8, 16]).style(move |_, st| {
+            let b = button(text(t).size(theme::SIZE).color(if primary { theme::on_accent() } else { theme::text() })).padding([8, 16]).style(move |_, st| {
                 let hover = matches!(st, button::Status::Hovered);
                 let disabled = matches!(st, button::Status::Disabled);
                 button::Style {
@@ -6193,11 +6232,11 @@ impl Shell {
                         (true, _) if disabled => Color { a: 0.35, ..theme::accent() },
                         (true, false) => theme::accent(),
                         (true, true) => Color { a: 0.85, ..theme::accent() },
-                        (false, true) => theme::SURFACE2,
-                        (false, false) => theme::SURFACE,
+                        (false, true) => theme::surface2(),
+                        (false, false) => theme::surface(),
                     }
                     .into()),
-                    border: Border { color: if primary { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
+                    border: Border { color: if primary { theme::accent() } else { theme::line() }, width: 1.0, radius: 8.0.into() },
                     ..Default::default()
                 }
             });
@@ -6209,15 +6248,15 @@ impl Shell {
 
         let user = r.users.get(self.pk.user).or(r.users.first());
         let mut who = row![
-            text("As").size(small + 1.0).color(theme::DIM),
-            text(user.map(|u| u.label()).unwrap_or_default()).size(small + 1.0).color(theme::TEXT).width(Length::Fill)
+            text("As").size(small + 1.0).color(theme::dim()),
+            text(user.map(|u| u.label()).unwrap_or_default()).size(small + 1.0).color(theme::text()).width(Length::Fill)
         ]
         .spacing(8)
         .align_y(Alignment::Center);
         if r.users.len() > 1 {
             who = who.push(
                 button(text("Someone else").size(small).color(theme::accent())).padding([2, 6]).on_press(Message::PkUser).style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 6.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
@@ -6237,28 +6276,28 @@ impl Shell {
             .size(theme::SIZE + 1.0)
             .padding([10, 12])
             .style(|_, st| text_input::Style {
-                background: theme::SURFACE.into(),
-                border: Border { color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::LINE }, width: 1.0, radius: 8.0.into() },
-                icon: theme::DIM,
-                placeholder: theme::DIM,
-                value: theme::TEXT,
+                background: theme::surface().into(),
+                border: Border { color: if matches!(st, text_input::Status::Focused { .. }) { theme::accent() } else { theme::line() }, width: 1.0, radius: 8.0.into() },
+                icon: theme::dim(),
+                placeholder: theme::dim(),
+                value: theme::text(),
                 selection: Color { a: 0.4, ..theme::accent() },
             });
 
         let mut body = column![head, who, input].spacing(16);
         // what the helper says: a fingerprint prompt, a problem, or that it's checking
         if let Some(e) = &self.pk.error {
-            body = body.push(text(e.clone()).size(small + 1.0).color(theme::ERROR));
+            body = body.push(text(e.clone()).size(small + 1.0).color(theme::error()));
         } else if self.pk.busy {
             let t = if self.pk.prompt.is_none() && self.pk.info.is_some() { self.pk.info.clone().unwrap_or_default() } else { "Checking…".into() };
-            body = body.push(text(t).size(small + 1.0).color(theme::DIM));
+            body = body.push(text(t).size(small + 1.0).color(theme::dim()));
         } else if let Some(i) = &self.pk.info {
             body = body.push(text(i.clone()).size(small + 1.0).color(theme::accent()));
         }
         let can_submit = !self.pk.busy && !self.pk.input.is_empty();
         body = body.push(
             row![
-                text(r.action.clone()).font(theme::mono()).size(small - 1.0).color(theme::DIM).width(Length::Fill),
+                text(r.action.clone()).font(theme::mono()).size(small - 1.0).color(theme::dim()).width(Length::Fill),
                 btn("Cancel", false, Some(Message::PkCancel)),
                 btn("Authenticate", true, can_submit.then_some(Message::PkSubmit)),
             ]
@@ -6266,18 +6305,18 @@ impl Shell {
             .align_y(Alignment::Center),
         );
         let card = container(body).padding(24).width(460).style(|_| container::Style {
-            background: Some(theme::PANEL.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 14.0.into() },
+            background: Some(theme::panel().into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 14.0.into() },
             ..Default::default()
         });
-        container(card).center(Length::Fill).style(|_| container::background(theme::SCRIM)).into()
+        container(card).center(Length::Fill).style(|_| container::background(theme::scrim())).into()
     }
 
     fn popup<'a>(&self, body: Element<'a, Message>, width: f32, close: Message) -> Element<'a, Message> {
         let catcher = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill)).on_press(close);
         let card = mouse_area(container(body).padding(16).width(width).style(|_| container::Style {
-            background: Some(theme::PANEL.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: 12.0.into() },
+            background: Some(theme::panel().into()),
+            border: Border { color: theme::line(), width: 1.0, radius: 12.0.into() },
             ..Default::default()
         }))
         .on_press(Message::Noop);
@@ -6304,20 +6343,20 @@ fn result_row(i: usize, item: &Item, selected: bool, pinned: bool) -> Element<'_
         Some(p) => image(p).width(24).height(24).into(),
         None => container(text(item.glyph).font(theme::mono()).color(theme::ACCENT2))
             .center(24)
-            .style(|_| container::Style { background: Some(theme::SURFACE.into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() })
+            .style(|_| container::Style { background: Some(theme::surface().into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() })
             .into(),
     };
     let row = row![
         icon,
-        container(text(truncate(&item.name, 70)).color(if selected { theme::accent() } else { theme::TEXT }).size(theme::SIZE + 1.0)).width(Length::Fill),
-        text(truncate_middle(&item.sub, 48)).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::DIM),
+        container(text(truncate(&item.name, 70)).color(if selected { theme::accent() } else { theme::text() }).size(theme::SIZE + 1.0)).width(Length::Fill),
+        text(truncate_middle(&item.sub, 48)).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::dim()),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
     // apps get a button to pin them to the top of the search (a tick when pinned: click to unpin)
     let row = match &item.app_id {
         Some(id) => row.push(
-            button(text(if pinned { "✓" } else { "+" }).size(theme::SIZE + 2.0).color(if pinned { theme::PANEL } else { theme::DIM }).center())
+            button(text(if pinned { "✓" } else { "+" }).size(theme::SIZE + 2.0).color(if pinned { theme::on_accent() } else { theme::dim() }).center())
                 .width(26)
                 .height(26)
                 .padding(0)
@@ -6335,7 +6374,7 @@ fn result_row(i: usize, item: &Item, selected: bool, pinned: bool) -> Element<'_
                             }
                             .into(),
                         ),
-                        border: Border { color: if pinned || hover { theme::accent() } else { theme::LINE }, width: 1.0, radius: 13.0.into() },
+                        border: Border { color: if pinned || hover { theme::accent() } else { theme::line() }, width: 1.0, radius: 13.0.into() },
                         ..Default::default()
                     }
                 }),
@@ -6353,7 +6392,7 @@ fn result_row(i: usize, item: &Item, selected: bool, pinned: bool) -> Element<'_
                 background: match (selected, item.focused) {
                     (true, true) => Some(Color { a: 0.28, ..theme::ACCENT2 }.into()),
                     (false, true) => Some(Color { a: 0.14, ..theme::ACCENT2 }.into()),
-                    (true, false) => Some(theme::SURFACE2.into()),
+                    (true, false) => Some(theme::surface2().into()),
                     (false, false) => None,
                 },
                 border: Border { radius: 6.0.into(), ..Default::default() },

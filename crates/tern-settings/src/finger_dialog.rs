@@ -102,7 +102,7 @@ impl Dialog {
         let (title, body, buttons): (String, El, Vec<El>) = match &self.step {
             Step::Choose => (
                 "Add a fingerprint".into(),
-                column![text("Which finger? Pick one you'll find easy to put on the reader.").color(ui::DIM), hands(&self.finger, enrolled)].spacing(16).into(),
+                column![text("Which finger? Pick one you'll find easy to put on the reader.").color(ui::dim()), hands(&self.finger, enrolled)].spacing(16).into(),
                 vec![ui::action("Cancel", Some(m(Msg::CloseFinger))), primary("Start", Some(m(Msg::StartAdd)))],
             ),
             Step::Asking => (
@@ -128,21 +128,21 @@ impl Dialog {
             ),
             Step::ConfirmRemove => (
                 format!("Remove your {name}?"),
-                text("It won't unlock the screen or confirm anything any more. You can add it again later.").color(ui::DIM).into(),
+                text("It won't unlock the screen or confirm anything any more. You can add it again later.").color(ui::dim()).into(),
                 vec![ui::action("Cancel", Some(m(Msg::CloseFinger))), danger("Remove", Some(m(Msg::RemoveFinger)))],
             ),
-            Step::Removing => (format!("Removing your {name}"), text("If Tern asks for your password, type it to go on.").color(ui::DIM).into(), vec![]),
+            Step::Removing => (format!("Removing your {name}"), text("If Tern asks for your password, type it to go on.").color(ui::dim()).into(), vec![]),
         };
-        let mut foot = row![text(reader.to_string()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        let mut foot = row![text(reader.to_string()).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
         for b in buttons {
             foot = foot.push(b);
         }
-        container(column![text(title).size(20).color(ui::TEXT), body, foot].spacing(18))
+        container(column![text(title).size(20).color(ui::text_colour()), body, foot].spacing(18))
             .width(460)
             .padding(24)
             .style(|_| container::Style {
-                background: Some(ui::SIDEBAR.into()),
-                border: Border { color: ui::LINE, width: 1.0, radius: 14.0.into() },
+                background: Some(ui::sidebar().into()),
+                border: Border { color: ui::line(), width: 1.0, radius: 14.0.into() },
                 shadow: iced::Shadow { color: Color { a: 0.5, ..Color::BLACK }, offset: Vector::new(0.0, 10.0), blur_radius: 30.0 },
                 ..Default::default()
             })
@@ -153,10 +153,10 @@ impl Dialog {
     fn art_with(&self, lead: &str, sub: Option<&str>) -> El {
         let failed = matches!(self.step, Step::Failed(_));
         let art = canvas(Art { lit: self.progress(), waiting: self.step == Step::Asking, failed }).width(Length::Fill).height(150);
-        let mut c = column![art, text(lead.to_string()).size(ui::SIZE + 2.0).color(if failed { ui::ERROR } else { ui::TEXT })].spacing(10).align_x(Alignment::Center);
+        let mut c = column![art, text(lead.to_string()).size(ui::SIZE + 2.0).color(if failed { ui::error() } else { ui::text_colour() })].spacing(10).align_x(Alignment::Center);
         if let Some(s) = sub {
             let warn = self.hint.as_deref() == Some(s);
-            c = c.push(text(s.to_string()).color(if warn { ui::accent() } else { ui::DIM }).align_x(Alignment::Center));
+            c = c.push(text(s.to_string()).color(if warn { ui::accent() } else { ui::dim() }).align_x(Alignment::Center));
         }
         c.width(Length::Fill).into()
     }
@@ -167,12 +167,14 @@ fn canvas(a: Art) -> iced::widget::Canvas<Art, Message> {
 }
 
 fn styled(name: &str, m: Option<Message>, colour: Color) -> El {
-    button(text(name.to_string()).color(ui::PANEL))
+    // light mode's red is deep: white reads better on it
+    let fg = if ui::mode().is_light() && colour == ui::error() { Color::WHITE } else { ui::on_accent() };
+    button(text(name.to_string()).color(fg))
         .padding([7, 16])
         .on_press_maybe(m)
         .style(move |_, st| button::Style {
             background: Some(if matches!(st, button::Status::Hovered) { Color { a: 0.85, ..colour } } else { colour }.into()),
-            text_color: ui::PANEL,
+            text_color: fg,
             border: Border { radius: 8.0.into(), ..Default::default() },
             ..Default::default()
         })
@@ -184,7 +186,7 @@ fn primary(name: &str, m: Option<Message>) -> El {
 }
 
 fn danger(name: &str, m: Option<Message>) -> El {
-    styled(name, m, ui::ERROR)
+    styled(name, m, ui::error())
 }
 
 /// Two hands of finger buttons; added fingers are ticked and can't be picked.
@@ -195,7 +197,7 @@ fn hands(chosen: &str, enrolled: &[String]) -> El {
             let added = enrolled.iter().any(|e| e == id);
             let on = id == chosen;
             r = r.push(
-                button(column![text(label).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }), text(if added { "added" } else { "" }).size(ui::SIZE - 3.0).color(ui::DIM)].align_x(Alignment::Center).spacing(2).width(Length::Fill))
+                button(column![text(label).size(ui::SIZE - 1.0).color(if on { ui::text_colour() } else { ui::dim() }), text(if added { "added" } else { "" }).size(ui::SIZE - 3.0).color(ui::dim())].align_x(Alignment::Center).spacing(2).width(Length::Fill))
                     .width(Length::Fill)
                     .padding([8, 4])
                     .on_press_maybe((!added).then(|| m(Msg::PickFinger(id.to_string()))))
@@ -204,15 +206,15 @@ fn hands(chosen: &str, enrolled: &[String]) -> El {
                             if on {
                                 Color { a: 0.16, ..ui::accent() }
                             } else if added {
-                                ui::PANEL
+                                ui::panel()
                             } else if matches!(st, button::Status::Hovered) {
-                                ui::SURFACE2
+                                ui::surface2()
                             } else {
-                                ui::SURFACE
+                                ui::surface()
                             }
                             .into(),
                         ),
-                        border: Border { color: if on { ui::accent() } else { ui::LINE }, width: 1.0, radius: 8.0.into() },
+                        border: Border { color: if on { ui::accent() } else { ui::line() }, width: 1.0, radius: 8.0.into() },
                         ..Default::default()
                     }),
             );
@@ -248,13 +250,13 @@ impl canvas::Program<Message> for Art {
                 p.ellipse(Elliptical { center: c, radii: Vector::new(r * 0.78, r), rotation: Radians(0.0), start_angle: Radians(start), end_angle: Radians(start + sweep) });
             });
             let colour = if self.failed {
-                Color { a: 0.7, ..ui::ERROR }
+                Color { a: 0.7, ..ui::error() }
             } else if i < lit {
                 accent
             } else if self.waiting {
-                Color { a: 0.5, ..ui::DIM }
+                Color { a: 0.5, ..ui::dim() }
             } else {
-                ui::LINE
+                ui::line()
             };
             f.stroke(&path, Stroke::default().with_color(colour).with_width(3.0).with_line_cap(canvas::LineCap::Round));
         }

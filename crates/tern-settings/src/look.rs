@@ -501,12 +501,12 @@ impl Windows {
         let col = Color::from_rgba8(r, g, b, a as f32 / 255.0);
         let swatch = container(Space::new()).width(26).height(26).style(move |_| container::Style {
             background: Some(col.into()),
-            border: Border { color: ui::LINE, width: 1.0, radius: 6.0.into() },
+            border: Border { color: ui::line(), width: 1.0, radius: 6.0.into() },
             ..Default::default()
         });
-        let accent = button(text("Accent").size(ui::SIZE - 2.0).color(ui::DIM)).padding([4, 8]).on_press(m(Msg::Accent(f))).style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered) { ui::SURFACE2 } else { ui::PANEL }.into()),
-            border: Border { color: ui::LINE, width: 1.0, radius: 6.0.into() },
+        let accent = button(text("Accent").size(ui::SIZE - 2.0).color(ui::dim())).padding([4, 8]).on_press(m(Msg::Accent(f))).style(|_, st| button::Style {
+            background: Some(if matches!(st, button::Status::Hovered) { ui::surface2() } else { ui::panel() }.into()),
+            border: Border { color: ui::line(), width: 1.0, radius: 6.0.into() },
             ..Default::default()
         });
         ui::row_with(
@@ -538,7 +538,7 @@ impl Windows {
         let window = |focused: bool| -> El {
             let bar = container(row![
                 container(Space::new()).width(Length::Fill).height(6).style(|_| container::Style {
-                    background: Some(ui::LINE.into()),
+                    background: Some(ui::line().into()),
                     border: Border { radius: 3.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
@@ -548,7 +548,7 @@ impl Windows {
             let border_w = if l.border.on { l.border.width as f32 } else { 0.0 };
             let border_c = c(if focused { &l.border.active } else { &l.border.inactive });
             let inner = container(column![bar].width(Length::Fill).height(Length::Fill)).width(Length::Fill).height(Length::Fill).style(move |_| container::Style {
-                background: Some(ui::SURFACE2.into()),
+                background: Some(ui::surface2().into()),
                 border: Border { color: border_c, width: border_w, radius: radius.into() },
                 ..Default::default()
             });
@@ -571,8 +571,15 @@ impl Windows {
         container(row![window(true), window(false)].spacing(gap).height(150))
             .padding(gap.max(12.0))
             .width(Length::Fill)
-            .style(|_| container::Style { background: Some(ui::PANEL.into()), border: Border { color: ui::LINE, width: 1.0, radius: 10.0.into() }, ..Default::default() })
+            .style(|_| container::Style { background: Some(ui::panel().into()), border: Border { color: ui::line(), width: 1.0, radius: 10.0.into() }, ..Default::default() })
             .into()
+    }
+
+    /// Put a saved theme's cursor in use.
+    pub fn use_cursor(&mut self, theme: &str, size: u32) {
+        self.look.cursor_theme = theme.to_string();
+        self.look.cursor_size = size;
+        self.save();
     }
 
     /// The cursor's theme and size, for the Theme page.
@@ -603,7 +610,7 @@ impl Windows {
 
         let mut c = column![ui::section("CURSOR"), cursor].spacing(12);
         if let Some(Err(e)) = &self.status {
-            c = c.push(text(e.clone()).color(ui::ERROR));
+            c = c.push(text(e.clone()).color(ui::error()));
         }
         c.into()
     }
@@ -681,10 +688,10 @@ impl Windows {
 
         let mut body = column![].spacing(12);
         if !self.included {
-            body = body.push(text("Run tern update once so the Tern session reads these settings; until then they're saved but not used.").color(ui::ERROR));
+            body = body.push(text("Run tern update once so the Tern session reads these settings; until then they're saved but not used.").color(ui::error()));
         } else if !self.tern_session {
             body = body.push(
-                text("You're not in the Tern session: these settings are saved for it, and this session's niri isn't changed.").size(ui::SIZE - 1.0).color(ui::DIM),
+                text("You're not in the Tern session: these settings are saved for it, and this session's niri isn't changed.").size(ui::SIZE - 1.0).color(ui::dim()),
             );
         }
         body = body
@@ -702,8 +709,8 @@ impl Windows {
             .push(ui::section("APP RULES"))
             .push(self.rules.view());
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
         let where_ = if self.managed {
@@ -713,7 +720,7 @@ impl Windows {
         };
         body.push(
             row![
-                text(where_).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+                text(where_).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
                 ui::action("Use my niri config", self.managed.then(|| m(Msg::Reset))),
             ]
             .spacing(12)

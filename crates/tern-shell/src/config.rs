@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+pub use tern_common::palette::Mode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -391,6 +392,8 @@ pub struct Config {
     pub bar_width: BarWidth,
     /// Opacity of the bar's background in percent; text and icons stay solid.
     pub bar_opacity: u32,
+    /// Light, dim or dark panels, bar and settings.
+    pub mode: Mode,
     pub accent: Accent,
     /// Used when `accent` is `custom`, as `#rrggbb`.
     pub custom_accent: String,
@@ -510,6 +513,7 @@ impl Default for Config {
             bar_position: BarPosition::Bottom,
             bar_width: BarWidth::Full,
             bar_opacity: 95,
+            mode: Mode::Dark,
             accent: Accent::Amber,
             custom_accent: "#b48cf0".into(),
             icons: IconSet::Lucide,

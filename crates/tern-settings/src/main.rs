@@ -40,6 +40,7 @@ mod users;
 mod timeweather;
 mod powerpage;
 mod rules;
+mod themes;
 mod ui;
 mod unibar;
 mod wall;
@@ -145,6 +146,7 @@ pub enum Message {
     Displays(displays::Msg),
     Wall(wall::Msg),
     Bar(unibar::Msg),
+    Themes(themes::Msg),
     Look(look::Msg),
     Input(input::Msg),
     Overview(overview::Msg),
@@ -180,6 +182,7 @@ struct Settings {
     wall: wall::Wall,
     bar: unibar::UniBar,
     windows: look::Windows,
+    themes: themes::Themes,
     input: input::InputPage,
     keys: keys::Keys,
     power: powerpage::PowerPage,
@@ -223,7 +226,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
@@ -322,6 +325,14 @@ impl Settings {
                 self.bar.update(m);
                 self.bar_modified = bar_modified();
             }
+            Message::Themes(m) => {
+                let now = themes::Theme::current("", &self.bar.cfg, &self.windows.look);
+                if let Some(t) = self.themes.update(m, now) {
+                    self.bar.use_theme(&t);
+                    self.windows.use_cursor(&t.cursor_theme, t.cursor_size);
+                    self.bar_modified = bar_modified();
+                }
+            }
             Message::AppsLoaded(a) => self.apps = Some(*a),
             Message::SetApp(kind, app) => {
                 if let Some(a) = &mut self.apps {
@@ -418,7 +429,7 @@ impl Settings {
     }
 
     fn view_apps(&self) -> El {
-        let Some(a) = &self.apps else { return text("Looking for installed apps…").color(ui::DIM).into() };
+        let Some(a) = &self.apps else { return text("Looking for installed apps…").color(ui::dim()).into() };
         let mut rows = column![];
         for (i, k) in apps::KINDS.iter().enumerate() {
             if i > 0 {
@@ -428,7 +439,7 @@ impl Settings {
             let current = a.current.get(k.key).cloned().flatten();
             let key = k.key;
             let control: El = if opts.is_empty() {
-                text("None installed").color(ui::DIM).into()
+                text("None installed").color(ui::dim()).into()
             } else {
                 ui::pick(opts, current, move |app| Message::SetApp(key, app), 260.0, ui::font())
             };
@@ -458,14 +469,14 @@ impl Settings {
             body = body.push(ui::section("FILE DIALOGS")).push(ui::card(ui::choice("File dialogs", hint, names)));
         }
         match &self.apps_status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(format!("Couldn't change it: {e}")).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(format!("Couldn't change it: {e}")).color(ui::error())),
             None => {}
         }
         body.push(
             text("Defaults are saved in ~/.config/mimeapps.list, which every desktop shares. The terminal is saved in ~/.config/xdg-terminals.list.")
                 .size(ui::SIZE - 2.0)
-                .color(ui::DIM),
+                .color(ui::dim()),
         )
         .into()
     }
@@ -477,7 +488,7 @@ impl Settings {
                 .on_press(Message::Open(url.to_string()))
                 .style(|_, st| button::Style {
                     background: None,
-                    text_color: if matches!(st, button::Status::Hovered) { ui::TEXT } else { ui::accent() },
+                    text_color: if matches!(st, button::Status::Hovered) { ui::text_colour() } else { ui::accent() },
                     ..Default::default()
                 })
                 .into()
@@ -488,8 +499,8 @@ impl Settings {
                     iced::widget::image(LOGO.clone()).width(112).height(112),
                     column![
                         text("Tern").size(28).font(ui::mono()).color(ui::accent()),
-                        text("A small Wayland desktop: UniBar, its search and menus, a lock screen, wallpapers and these settings, on niri for now.").color(ui::TEXT),
-                        text(format!("tern-settings {}", env!("CARGO_PKG_VERSION"))).font(ui::mono()).size(ui::SIZE - 1.0).color(ui::DIM),
+                        text("A small Wayland desktop: UniBar, its search and menus, a lock screen, wallpapers and these settings, on niri for now.").color(ui::text_colour()),
+                        text(format!("tern-settings {}", env!("CARGO_PKG_VERSION"))).font(ui::mono()).size(ui::SIZE - 1.0).color(ui::dim()),
                     ]
                     .spacing(6)
                     .width(Length::Fill),
@@ -498,7 +509,7 @@ impl Settings {
                 .align_y(Alignment::Center)
                 .padding([16, 0])
             ),
-            text("Tern is put together from other people's work. Thank you to everyone behind these projects.").color(ui::DIM),
+            text("Tern is put together from other people's work. Thank you to everyone behind these projects.").color(ui::dim()),
         ]
         .spacing(12);
         for (heading, credits) in credits::GROUPS {
@@ -509,8 +520,8 @@ impl Settings {
                 }
                 rows = rows.push(
                     row![
-                        column![text(c.name).color(ui::TEXT), text(c.role).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
-                        column![text(c.licence).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM), link("Website".into(), c.link)]
+                        column![text(c.name).color(ui::text_colour()), text(c.role).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).width(Length::Fill),
+                        column![text(c.licence).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()), link("Website".into(), c.link)]
                             .spacing(2)
                             .align_x(Alignment::End),
                     ]
@@ -532,11 +543,11 @@ impl Settings {
             let mut list = column![].spacing(4).padding(iced::Padding { bottom: 10.0, ..Default::default() });
             for (name, version, licence, url) in credits::CRATES {
                 let name_el: El = if url.is_empty() {
-                    text(format!("{name} {version}")).size(ui::SIZE - 1.0).color(ui::TEXT).into()
+                    text(format!("{name} {version}")).size(ui::SIZE - 1.0).color(ui::text_colour()).into()
                 } else {
                     link(format!("{name} {version}"), url)
                 };
-                list = list.push(row![container(name_el).width(Length::Fill), text(*licence).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(10));
+                list = list.push(row![container(name_el).width(Length::Fill), text(*licence).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())].spacing(10));
             }
             crates = crates.push(ui::divider()).push(Space::new().height(8)).push(list);
         }
@@ -553,7 +564,7 @@ impl Settings {
         container(drawing)
             .padding([12, 16])
             .width(Length::Fill)
-            .style(|_| container::Style { background: Some(ui::SIDEBAR.into()), border: Border { color: ui::LINE, width: 1.0, radius: 12.0.into() }, ..Default::default() })
+            .style(|_| container::Style { background: Some(ui::sidebar().into()), border: Border { color: ui::line(), width: 1.0, radius: 12.0.into() }, ..Default::default() })
             .into()
     }
 
@@ -608,7 +619,7 @@ impl Settings {
     fn view(&self) -> Element<'_, Message> {
         let body: El = match self.page {
             Page::Home => home::view(&self.query, &self.system),
-            Page::Theme => column![self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
+            Page::Theme => column![self.themes.view(&themes::Theme::current("", &self.bar.cfg, &self.windows.look)), self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
             Page::System => system::view(&self.system),
             Page::Displays => self.displays.view(),
             Page::Input => self.input.view(),
@@ -628,7 +639,7 @@ impl Settings {
         let inner = if self.page == Page::Home {
             column![body].max_width(1000)
         } else {
-            let header = column![text(self.page.name()).size(22).color(ui::TEXT), text(self.page.blurb()).color(ui::DIM)].spacing(4);
+            let header = column![text(self.page.name()).size(22).color(ui::text_colour()), text(self.page.blurb()).color(ui::dim())].spacing(4);
             column![self.hero(), header, body].spacing(18).max_width(820)
         };
         let content = scrollable(container(inner).padding([24, 28]).center_x(Length::Fill))
@@ -639,22 +650,22 @@ impl Settings {
                 vertical_rail: scrollable::Rail {
                     background: None,
                     border: Border::default(),
-                    scroller: scrollable::Scroller { background: ui::LINE.into(), border: Border { radius: 3.0.into(), ..Default::default() } },
+                    scroller: scrollable::Scroller { background: ui::line().into(), border: Border { radius: 3.0.into(), ..Default::default() } },
                 },
                 horizontal_rail: scrollable::Rail {
                     background: None,
                     border: Border::default(),
-                    scroller: scrollable::Scroller { background: ui::LINE.into(), border: Border::default() },
+                    scroller: scrollable::Scroller { background: ui::line().into(), border: Border::default() },
                 },
                 gap: None,
                 auto_scroll: scrollable::AutoScroll {
-                    background: ui::SURFACE.into(),
+                    background: ui::surface().into(),
                     border: Border::default(),
                     shadow: Default::default(),
-                    icon: ui::DIM,
+                    icon: ui::dim(),
                 },
             });
-        let content = container(content).width(Length::Fill).height(Length::Fill).style(|_| container::background(ui::PANEL));
+        let content = container(content).width(Length::Fill).height(Length::Fill).style(|_| container::background(ui::panel()));
         let page: El = if self.page == Page::Home { content.into() } else { column![home::top_bar(self.page, &self.query), content].into() };
         // letting go anywhere ends a drag of UniBar's items (leaving the window too)
         let page: El = match self.users.dialog().filter(|_| self.page == Page::Users) {
@@ -748,7 +759,7 @@ fn main() -> iced::Result {
     iced::application(move || Settings::new(page, rule.clone()), Settings::update, Settings::view)
         .title("Tern Settings")
         .subscription(Settings::subscription)
-        .theme(|_: &Settings| iced::Theme::Dark)
+        .theme(|_: &Settings| if ui::mode().is_light() { iced::Theme::Light } else { iced::Theme::Dark })
         .default_font(ui::font())
         .window(iced::window::Settings {
             size: iced::Size::new(1060.0, 780.0),

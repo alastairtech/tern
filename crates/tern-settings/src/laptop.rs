@@ -235,19 +235,19 @@ impl canvas::Program<Message> for Laptop {
         let mut f = Frame::new(renderer, size);
         let line = |c: Color, w: f32| Stroke::default().with_color(c).with_width(w);
         let lit = |p: Part| *hover == Some(p);
-        let edge = |p: Part| if lit(p) { accent } else { ui::LINE };
+        let edge = |p: Part| if lit(p) { accent } else { ui::line() };
 
         // the exploded view's guides: the deck's corners dropped to the layer of parts
-        let dashed = Stroke { line_dash: LineDash { segments: &[3.0, 4.0], offset: 0 }, ..line(with_alpha(ui::DIM, 0.5), 1.0) };
+        let dashed = Stroke { line_dash: LineDash { segments: &[3.0, 4.0], offset: 0 }, ..line(with_alpha(ui::dim(), 0.5), 1.0) };
         for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
             f.stroke(&Path::line(l.at(u, v, 8.0), l.at(u, v, l.drop)), dashed);
         }
         let layer = l.quad(0.0, 0.0, 1.0, 1.0, l.drop);
-        f.fill(&layer, with_alpha(ui::SURFACE, 0.6));
+        f.fill(&layer, with_alpha(ui::surface(), 0.6));
         f.stroke(&layer, dashed);
 
         // the parts under the deck
-        let part_fill = |p: Part| if lit(p) { with_alpha(accent, 0.3) } else { ui::SURFACE2 };
+        let part_fill = |p: Part| if lit(p) { with_alpha(accent, 0.3) } else { ui::surface2() };
         let (u0, v0, u1, v1, dy) = l.part(Part::Battery);
         let battery = l.quad(u0, v0, u1, v1, dy);
         f.fill(&battery, part_fill(Part::Battery));
@@ -256,7 +256,7 @@ impl canvas::Program<Message> for Laptop {
         }
         for i in 1..4 {
             let u = u0 + (u1 - u0) * i as f32 / 4.0;
-            f.stroke(&Path::line(l.at(u, v0, dy), l.at(u, v1, dy)), line(with_alpha(ui::PANEL, 0.7), 1.0));
+            f.stroke(&Path::line(l.at(u, v0, dy), l.at(u, v1, dy)), line(with_alpha(ui::panel(), 0.7), 1.0));
         }
         f.stroke(&battery, line(edge(Part::Battery), 1.0));
 
@@ -292,11 +292,11 @@ impl canvas::Program<Message> for Laptop {
                 p.line_to(Point::new(fl.x + 4.0, fl.y + 7.0));
                 p.close();
             }),
-            ui::SIDEBAR,
+            ui::sidebar(),
         );
-        f.fill(&deck, ui::SURFACE);
-        f.stroke(&deck, line(ui::LINE, 1.0));
-        let keys = if lit(Part::Input) { with_alpha(accent, 0.45) } else { ui::SURFACE2 };
+        f.fill(&deck, ui::surface());
+        f.stroke(&deck, line(ui::line(), 1.0));
+        let keys = if lit(Part::Input) { with_alpha(accent, 0.45) } else { ui::surface2() };
         let (rows, cols) = (5, 14);
         for r in 0..rows {
             for c in 0..cols {
@@ -313,16 +313,16 @@ impl canvas::Program<Message> for Laptop {
             }
         }
         let pad = l.quad(0.37, 0.66, 0.63, 0.94, 0.0);
-        f.fill(&pad, if lit(Part::Input) { with_alpha(accent, 0.3) } else { ui::SURFACE2 });
+        f.fill(&pad, if lit(Part::Input) { with_alpha(accent, 0.3) } else { ui::surface2() });
         f.stroke(&pad, line(edge(Part::Input), 1.0));
 
         // the lid: a bezel, and on the screen Tern itself (tiled windows over UniBar)
         let s = l.screen;
         let lid = Path::rounded_rectangle(s.position(), s.size(), 8.0.into());
-        f.fill(&lid, ui::SIDEBAR);
+        f.fill(&lid, ui::sidebar());
         f.stroke(&lid, line(edge(Part::Display), if lit(Part::Display) { 2.0 } else { 1.0 }));
         let glass = Rectangle { x: s.x + 8.0, y: s.y + 8.0, width: s.width - 16.0, height: s.height - 14.0 };
-        f.fill_rectangle(glass.position(), glass.size(), ui::PANEL);
+        f.fill_rectangle(glass.position(), glass.size(), ui::panel());
         let bar_h = 7.0;
         let gap = 4.0;
         let area = Rectangle { x: glass.x + gap, y: glass.y + gap, width: glass.width - gap * 2.0, height: glass.height - bar_h - gap * 3.0 };
@@ -334,12 +334,12 @@ impl canvas::Program<Message> for Laptop {
         ];
         for (i, t) in tiles.iter().enumerate() {
             let tile = Path::rounded_rectangle(t.position(), t.size(), 3.0.into());
-            f.fill(&tile, if i == 0 { with_alpha(accent, if lit(Part::Display) { 0.3 } else { 0.16 }) } else { ui::SURFACE });
-            f.stroke(&tile, line(if i == 0 { with_alpha(accent, 0.8) } else { ui::LINE }, 1.0));
+            f.fill(&tile, if i == 0 { with_alpha(accent, if lit(Part::Display) { 0.3 } else { 0.16 }) } else { ui::surface() });
+            f.stroke(&tile, line(if i == 0 { with_alpha(accent, 0.8) } else { ui::line() }, 1.0));
         }
-        f.fill_rectangle(Point::new(glass.x, glass.y + glass.height - bar_h - gap), Size::new(glass.width, bar_h + gap), ui::SURFACE);
+        f.fill_rectangle(Point::new(glass.x, glass.y + glass.height - bar_h - gap), Size::new(glass.width, bar_h + gap), ui::surface());
         for i in 0..4 {
-            f.fill_rectangle(Point::new(glass.x + 6.0 + i as f32 * 6.0, glass.y + glass.height - bar_h / 2.0 - gap / 2.0 - 1.5), Size::new(3.0, 3.0), if i == 0 { accent } else { ui::DIM });
+            f.fill_rectangle(Point::new(glass.x + 6.0 + i as f32 * 6.0, glass.y + glass.height - bar_h / 2.0 - gap / 2.0 - 1.5), Size::new(3.0, 3.0), if i == 0 { accent } else { ui::dim() });
         }
 
         // the callouts
@@ -353,7 +353,7 @@ impl canvas::Program<Message> for Laptop {
                 Part::Storage => (part.title(), &self.spec.storage.0, &self.spec.storage.1),
             };
             let on = lit(part);
-            let colour = if on { accent } else { with_alpha(ui::DIM, 0.8) };
+            let colour = if on { accent } else { with_alpha(ui::dim(), 0.8) };
             let a = l.anchor(part);
             let y = l.label_y(part) + 6.0;
             let (elbow, end) = if part.left() { (Point::new(l.left_edge + 8.0, y), Point::new(l.left_edge - 4.0, y)) } else { (Point::new(l.right_edge - 8.0, y), Point::new(l.right_edge + 4.0, y)) };
@@ -379,10 +379,10 @@ impl canvas::Program<Message> for Laptop {
                 align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
             };
-            f.fill_text(words(title.to_string(), 0.0, ui::SIZE - 3.0, if on { accent } else { ui::DIM }, ui::mono()));
-            f.fill_text(words(fit(value, room), 16.0, ui::SIZE, ui::TEXT, ui::font()));
+            f.fill_text(words(title.to_string(), 0.0, ui::SIZE - 3.0, if on { accent } else { ui::dim() }, ui::mono()));
+            f.fill_text(words(fit(value, room), 16.0, ui::SIZE, ui::text_colour(), ui::font()));
             if !detail.is_empty() {
-                f.fill_text(words(fit(detail, room), 32.0, ui::SIZE - 2.0, ui::DIM, ui::font()));
+                f.fill_text(words(fit(detail, room), 32.0, ui::SIZE - 2.0, ui::dim(), ui::font()));
             }
         }
         vec![f.into_geometry()]

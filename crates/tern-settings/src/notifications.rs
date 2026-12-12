@@ -106,7 +106,7 @@ pub fn view(c: &Config) -> El {
         ui::choice("Position", "", NotifyPosition::ALL.iter().map(|p| (p.name(), c.notify_position == *p, m(Msg::Position(*p)))).collect()),
         ui::divider(),
         ui::slider_row("Show for", c.notify_seconds, 2.0..=30.0, " s", |x| m(Msg::Seconds(x)), m(Msg::Save)),
-        text("Unless the app asks for another time. Pointing at one keeps it.").size(ui::SIZE - 2.0).color(ui::DIM),
+        text("Unless the app asks for another time. Pointing at one keeps it.").size(ui::SIZE - 2.0).color(ui::dim()),
         ui::divider(),
         ui::slider_row("At most", c.notify_max, 1.0..=8.0, " at once", |x| m(Msg::Max(x)), m(Msg::Save)),
         ui::divider(),
@@ -117,7 +117,7 @@ pub fn view(c: &Config) -> El {
 
     let apps = known_apps();
     let apps_card: El = if apps.is_empty() {
-        ui::card(text("Apps appear here once they send a notification.").color(ui::DIM))
+        ui::card(text("Apps appear here once they send a notification.").color(ui::dim()))
     } else {
         let mut col = column![];
         for (i, app) in apps.iter().enumerate() {
@@ -157,7 +157,7 @@ pub fn view(c: &Config) -> El {
         ui::section("VOLUME AND BRIGHTNESS"),
         osd,
         row![
-            text("Saved in UniBar's settings; tern-shell uses them straight away.").size(ui::SIZE - 2.0).color(ui::DIM).width(Length::Fill),
+            text("Saved in UniBar's settings; tern-shell uses them straight away.").size(ui::SIZE - 2.0).color(ui::dim()).width(Length::Fill),
             ui::action("Reset", Some(m(Msg::Reset))),
         ]
         .align_y(Alignment::Center),

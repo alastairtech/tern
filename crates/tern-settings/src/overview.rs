@@ -160,13 +160,13 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
 /// The side panel's cards, dragged into order, each shown or hidden.
 fn cards(c: &Config, st: &State) -> El {
     let drag = st.drag;
-    let mut rows = column![text("Drag to reorder. Hidden cards are left out of the panel.").size(ui::SIZE - 2.0).color(ui::DIM)]
+    let mut rows = column![text("Drag to reorder. Hidden cards are left out of the panel.").size(ui::SIZE - 2.0).color(ui::dim())]
         .padding(iced::Padding { top: 10.0, bottom: 6.0, ..Default::default() });
     for (i, it) in c.cards().into_iter().enumerate() {
         let card = it.card;
         let held = drag == Some(card);
         let on = it.show;
-        let pill = button(text(if on { "Shown" } else { "Hidden" }).size(ui::SIZE - 1.0).color(if on { ui::TEXT } else { ui::DIM }))
+        let pill = button(text(if on { "Shown" } else { "Hidden" }).size(ui::SIZE - 1.0).color(if on { ui::text_colour() } else { ui::dim() }))
             .padding([3, 10])
             .on_press(m(Msg::CardShow(card, !on)))
             .style(move |_, st| button::Style {
@@ -174,18 +174,18 @@ fn cards(c: &Config, st: &State) -> El {
                     if on {
                         Color { a: 0.14, ..ui::accent() }
                     } else if matches!(st, button::Status::Hovered) {
-                        ui::SURFACE2
+                        ui::surface2()
                     } else {
-                        ui::PANEL
+                        ui::panel()
                     }
                     .into(),
                 ),
-                border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::LINE }, width: 1.0, radius: 6.0.into() },
+                border: Border { color: if on { Color { a: 0.6, ..ui::accent() } } else { ui::line() }, width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
         let mut line = row![
-            text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::DIM }).width(18),
-            column![text(card.name()).color(if on { ui::TEXT } else { ui::DIM }), text(card.about()).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).width(Length::Fill),
+            text("≡").size(ui::SIZE + 4.0).color(if held { ui::accent() } else { ui::dim() }).width(18),
+            column![text(card.name()).color(if on { ui::text_colour() } else { ui::dim() }), text(card.about()).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).width(Length::Fill),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -195,21 +195,21 @@ fn cards(c: &Config, st: &State) -> El {
             let cog = svg(svg::Handle::from_memory(crate::icons::of(c.icons).settings))
                 .width(16)
                 .height(16)
-                .style(move |_, s| svg::Style { color: Some(if open || matches!(s, svg::Status::Hovered) { ui::TEXT } else { ui::DIM }) });
+                .style(move |_, s| svg::Style { color: Some(if open || matches!(s, svg::Status::Hovered) { ui::text_colour() } else { ui::dim() }) });
             line = line.push(
                 button(cog)
                     .padding(6)
                     .on_press(m(Msg::CardSettings(card)))
                     .style(move |_, s| button::Style {
-                        background: (open || matches!(s, button::Status::Hovered)).then(|| ui::SURFACE2.into()),
-                        border: Border { color: if open { ui::LINE } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
+                        background: (open || matches!(s, button::Status::Hovered)).then(|| ui::surface2().into()),
+                        border: Border { color: if open { ui::line() } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
                         ..Default::default()
                     }),
             );
         }
         let line = line.push(pill);
         let line = container(line).width(Length::Fill).style(move |_| container::Style {
-            background: held.then(|| ui::SURFACE2.into()),
+            background: held.then(|| ui::surface2().into()),
             border: Border { color: if held { ui::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
             ..Default::default()
         });
@@ -301,17 +301,17 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         ui::slider_row("Side panel opacity", c.switcher_panel_opacity, 0.0..=100.0, " %", |x| m(Msg::PanelOpacity(x)), m(Msg::Save)),
         text("The panel with notifications, what's playing and quick settings. Lower lets the background show through; its cards stay solid")
             .size(ui::SIZE - 2.0)
-            .color(ui::DIM),
+            .color(ui::dim()),
         ui::divider(),
         ui::slider_row("Window card shading", c.switcher_card_opacity, 0.0..=100.0, " %", |x| m(Msg::CardOpacity(x)), m(Msg::Save)),
         text("How strongly each window's card is shaded in your accent colour, behind its name and title. Higher reads better over a busy background; the selected card is a little stronger")
             .size(ui::SIZE - 2.0)
-            .color(ui::DIM),
+            .color(ui::dim()),
         ui::divider(),
         ui::slider_row("Open and close animation", c.switcher_anim_ms, 0.0..=600.0, " ms", |x| m(Msg::Anim(x)), m(Msg::Save)),
         text("Windows zoom from where they are on the screen into the grid, and back to their place when it closes; the side panel slides in from the right. 0 turns it off")
             .size(ui::SIZE - 2.0)
-            .color(ui::DIM),
+            .color(ui::dim()),
     ]);
     let closing = ui::card(column![ui::toggle_row(
         "Super+Q closes the selected window",
@@ -335,7 +335,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         let mut col = column![
             ui::section("SUPER"),
             tap,
-            text("Super+Tab: a plain switcher. Hold Super, press Tab to move through windows, and let go to switch.").size(ui::SIZE - 1.0).color(ui::DIM),
+            text("Super+Tab: a plain switcher. Hold Super, press Tab to move through windows, and let go to switch.").size(ui::SIZE - 1.0).color(ui::dim()),
             ui::section("BACKGROUND"),
             look,
             ui::section("MONITORS"),
@@ -349,7 +349,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         ]
         .spacing(12);
         if let Some(Err(e)) = status {
-            col = col.push(text(e.clone()).color(ui::ERROR));
+            col = col.push(text(e.clone()).color(ui::error()));
         }
         return col.push(footer()).into();
     }
@@ -362,7 +362,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         card = card
             .push(ui::divider())
             .push(ui::slider_row("Hold to switch", c.switcher_hold_ms, 0.0..=5000.0, " ms", |x| m(Msg::Hold(x)), m(Msg::Save)))
-            .push(text(hold_hint).size(ui::SIZE - 2.0).color(ui::DIM))
+            .push(text(hold_hint).size(ui::SIZE - 2.0).color(ui::dim()))
             .push(ui::divider())
             .push(ui::toggle_row(
                 "Switch after cycling",
@@ -381,7 +381,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         tap,
         ui::section("SUPER+TAB"),
         ui::card(card),
-        text(mode).size(ui::SIZE - 1.0).color(ui::DIM),
+        text(mode).size(ui::SIZE - 1.0).color(ui::dim()),
         ui::section("BACKGROUND"),
         look,
         ui::section("MONITORS"),
@@ -395,14 +395,14 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
     ]
     .spacing(12);
     if let Some(Err(e)) = status {
-        col = col.push(text(e.clone()).color(ui::ERROR));
+        col = col.push(text(e.clone()).color(ui::error()));
     }
     col.push(footer()).into()
 }
 
 fn footer() -> El {
     iced::widget::row![
-            text(format!("Saved in {} with UniBar's settings", crate::config::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM).width(iced::Length::Fill),
+            text(format!("Saved in {} with UniBar's settings", crate::config::path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()).width(iced::Length::Fill),
             ui::action("Reset", Some(m(Msg::Reset))),
         ]
         .spacing(12)

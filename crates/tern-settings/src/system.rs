@@ -139,34 +139,34 @@ fn uptime(s: u64) -> String {
 
 /// A tile: a heading, a value, a detail line, and a bar when there's a share to show.
 fn tile(title: &str, value: String, detail: String, share: Option<f32>) -> El {
-    let mut c = column![text(title.to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM), text(value).size(ui::SIZE + 2.0).color(ui::TEXT)].spacing(4);
+    let mut c = column![text(title.to_string()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()), text(value).size(ui::SIZE + 2.0).color(ui::text_colour())].spacing(4);
     if !detail.is_empty() {
-        c = c.push(text(detail).size(ui::SIZE - 1.0).color(ui::DIM));
+        c = c.push(text(detail).size(ui::SIZE - 1.0).color(ui::dim()));
     }
     if let Some(f) = share {
         let warn = f > 0.9;
         c = c.push(progress_bar(0.0..=1.0, f).girth(5).style(move |_| progress_bar::Style {
-            background: ui::LINE.into(),
-            bar: if warn { ui::ERROR } else { ui::accent() }.into(),
+            background: ui::line().into(),
+            bar: if warn { ui::error() } else { ui::accent() }.into(),
             border: Border { radius: 3.0.into(), ..Default::default() },
         }));
     }
     container(c)
         .padding(14)
         .width(Length::FillPortion(1))
-        .style(|_| container::Style { background: Some(ui::SURFACE.into()), border: Border { color: ui::LINE, width: 1.0, radius: 10.0.into() }, ..Default::default() })
+        .style(|_| container::Style { background: Some(ui::surface().into()), border: Border { color: ui::line(), width: 1.0, radius: 10.0.into() }, ..Default::default() })
         .into()
 }
 
 pub fn view(info: &Option<Info>) -> El {
-    let Some(i) = info else { return text("Reading this computer…").color(ui::DIM).into() };
+    let Some(i) = info else { return text("Reading this computer…").color(ui::dim()).into() };
     let hero = ui::card(
         row![
             iced::widget::image(crate::LOGO.clone()).width(96).height(96),
             column![
-                text(if i.host.is_empty() { "This computer".to_string() } else { i.host.clone() }).size(26).color(ui::TEXT),
+                text(if i.host.is_empty() { "This computer".to_string() } else { i.host.clone() }).size(26).color(ui::text_colour()),
                 text(if i.device.is_empty() { i.os.clone() } else { format!("{} · {}", i.device, i.os) }).color(ui::accent()),
-                text(format!("Tern {} on {}", env!("CARGO_PKG_VERSION"), if i.niri.is_empty() { "niri" } else { &i.niri })).size(ui::SIZE - 1.0).color(ui::DIM),
+                text(format!("Tern {} on {}", env!("CARGO_PKG_VERSION"), if i.niri.is_empty() { "niri" } else { &i.niri })).size(ui::SIZE - 1.0).color(ui::dim()),
             ]
             .spacing(5)
             .width(Length::Fill),

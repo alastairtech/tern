@@ -50,7 +50,7 @@ pub const PAGES: &[Page] = &[
     Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate and scale", short: "Layout, resolution, scale", keys: "monitors screens" },
     Page { arg: "input", name: "Keyboard & mouse", group: Hardware, blurb: "Keyboard layout and repeat, the mouse and the touchpad", short: "Keyboard, mouse, touchpad", keys: "input keyboard mouse touchpad trackpad pointer" },
     Page { arg: "power", name: "Power", group: Hardware, blurb: "Idle, sleep, battery and power profiles", short: "Idle, sleep and battery", keys: "battery sleep suspend idle" },
-    Page { arg: "theme", name: "Theme", group: Appearance, blurb: "Accent colour, icons, fonts and the cursor", short: "Accent, icons, fonts", keys: "colour color accent look icons fonts cursor" },
+    Page { arg: "theme", name: "Theme", group: Appearance, blurb: "Light or dark, accent colour, icons, fonts and the cursor, and saved themes", short: "Mode, accent, icons", keys: "colour color accent look icons fonts cursor dark light dim mode themes" },
     Page { arg: "wallpaper", name: "Wallpaper", group: Appearance, blurb: "The desktop and lock screen backgrounds", short: "Desktop and lock screen", keys: "background lock screen picture" },
     Page { arg: "unibar", name: "UniBar", group: Appearance, blurb: "The bar, its items, clock and search", short: "Bar items, clock, search", keys: "bar panel taskbar" },
     Page { arg: "windows", name: "Windows", group: Appearance, blurb: "Borders, gaps, shadows and app rules", short: "Borders, gaps, app rules", keys: "niri tiling" },
@@ -103,6 +103,8 @@ pub const SETTINGS: &[Setting] = &[
     // Theme
     s("theme", "Accent colour", "Accent colour", "color highlight theme"),
     s("theme", "Accent colour", "Custom colour", "hex accent"),
+    s("theme", "Saved themes", "Saved themes", "save switch back preset theme"),
+    s("theme", "Mode", "Light, dim or dark", "dark mode light mode night appearance"),
     s("theme", "Icons", "Icon set", "lucide tabler phosphor material fluent mdi iconoir"),
     s("theme", "Fonts", "Text font", "typeface"),
     s("theme", "Fonts", "Numbers font", "monospace mono typeface"),

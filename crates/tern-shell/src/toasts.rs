@@ -54,13 +54,13 @@ fn action_row<'a>(id: u32, actions: Vec<&(String, String)>) -> Element<'a, Messa
     let mut r = row![].spacing(6);
     for (k, label) in actions.into_iter().take(3) {
         r = r.push(
-            button(text(label.clone()).size(theme::SIZE - 1.0).color(theme::TEXT).center().width(Length::Fill))
+            button(text(label.clone()).size(theme::SIZE - 1.0).color(theme::text()).center().width(Length::Fill))
                 .width(Length::FillPortion(1))
                 .padding([5, 8])
                 .on_press(Message::ToastAction(id, k.clone()))
                 .style(|_, st| button::Style {
-                    background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { theme::SURFACE }.into()),
-                    border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+                    background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                     ..Default::default()
                 }),
         );
@@ -71,7 +71,7 @@ fn action_row<'a>(id: u32, actions: Vec<&(String, String)>) -> Element<'a, Messa
 /// A small borderless button that shows when hovered.
 fn hover_btn(_: &iced::Theme, st: button::Status) -> button::Style {
     button::Style {
-        background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+        background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
         border: Border { radius: 4.0.into(), ..Default::default() },
         ..Default::default()
     }
@@ -79,7 +79,7 @@ fn hover_btn(_: &iced::Theme, st: button::Status) -> button::Style {
 
 /// A 1 px line between rows in a card.
 fn rule<'a>() -> Element<'a, Message> {
-    container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style { background: Some(theme::CARD_LINE.into()), ..Default::default() }).into()
+    container(Space::new().width(Length::Fill).height(1)).style(|_| container::Style { background: Some(theme::card_line().into()), ..Default::default() }).into()
 }
 
 /// A notification's picture at `size`.
@@ -281,20 +281,20 @@ impl Shell {
 
     fn toast_card<'a>(&self, n: &'a Note) -> Element<'a, Message> {
         let critical = n.urgency >= 2;
-        let close = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::ToastClose(n.id)).style(|_, st| button::Style {
-            background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+        let close = button(text("✕").size(theme::SIZE - 1.0).color(theme::dim())).padding([0, 6]).on_press(Message::ToastClose(n.id)).style(|_, st| button::Style {
+            background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
             border: Border { radius: 4.0.into(), ..Default::default() },
             ..Default::default()
         });
         let head = row![
-            text(format!("{} · {}", if n.app.is_empty() { "Notification" } else { &n.app }, n.time.format("%H:%M"))).size(theme::SIZE - 2.0).color(theme::DIM).width(Length::Fill),
+            text(format!("{} · {}", if n.app.is_empty() { "Notification" } else { &n.app }, n.time.format("%H:%M"))).size(theme::SIZE - 2.0).color(theme::dim()).width(Length::Fill),
             close,
         ]
         .align_y(Alignment::Center);
         let words = column![
             head,
-            text(n.summary.clone()).size(theme::SIZE + 1.0).color(theme::TEXT),
-            container(text(n.body.clone()).size(theme::SIZE - 1.0).color(theme::DIM)).height(34).clip(true),
+            text(n.summary.clone()).size(theme::SIZE + 1.0).color(theme::text()),
+            container(text(n.body.clone()).size(theme::SIZE - 1.0).color(theme::dim())).height(34).clip(true),
         ]
         .spacing(2)
         .width(Length::Fill);
@@ -303,9 +303,9 @@ impl Shell {
         if !actions.is_empty() {
             body = body.push(action_row(n.id, actions));
         }
-        let border = if critical { theme::ERROR } else { theme::LINE };
+        let border = if critical { theme::error() } else { theme::line() };
         let card = container(body).padding([10, 12]).width(Length::Fill).height(toast_height(n) as f32).style(move |_| container::Style {
-            background: Some(Color { a: 0.97, ..theme::PANEL }.into()),
+            background: Some(Color { a: 0.97, ..theme::panel() }.into()),
             border: Border { color: border, width: 1.0, radius: 10.0.into() },
             ..Default::default()
         });
@@ -322,16 +322,16 @@ impl Shell {
         // muted shows the level it will come back to, greyed
         let muted = o.muted;
         let track = progress_bar(0.0..=100.0, o.value.min(100) as f32).girth(6).length(Length::Fill).style(move |_| progress_bar::Style {
-            background: theme::SURFACE2.into(),
-            bar: if muted { theme::DIM } else { theme::accent() }.into(),
+            background: theme::surface2().into(),
+            bar: if muted { theme::dim() } else { theme::accent() }.into(),
             border: Border { radius: 3.0.into(), ..Default::default() },
         });
         let label = if o.muted { "Muted".to_string() } else { format!("{}%", o.value) };
         container(
             row![
-                svg(svg::Handle::from_memory(glyph)).width(20).height(20).style(move |_, _| svg::Style { color: Some(if o.muted { theme::DIM } else { theme::accent() }) }),
+                svg(svg::Handle::from_memory(glyph)).width(20).height(20).style(move |_, _| svg::Style { color: Some(if o.muted { theme::dim() } else { theme::accent() }) }),
                 track,
-                text(label).font(theme::mono()).size(theme::SIZE).color(theme::TEXT).width(52),
+                text(label).font(theme::mono()).size(theme::SIZE).color(theme::text()).width(52),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -340,8 +340,8 @@ impl Shell {
         .center_y(Length::Fill)
         .width(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Color { a: 0.95, ..theme::PANEL }.into()),
-            border: Border { color: theme::LINE, width: 1.0, radius: (OSD_H as f32 / 2.0).into() },
+            background: Some(Color { a: 0.95, ..theme::panel() }.into()),
+            border: Border { color: theme::line(), width: 1.0, radius: (OSD_H as f32 / 2.0).into() },
             ..Default::default()
         })
         .into()
@@ -351,16 +351,16 @@ impl Shell {
     /// or one app's list.
     pub(crate) fn notes_panel(&self) -> Element<'_, Message> {
         if self.notes.is_empty() {
-            return text("No notifications").color(theme::DIM).into();
+            return text("No notifications").color(theme::dim()).into();
         }
         let groups = group_notes(&self.notes);
         // one app's list
         if let Some(g) = self.notes_group.as_ref().and_then(|k| groups.iter().find(|g| &g.key == k)) {
             let back = button(
                 row![
-                    text("‹").size(theme::SIZE + 2.0).color(theme::DIM),
+                    text("‹").size(theme::SIZE + 2.0).color(theme::dim()),
                     container(self.group_icon(g, 20.0)).center_x(20).center_y(20),
-                    text(format!("{} · {}", g.name, g.notes.len())).color(theme::TEXT),
+                    text(format!("{} · {}", g.name, g.notes.len())).color(theme::text()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -368,9 +368,9 @@ impl Shell {
             .padding([2, 6])
             .on_press(Message::NotesOpenGroup(None))
             .style(hover_btn);
-            let clear = button(text("Clear").size(theme::SIZE - 2.0).color(theme::DIM)).padding([2, 8]).on_press(Message::NotesClearGroup(g.key.clone())).style(|_, st| button::Style {
-                background: Some(if matches!(st, button::Status::Hovered) { theme::SURFACE2 } else { Color::TRANSPARENT }.into()),
-                border: Border { color: theme::LINE, width: 1.0, radius: 6.0.into() },
+            let clear = button(text("Clear").size(theme::SIZE - 2.0).color(theme::dim())).padding([2, 8]).on_press(Message::NotesClearGroup(g.key.clone())).style(|_, st| button::Style {
+                background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { Color::TRANSPARENT }.into()),
+                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
                 ..Default::default()
             });
             let mut col = column![row![back, Space::new().width(Length::Fill), clear].align_y(Alignment::Center)].spacing(4);
@@ -386,19 +386,19 @@ impl Shell {
             let mut rows = column![rule()];
             for g in &groups {
                 let icon = self.group_icon(g, 20.0);
-                let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NotesClearGroup(g.key.clone())).style(hover_btn);
+                let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::dim())).padding([0, 6]).on_press(Message::NotesClearGroup(g.key.clone())).style(hover_btn);
                 let line = row![
                     container(icon).center_x(20).center_y(20),
-                    text(g.name).color(theme::TEXT).width(Length::Fill),
-                    text(g.notes.len().to_string()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::DIM),
+                    text(g.name).color(theme::text()).width(Length::Fill),
+                    text(g.notes.len().to_string()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()),
                     x,
-                    text("›").size(theme::SIZE).color(theme::DIM),
+                    text("›").size(theme::SIZE).color(theme::dim()),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center);
                 // the ✕ takes its own press, so it doesn't open the group too
                 rows = rows.push(button(line).width(Length::Fill).padding([8, 4]).on_press(Message::NotesOpenGroup(Some(g.key.clone()))).style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::SURFACE2.into()),
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
                     border: Border { radius: 8.0.into(), ..Default::default() },
                     ..Default::default()
                 }));
@@ -414,7 +414,7 @@ impl Shell {
             Some(n) => note_icon(&n.icon, size),
             None => {
                 let bell = crate::icons::of(self.config.icons).bell;
-                svg(svg::Handle::from_memory(bell)).width(size * 0.8).height(size * 0.8).style(|_, _| svg::Style { color: Some(theme::DIM) }).into()
+                svg(svg::Handle::from_memory(bell)).width(size * 0.8).height(size * 0.8).style(|_, _| svg::Style { color: Some(theme::dim()) }).into()
             }
         }
     }
@@ -422,20 +422,20 @@ impl Shell {
     /// One notification in full: icon, app and time (or just the time), summary, body, actions;
     /// clicking it opens it. With no icon of its own it shows its app's.
     fn note_full<'a>(&self, n: &'a Note, show_app: bool, group: Option<&NoteGroup<'a>>) -> Element<'a, Message> {
-        let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::DIM)).padding([0, 6]).on_press(Message::NoteRemove(n.id)).style(hover_btn);
+        let x = button(text("✕").size(theme::SIZE - 1.0).color(theme::dim())).padding([0, 6]).on_press(Message::NoteRemove(n.id)).style(hover_btn);
         let time = n.time.format("%H:%M");
         let (head, title) = if show_app {
             (format!("{} · {time}", if n.app.trim().is_empty() { "Notification" } else { n.app.trim() }), Some(n.summary.clone()))
         } else {
             (format!("{} · {time}", n.summary), None)
         };
-        let head_text = if show_app { text(head).size(theme::SIZE - 2.0).color(theme::DIM) } else { text(head).color(theme::TEXT) };
+        let head_text = if show_app { text(head).size(theme::SIZE - 2.0).color(theme::dim()) } else { text(head).color(theme::text()) };
         let mut words = column![row![head_text.width(Length::Fill), x].align_y(Alignment::Center)].spacing(2).width(Length::Fill);
         if let Some(t) = title {
-            words = words.push(text(t).color(theme::TEXT));
+            words = words.push(text(t).color(theme::text()));
         }
         if !n.body.trim().is_empty() {
-            words = words.push(container(text(n.body.trim().to_string()).size(theme::SIZE - 1.0).color(theme::DIM)).max_height(BODY_LINES * (theme::SIZE - 1.0) * 1.3).clip(true));
+            words = words.push(container(text(n.body.trim().to_string()).size(theme::SIZE - 1.0).color(theme::dim())).max_height(BODY_LINES * (theme::SIZE - 1.0) * 1.3).clip(true));
         }
         let actions: Vec<&(String, String)> = n.actions.iter().filter(|(k, _)| k != "default").collect();
         if !actions.is_empty() {

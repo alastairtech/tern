@@ -8,14 +8,43 @@ use crate::Message;
 const fn rgb(hex: u32) -> Color {
     Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
-pub const PANEL: Color = rgb(0x0d1117);
-pub const SIDEBAR: Color = rgb(0x111720);
-pub const SURFACE: Color = rgb(0x1b222c);
-pub const SURFACE2: Color = rgb(0x232c38);
-pub const LINE: Color = rgb(0x2e3947);
-pub const TEXT: Color = rgb(0xc9d2de);
-pub const DIM: Color = rgb(0x6f7d8f);
-pub const ERROR: Color = rgb(0xe86868);
+static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+fn p() -> &'static tern_common::palette::Palette {
+    mode().palette()
+}
+/// Light, dim or dark, from UniBar's settings.
+pub fn mode() -> crate::config::Mode {
+    crate::config::Mode::from_u8(MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+pub fn panel() -> Color {
+    rgb(p().panel)
+}
+pub fn sidebar() -> Color {
+    rgb(p().sidebar)
+}
+pub fn surface() -> Color {
+    rgb(p().surface)
+}
+pub fn surface2() -> Color {
+    rgb(p().surface2)
+}
+pub fn line() -> Color {
+    rgb(p().line)
+}
+pub fn text_colour() -> Color {
+    rgb(p().text)
+}
+/// Hints and quieter text.
+pub fn dim() -> Color {
+    rgb(p().faint)
+}
+/// Text and icons on the accent colour: dark in every mode, as the accents are all bright.
+pub fn on_accent() -> Color {
+    rgb(tern_common::palette::DARK.panel)
+}
+pub fn error() -> Color {
+    rgb(p().error)
+}
 pub const SIZE: f32 = 13.0;
 
 static ACCENT_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xf0a64a);
@@ -34,6 +63,7 @@ pub fn mono() -> Font {
 /// Take the accent colour and fonts from UniBar's settings.
 pub fn apply(cfg: &crate::config::Config) {
     ACCENT_RGB.store(cfg.accent_rgb(), std::sync::atomic::Ordering::Relaxed);
+    MODE.store(cfg.mode.to_u8(), std::sync::atomic::Ordering::Relaxed);
     *FONTS.write().unwrap() = (crate::fonts::font(&cfg.font, Font::DEFAULT), crate::fonts::font(&cfg.mono_font, Font::MONOSPACE));
 }
 
@@ -45,25 +75,25 @@ pub type El = Element<'static, Message>;
 
 /// A small grey heading above a card.
 pub fn section(title: &str) -> El {
-    text(title.to_string()).font(mono()).size(SIZE - 2.0).color(DIM).into()
+    text(title.to_string()).font(mono()).size(SIZE - 2.0).color(dim()).into()
 }
 
 pub fn card(content: impl Into<El>) -> El {
     container(content.into())
         .padding([4, 16])
         .width(Length::Fill)
-        .style(|_| container::Style { background: Some(SURFACE.into()), border: Border { color: LINE, width: 1.0, radius: 10.0.into() }, ..Default::default() })
+        .style(|_| container::Style { background: Some(surface().into()), border: Border { color: line(), width: 1.0, radius: 10.0.into() }, ..Default::default() })
         .into()
 }
 
 pub fn divider() -> El {
-    container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(LINE)).into()
+    container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(line())).into()
 }
 
 fn label(title: &str, hint: &str) -> El {
-    let mut c = column![text(title.to_string()).color(TEXT)].spacing(2).width(Length::Fill);
+    let mut c = column![text(title.to_string()).color(text_colour())].spacing(2).width(Length::Fill);
     if !hint.is_empty() {
-        c = c.push(text(hint.to_string()).size(SIZE - 2.0).color(DIM));
+        c = c.push(text(hint.to_string()).size(SIZE - 2.0).color(dim()));
     }
     c.into()
 }
@@ -80,10 +110,10 @@ pub fn toggle_row(title: &str, hint: &str, on: bool, f: impl Fn(bool) -> Message
         toggler(on).on_toggle(f).size(20.0).style(|_, st| {
             let on = matches!(st, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true });
             toggler::Style {
-                background: if on { accent() } else { LINE }.into(),
+                background: if on { accent() } else { line() }.into(),
                 background_border_width: 0.0,
                 background_border_color: Color::TRANSPARENT,
-                foreground: if on { PANEL } else { DIM }.into(),
+                foreground: if on { panel() } else { dim() }.into(),
                 foreground_border_width: 0.0,
                 foreground_border_color: Color::TRANSPARENT,
                 text_color: None,
@@ -104,12 +134,12 @@ pub fn slider_row(
     done: Message,
 ) -> El {
     row![
-        text(title.to_string()).color(TEXT).width(Length::FillPortion(2)),
+        text(title.to_string()).color(text_colour()).width(Length::FillPortion(2)),
         slider(range, value as f32, f).step(1.0_f32).on_release(done).width(Length::FillPortion(3)).style(|_, _| slider::Style {
-            rail: slider::Rail { backgrounds: (accent().into(), LINE.into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
-            handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: accent().into(), border_width: 2.0, border_color: SURFACE },
+            rail: slider::Rail { backgrounds: (accent().into(), line().into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
+            handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: accent().into(), border_width: 2.0, border_color: surface() },
         }),
-        text(format!("{value}{unit}")).font(mono()).color(DIM).width(64).align_x(iced::alignment::Horizontal::Right),
+        text(format!("{value}{unit}")).font(mono()).color(dim()).width(64).align_x(iced::alignment::Horizontal::Right),
     ]
     .spacing(14)
     .align_y(Alignment::Center)
@@ -119,7 +149,7 @@ pub fn slider_row(
 
 /// A tinted button: the chosen one of a set, or a plain one.
 pub fn chip(name: impl Into<String>, chosen: bool, m: Message) -> El {
-    button(text(name.into()).color(if chosen { TEXT } else { DIM }))
+    button(text(name.into()).color(if chosen { text_colour() } else { dim() }))
         .padding([6, 14])
         .on_press(m)
         .style(move |_, st| button::Style {
@@ -127,13 +157,13 @@ pub fn chip(name: impl Into<String>, chosen: bool, m: Message) -> El {
                 if chosen {
                     Color { a: 0.14, ..accent() }
                 } else if matches!(st, button::Status::Hovered) {
-                    SURFACE2
+                    surface2()
                 } else {
-                    PANEL
+                    panel()
                 }
                 .into(),
             ),
-            border: Border { color: if chosen { Color { a: 0.6, ..accent() } } else { LINE }, width: 1.0, radius: 6.0.into() },
+            border: Border { color: if chosen { Color { a: 0.6, ..accent() } } else { line() }, width: 1.0, radius: 6.0.into() },
             ..Default::default()
         })
         .into()
@@ -153,13 +183,13 @@ pub fn choice(title: &str, hint: &str, options: Vec<(&str, bool, Message)>) -> E
 
 /// A plain outlined action button.
 pub fn action(name: impl Into<String>, m: Option<Message>) -> El {
-    button(text(name.into()).color(TEXT))
+    button(text(name.into()).color(text_colour()))
         .padding([7, 14])
         .on_press_maybe(m)
         .style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered) { SURFACE2 } else { PANEL }.into()),
-            text_color: TEXT,
-            border: Border { color: LINE, width: 1.0, radius: 8.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered) { surface2() } else { panel() }.into()),
+            text_color: text_colour(),
+            border: Border { color: line(), width: 1.0, radius: 8.0.into() },
             ..Default::default()
         })
         .into()
@@ -167,21 +197,21 @@ pub fn action(name: impl Into<String>, m: Option<Message>) -> El {
 
 pub fn input_style(bad: bool) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
     move |_, st| text_input::Style {
-        background: PANEL.into(),
+        background: panel().into(),
         border: Border {
             color: if bad {
-                ERROR
+                error()
             } else if matches!(st, text_input::Status::Focused { .. }) {
                 accent()
             } else {
-                LINE
+                line()
             },
             width: 1.0,
             radius: 6.0.into(),
         },
-        icon: DIM,
-        placeholder: DIM,
-        value: TEXT,
+        icon: dim(),
+        placeholder: dim(),
+        value: text_colour(),
         selection: Color { a: 0.4, ..accent() },
     }
 }
@@ -192,7 +222,7 @@ pub fn hex_row(title: &str, hint: &str, value: &str, f: impl Fn(String) -> Messa
     let col = colour(value, 0);
     let swatch = container(Space::new()).width(26).height(26).style(move |_| container::Style {
         background: ok.then(|| col.into()),
-        border: Border { color: LINE, width: 1.0, radius: 6.0.into() },
+        border: Border { color: line(), width: 1.0, radius: 6.0.into() },
         ..Default::default()
     });
     row_with(
@@ -214,21 +244,21 @@ pub fn pick<T: ToString + PartialEq + Clone + 'static>(options: Vec<T>, selected
         .padding([6, 10])
         .placeholder("Choose…")
         .style(|_, st| pick_list::Style {
-            text_color: TEXT,
-            placeholder_color: DIM,
-            handle_color: DIM,
-            background: PANEL.into(),
+            text_color: text_colour(),
+            placeholder_color: dim(),
+            handle_color: dim(),
+            background: panel().into(),
             border: Border {
-                color: if matches!(st, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { accent() } else { LINE },
+                color: if matches!(st, pick_list::Status::Opened { .. } | pick_list::Status::Hovered) { accent() } else { line() },
                 width: 1.0,
                 radius: 6.0.into(),
             },
         })
         .menu_style(|_| iced::overlay::menu::Style {
-            background: SURFACE.into(),
-            border: Border { color: LINE, width: 1.0, radius: 6.0.into() },
-            text_color: TEXT,
-            selected_text_color: PANEL,
+            background: surface().into(),
+            border: Border { color: line(), width: 1.0, radius: 6.0.into() },
+            text_color: text_colour(),
+            selected_text_color: panel(),
             selected_background: accent().into(),
             shadow: Default::default(),
         })

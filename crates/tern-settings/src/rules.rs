@@ -461,10 +461,10 @@ impl Rules {
 
     fn header(r: &AppRule, note: String, buttons: Vec<El>) -> El {
         let mut info = column![
-            row![text(r.name.clone()).color(ui::TEXT), text(r.app_id.clone()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)]
+            row![text(r.name.clone()).color(ui::text_colour()), text(r.app_id.clone()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())]
                 .spacing(8)
                 .align_y(Alignment::Center),
-            text(r.summary()).size(ui::SIZE - 2.0).color(ui::DIM),
+            text(r.summary()).size(ui::SIZE - 2.0).color(ui::dim()),
         ]
         .spacing(2)
         .width(Length::Fill);
@@ -569,13 +569,13 @@ fn idx(msg: &Msg) -> usize {
 }
 
 fn remove_button(label: &str, msg: Message) -> El {
-    button(text(label.to_string()).color(ui::ERROR))
+    button(text(label.to_string()).color(ui::error()))
         .padding([7, 14])
         .on_press(msg)
         .style(|_, st| button::Style {
-            background: Some(if matches!(st, button::Status::Hovered) { Color { a: 0.12, ..ui::ERROR } } else { ui::PANEL }.into()),
-            text_color: ui::ERROR,
-            border: Border { color: ui::LINE, width: 1.0, radius: 8.0.into() },
+            background: Some(if matches!(st, button::Status::Hovered) { Color { a: 0.12, ..ui::error() } } else { ui::panel() }.into()),
+            text_color: ui::error(),
+            border: Border { color: ui::line(), width: 1.0, radius: 8.0.into() },
             ..Default::default()
         })
         .into()

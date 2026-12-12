@@ -433,14 +433,14 @@ impl Wall {
         }
         let chosen = self.tab == target;
         let frame = container(layers).width(w).height(h).clip(true).style(move |_| container::Style {
-            border: Border { color: if chosen { ui::accent() } else { ui::LINE }, width: if chosen { 2.0 } else { 1.0 }, radius: 10.0.into() },
+            border: Border { color: if chosen { ui::accent() } else { ui::line() }, width: if chosen { 2.0 } else { 1.0 }, radius: 10.0.into() },
             ..Default::default()
         });
         let name = match target {
             Target::Desktop => "Desktop",
             Target::Lock => "Lock screen",
         };
-        button(column![frame, text(name).color(if chosen { ui::TEXT } else { ui::DIM })].spacing(8).align_x(Alignment::Center))
+        button(column![frame, text(name).color(if chosen { ui::text_colour() } else { ui::dim() })].spacing(8).align_x(Alignment::Center))
             .padding(0)
             .on_press(Message::Wall(Msg::Tab(target)))
             .style(|_, _| button::Style::default())
@@ -461,11 +461,11 @@ impl Wall {
             let chosen = p.to_string_lossy() == selected;
             let inner: El = match self.thumbs.get(p) {
                 Some(t) => image(image::Handle::from_path(t)).content_fit(ContentFit::Cover).width(Length::Fill).height(Length::Fill).into(),
-                None => container(text("…").color(ui::DIM)).center(Length::Fill).into(),
+                None => container(text("…").color(ui::dim())).center(Length::Fill).into(),
             };
             let tile = container(inner).width(150).height(84).padding(if chosen { 3 } else { 1 }).clip(true).style(move |_| container::Style {
-                background: Some(ui::PANEL.into()),
-                border: Border { color: if chosen { ui::accent() } else { ui::LINE }, width: if chosen { 3.0 } else { 1.0 }, radius: 8.0.into() },
+                background: Some(ui::panel().into()),
+                border: Border { color: if chosen { ui::accent() } else { ui::line() }, width: if chosen { 3.0 } else { 1.0 }, radius: 8.0.into() },
                 ..Default::default()
             });
             tiles.push(
@@ -474,7 +474,7 @@ impl Wall {
                     .on_press(Message::Wall(Msg::Pick(p.clone())))
                     .style(|_, st| button::Style {
                         background: None,
-                        border: Border { color: if matches!(st, button::Status::Hovered) { ui::TEXT } else { Color::TRANSPARENT }, width: 1.0, radius: 9.0.into() },
+                        border: Border { color: if matches!(st, button::Status::Hovered) { ui::text_colour() } else { Color::TRANSPARENT }, width: 1.0, radius: 9.0.into() },
                         ..Default::default()
                     })
                     .into(),
@@ -485,7 +485,7 @@ impl Wall {
             None => "No wallpaper folders found yet: add one".into(),
         };
         let grid: El = if tiles.is_empty() { Space::new().height(0).into() } else { iced::widget::Row::from_vec(tiles).spacing(10).wrap().vertical_spacing(10).into() };
-        column![iced::widget::Row::from_vec(vec![chips.wrap().vertical_spacing(6).into()]), text(count).size(ui::SIZE - 2.0).color(ui::DIM), grid]
+        column![iced::widget::Row::from_vec(vec![chips.wrap().vertical_spacing(6).into()]), text(count).size(ui::SIZE - 2.0).color(ui::dim()), grid]
             .spacing(12)
             .padding([12, 0])
             .into()
@@ -507,7 +507,7 @@ impl Wall {
         let previews = row![self.preview(Target::Desktop), self.preview(Target::Lock)].spacing(20);
         let mut body = column![container(previews).center_x(Length::Fill)].spacing(12);
         if let Some(e) = &self.error {
-            body = body.push(text(e.clone()).color(ui::ERROR));
+            body = body.push(text(e.clone()).color(ui::error()));
         }
         match self.tab {
             Target::Desktop => {
@@ -571,7 +571,7 @@ impl Wall {
                                             .padding([6, 8])
                                             .align_x(iced::alignment::Horizontal::Right)
                                             .style(ui::input_style(custom_bad)),
-                                        text("min").color(ui::DIM),
+                                        text("min").color(ui::dim()),
                                     ]
                                     .spacing(8)
                                     .align_y(Alignment::Center),

@@ -621,25 +621,25 @@ impl Displays {
             let chosen = i == self.selected;
             let lifted = self.drag.as_ref().is_some_and(|g| g.i == i && g.moved);
             let size = d.mode.map(|m| format!("{}×{}", m.w, m.h)).unwrap_or_default();
-            let face = container(column![text(d.name.clone()).color(if chosen { ui::TEXT } else { ui::DIM }), text(size).size(ui::SIZE - 2.0).color(ui::DIM)].spacing(2).align_x(Alignment::Center))
+            let face = container(column![text(d.name.clone()).color(if chosen { ui::text_colour() } else { ui::dim() }), text(size).size(ui::SIZE - 2.0).color(ui::dim())].spacing(2).align_x(Alignment::Center))
                 .center_x(pw)
                 .center_y(ph)
                 .clip(true)
                 .style(move |_| container::Style {
-                    background: Some(if chosen { Color { a: if lifted { 0.32 } else { 0.2 }, ..ui::accent() } } else { ui::SURFACE2 }.into()),
-                    border: Border { color: if chosen { ui::accent() } else { ui::LINE }, width: if chosen { 2.0 } else { 1.0 }, radius: 6.0.into() },
+                    background: Some(if chosen { Color { a: if lifted { 0.32 } else { 0.2 }, ..ui::accent() } } else { ui::surface2() }.into()),
+                    border: Border { color: if chosen { ui::accent() } else { ui::line() }, width: if chosen { 2.0 } else { 1.0 }, radius: 6.0.into() },
                     ..Default::default()
                 });
             let face = mouse_area(face).on_press(m(Msg::Grab(i))).interaction(if lifted { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Grab });
             layers = layers.push(container(face).padding(Padding { left: x.max(0.0), top: y.max(0.0), ..Default::default() }));
         }
         let area = container(layers).style(|_| container::Style {
-            background: Some(ui::PANEL.into()),
-            border: Border { color: ui::LINE, width: 1.0, radius: 10.0.into() },
+            background: Some(ui::panel().into()),
+            border: Border { color: ui::line(), width: 1.0, radius: 10.0.into() },
             ..Default::default()
         });
         let area = mouse_area(area).on_move(|p| m(Msg::Pointer(p))).on_release(m(Msg::Drop)).on_exit(m(Msg::Drop));
-        column![container(area).center_x(Length::Fill), text("Drag a display to move it; it lines up against the others when you let go.").size(ui::SIZE - 2.0).color(ui::DIM)]
+        column![container(area).center_x(Length::Fill), text("Drag a display to move it; it lines up against the others when you let go.").size(ui::SIZE - 2.0).color(ui::dim())]
             .spacing(6)
             .align_x(Alignment::Center)
             .into()
@@ -648,8 +648,8 @@ impl Displays {
     fn settings(&self, d: &Display) -> El {
         let mut c = column![row![
             column![
-                text(d.name.clone()).size(ui::SIZE + 3.0).color(ui::TEXT),
-                text(format!("{}{}", if d.label.is_empty() { String::new() } else { d.label.clone() }, if d.builtin() { "  · built in" } else { "" })).size(ui::SIZE - 1.0).color(ui::DIM),
+                text(d.name.clone()).size(ui::SIZE + 3.0).color(ui::text_colour()),
+                text(format!("{}{}", if d.label.is_empty() { String::new() } else { d.label.clone() }, if d.builtin() { "  · built in" } else { "" })).size(ui::SIZE - 1.0).color(ui::dim()),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -702,8 +702,8 @@ impl Displays {
     pub fn view(&self) -> El {
         if !self.loaded {
             return match &self.status {
-                Some(Err(e)) => text(e.clone()).color(ui::ERROR).into(),
-                _ => text("Asking niri about the displays…").color(ui::DIM).into(),
+                Some(Err(e)) => text(e.clone()).color(ui::error()).into(),
+                _ => text("Asking niri about the displays…").color(ui::dim()).into(),
             };
         }
         let mut body = column![ui::section("ARRANGEMENT"), ui::card(self.layout())].spacing(12);
@@ -736,7 +736,7 @@ impl Displays {
                 let left = at.saturating_duration_since(Instant::now()).as_secs();
                 ui::card(
                     row![
-                        column![text("Keep these display settings?").color(ui::TEXT), text(format!("Going back to the previous ones in {left} s")).size(ui::SIZE - 1.0).color(ui::DIM)].spacing(2).width(Length::Fill),
+                        column![text("Keep these display settings?").color(ui::text_colour()), text(format!("Going back to the previous ones in {left} s")).size(ui::SIZE - 1.0).color(ui::dim())].spacing(2).width(Length::Fill),
                         ui::action("Revert", Some(m(Msg::Revert))),
                         ui::chip("Keep", true, m(Msg::Keep)),
                     ]
@@ -748,7 +748,7 @@ impl Displays {
             None => {
                 let changed = self.changed();
                 row![
-                    text(if changed { "Not applied yet" } else { "" }).color(ui::DIM).width(Length::Fill),
+                    text(if changed { "Not applied yet" } else { "" }).color(ui::dim()).width(Length::Fill),
                     ui::action("Undo changes", changed.then(|| m(Msg::Discard))),
                     ui::chip("Apply", changed, m(Msg::Apply)),
                 ]
@@ -759,11 +759,11 @@ impl Displays {
         };
         body = body.push(bar);
         match &self.status {
-            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::DIM)),
-            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::ERROR)),
+            Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),
+            Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
-        body.push(text(format!("Saved in {}", path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::DIM)).into()
+        body.push(text(format!("Saved in {}", path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())).into()
     }
 }
 
