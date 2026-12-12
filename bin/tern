@@ -2,7 +2,8 @@
 # tern: build, install and run the Tern desktop from this checkout.
 #
 #   tern pull       get the latest code from GitHub, then update (--force as for update)
-#   tern update     build, install, refresh session files, restart the shell
+#   tern update     build, install, refresh session files, restart the shell, and update
+#                   Tern's login screen if it's installed (sudo asks for your password)
 #                   (--no-build skips the build; --force restarts even if apps would be killed)
 #   tern restart    restart the running shell (UniBar)
 #   tern start      start the shell in the current session
@@ -44,8 +45,39 @@ say() { printf '\033[1;33m::\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
 
 build() {
-    say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings and tern-update (release)"
-    cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update
+    if greeter_installed; then
+        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings, tern-update and tern-greeter (release)"
+        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update -p tern-greeter
+    else
+        say "Building tern-shell, tern-lock, tern-wallpaper, tern-settings and tern-update (release)"
+        cargo build --release --manifest-path "$REPO/Cargo.toml" -p tern-shell -p tern-lock -p tern-wallpaper -p tern-settings -p tern-update
+    fi
+}
+
+# Tern's login screen, if 'tern greeter install' put it in (its files, not greetd's config, which
+# may be readable only by root). update rebuilds it with the rest and copies the new build in when
+# it changed; greetd runs it from the next time it shows the login screen. Only the program:
+# its config, PAM and polkit files change with 'tern greeter install' (or install.sh).
+GREETER_BIN=/usr/local/bin/tern-greeter
+greeter_installed() { [ -x "$GREETER_BIN" ] && [ -f /etc/greetd/tern/niri.kdl ]; }
+update_greeter() {
+    greeter_installed || return 0
+    local new="$REPO/target/release/tern-greeter"
+    [ -x "$new" ] || return 0
+    cmp -s "$new" "$GREETER_BIN" && return 0
+    if ! sudo -n true 2>/dev/null; then
+        if [ -t 0 ]; then
+            say "Updating Tern's login screen (sudo asks for your password)"
+        else
+            warn "Tern's login screen wasn't updated (sudo needs a password): run tern greeter install"
+            return 0
+        fi
+    else
+        say "Updating Tern's login screen"
+    fi
+    # beside it, then renamed over it: the running greeter keeps its old copy
+    sudo install -m755 "$new" "$GREETER_BIN.new" && sudo mv -f "$GREETER_BIN.new" "$GREETER_BIN" ||
+        warn "Tern's login screen wasn't updated: run tern greeter install"
 }
 
 # Tern's niri config: your niri settings, without DMS's binds, plus Tern's binds.
@@ -341,6 +373,7 @@ case "$CMD" in
 update)
     [ "$NO_BUILD" = 1 ] || build
     install_files
+    update_greeter
     restart_shell
     restart_wallpaper
     restart_settings

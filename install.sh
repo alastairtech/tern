@@ -1198,11 +1198,12 @@ dm_link=/etc/systemd/system/display-manager.service
 dm_name=""
 [ -e "$dm_link" ] && dm_name=$(basename "$(readlink -f "$dm_link")" .service)
 greeter_offer=0 # 1: there's none, 2: switch from another, 3: Tern's, to update
-if [ "$dm_name" = greetd ] && grep -qs tern-greeter /etc/greetd/config.toml; then
+if [ "$dm_name" = greetd ] && [ -x /usr/local/bin/tern-greeter ] && [ -f /etc/greetd/tern/niri.kdl ]; then
     greeter_offer=3
     ok "Login screen: Tern's"
 elif [ -n "$dm_name" ]; then
     if [ "$dm_name" = greetd ]; then # name its greeter: ReGreet, tuigreet…
+        # (config.toml may be readable only by root: then it says just greetd)
         g=$(sed -n 's/^ *command *= *"\(.*\)"/\1/p' /etc/greetd/config.toml 2>/dev/null | grep -oE '[^ /]*greet[^ ]*' | head -1) || true
         [ -n "$g" ] && dm_name="greetd with $g"
     fi
@@ -1623,7 +1624,7 @@ if chosen greeter; then
         # login screen and starts greetd at boot
         "$src/bin/tern" greeter install
         # make sure: a login screen that silently isn't there leaves you at a text console
-        grep -qs tern-greeter /etc/greetd/config.toml && [ -x /usr/local/bin/tern-greeter ] || {
+        sudo grep -qs tern-greeter /etc/greetd/config.toml && [ -x /usr/local/bin/tern-greeter ] || {
             echo "greetd isn't set to show Tern's login screen"
             exit 1
         }
