@@ -1,0 +1,10 @@
+[package]
+name = "tern-powerd"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "The Dynamic power profile: fits the CPU's energy preference, turbo and cores to the work, as root"
+
+[dependencies]
+libc = "0.2"
+tern-common = { path = "../tern-common" }

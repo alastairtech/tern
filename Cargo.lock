@@ -4489,6 +4489,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tern-powerd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tern-common",
+]
+
+[[package]]
 name = "tern-settings"
 version = "0.1.0"
 dependencies = [

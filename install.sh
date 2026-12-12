@@ -25,6 +25,7 @@
 # TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
 # TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
 # TERN_KEYRING=1 or 0 (GNOME Keyring, unlocked at login; on unless 0),
+# TERN_POWERD=1 or 0 (tern-powerd, for the Dynamic power profile),
 # TERN_LOOKS=1 or 0 (more fonts and cursor themes for the Theme page),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
 # TERN_REINSTALL=1 and TERN_UNINSTALL=1 (the same as the options), TERN_LOG (the log file),
@@ -916,7 +917,7 @@ if [ "$(id -u)" -eq 0 ]; then
     pass=(-E TERN_SUBRUN=1 -E "TERM=${TERM:-linux}")
     [ -n "${COLORTERM:-}" ] && pass+=(-E "COLORTERM=$COLORTERM")
     TERN_REINSTALL="$reinstall" TERN_UNINSTALL="$uninstall"
-    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_LOOKS TERN_REINSTALL TERN_UNINSTALL NO_COLOR; do
+    for v in TERN_YES TERN_COSMIC TERN_GREETER TERN_GDM TERN_FIREWALL TERN_NIRI TERN_POWERD TERN_LOOKS TERN_REINSTALL TERN_UNINSTALL NO_COLOR; do
         if [ -n "${!v:-}" ]; then pass+=(-E "$v=${!v}"); fi
     done
     echo
@@ -983,7 +984,7 @@ if [ "$uninstall" = 1 ]; then
         die "You're in the Tern session. Log in to another desktop (or a text console), then run this again."
     fi
     todo "Tern's code and build, its programs in ~/.local/bin and its services"
-    todo "Tern on the login screen"
+    todo "Tern on the login screen, and Dynamic power (tern-powerd)"
     note "Packages, drivers, the login screen and the services it set up stay."
     echo
     ask "Uninstall Tern?" n || die "Stopped: nothing was removed."
@@ -1005,6 +1006,16 @@ if [ "$uninstall" = 1 ]; then
     if [ ${#present[@]} -gt 0 ]; then
         sudo_start
         run "Taking Tern off the login screen" sudo rm -f "${present[@]}"
+    fi
+    # tern-powerd: stopping it puts the CPU settings back as they were
+    if [ -e /etc/systemd/system/tern-powerd.service ] || [ -e /usr/local/bin/tern-powerd ]; then
+        sudo_start
+        powerd_remove() {
+            sudo systemctl disable --now tern-powerd.service 2>/dev/null || true
+            sudo rm -rf /etc/systemd/system/tern-powerd.service /usr/local/bin/tern-powerd /var/lib/tern-powerd
+            sudo systemctl daemon-reload
+        }
+        run "Removing Dynamic power (tern-powerd)" powerd_remove
     fi
     echo
     card "Tern is uninstalled" "$([ "$keep" = 1 ] && echo "Your settings are still in ${conf_dir/#$HOME/\~}/tern." || echo "Your Tern settings are gone too.")" \
@@ -1286,6 +1297,17 @@ else
     warn "No firewall is turned on. Your distribution's firewall (firewalld, ufw...) is worth enabling."
 fi
 
+# Dynamic power: tern-powerd, a system service that fits the CPU (energy preference, turbo, the
+# cores background work may use) to the work as it changes. It does nothing until Dynamic is
+# chosen in the battery menu or Tern Settings. Already installed, tern update keeps it up to date.
+powerd_offer=0
+if [ -x /usr/local/bin/tern-powerd ] && [ -f /etc/systemd/system/tern-powerd.service ]; then
+    ok "Dynamic power: tern-powerd"
+elif have systemctl && [ -d /sys/devices/system/cpu/cpufreq ]; then
+    powerd_offer=1
+    todo "Dynamic power, which fits the processor to the work as it changes"
+fi
+
 # Flatpak with Flathub, system-wide, and Bazaar, a Flathub app store.
 flathub_url="https://dl.flathub.org/repo/flathub.flatpakrepo"
 bazaar_id="io.github.kolunmi.Bazaar"
@@ -1393,6 +1415,9 @@ if [ "$services_offer" = 1 ]; then
 fi
 if [ "$firewall_offer" = 1 ]; then
     plan_add firewall "Firewall" "firewalld: blocks incoming connections (from the next boot)" "$(default_on "${TERN_FIREWALL:-}")"
+fi
+if [ "$powerd_offer" = 1 ]; then
+    plan_add powerd "Dynamic power" "a power profile that fits the processor to the work (tern-powerd, a system service)" "$(default_on "${TERN_POWERD:-}")"
 fi
 if [ "$looks_offer" = 1 ]; then
     plan_add looks "Fonts and cursors" "${#look_fonts[@]} font families, and about 40 cursor themes (Bibata, phinger, Catppuccin...)" "$(default_on "${TERN_LOOKS:-}")"
@@ -1593,6 +1618,12 @@ if chosen niri; then
     else
         ok "niri for Tern is up to date  $DIM$("$niri_tern" --version 2>/dev/null)$RST"
     fi
+fi
+
+# --- Dynamic power ---
+if chosen powerd; then
+    try "Setting up Dynamic power (tern-powerd)" "$src/bin/tern" powerd install
+    [ "$RC" = 0 ] || warn "Set it up later with:  tern powerd install"
 fi
 
 # --- Tern on the login screen ---
