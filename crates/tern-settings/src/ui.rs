@@ -147,6 +147,30 @@ pub fn slider_row(
     .into()
 }
 
+/// A slider with a hint under its title, laid out like the other rows.
+pub fn slider_hint_row(
+    title: &str,
+    hint: &str,
+    value: u32,
+    range: std::ops::RangeInclusive<f32>,
+    unit: &str,
+    f: impl Fn(f32) -> Message + 'static,
+    done: Message,
+) -> El {
+    row![
+        column![text(title.to_string()).color(text_colour()), text(hint.to_string()).size(SIZE - 2.0).color(dim())].spacing(2).width(Length::FillPortion(2)),
+        slider(range, value as f32, f).step(1.0_f32).on_release(done).width(Length::FillPortion(3)).style(|_, _| slider::Style {
+            rail: slider::Rail { backgrounds: (accent().into(), line().into()), width: 4.0, border: Border { radius: 2.0.into(), ..Default::default() } },
+            handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: accent().into(), border_width: 2.0, border_color: surface() },
+        }),
+        text(format!("{value}{unit}")).font(mono()).color(dim()).width(64).align_x(iced::alignment::Horizontal::Right),
+    ]
+    .spacing(14)
+    .align_y(Alignment::Center)
+    .padding([10, 0])
+    .into()
+}
+
 /// A tinted button: the chosen one of a set, or a plain one.
 pub fn chip(name: impl Into<String>, chosen: bool, m: Message) -> El {
     button(text(name.into()).color(if chosen { text_colour() } else { dim() }))

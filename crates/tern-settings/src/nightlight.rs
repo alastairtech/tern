@@ -1,7 +1,7 @@
 //! The Displays page's night light: on or off, from sunset to sunrise or at set times, and how
 //! warm. Saved in UniBar's file (unibar.toml); tern-shell runs wlsunset to match.
 
-use iced::widget::{column, container, text};
+use iced::widget::{column, row, text};
 
 use crate::Message;
 use crate::config::{Config, NightSchedule};
@@ -53,23 +53,42 @@ fn wlsunset_installed() -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("wlsunset").is_file()))
 }
 
+/// The Night light section: a heading and one card.
 pub fn view(c: &Config) -> El {
     let mut card = column![ui::toggle_row("Night light", "Warmer colours in the evening, easier on the eyes and on sleep", c.night_light, |b| m(Msg::On(b)))];
+    if !wlsunset_installed() {
+        card = card.push(ui::divider()).push(
+            row![
+                column![
+                    text("wlsunset isn't installed").color(ui::error()),
+                    text("The night light needs it: sudo pacman -S wlsunset").font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()),
+                ]
+                .spacing(2)
+            ]
+            .padding([10, 0]),
+        );
+    }
     if c.night_light {
+        let sun = c.night_light_schedule == NightSchedule::Sun;
         let place = tern_common::weather::Settings::load().place;
-        let sun_hint = match &place {
-            Some(p) => format!("Comes on at sunset and goes off at sunrise in {}", p.name),
-            None => "Needs your location: set it on the Time & weather page. Until then it uses the times below".to_string(),
+        let hint = match (sun, &place) {
+            (true, Some(p)) => format!("On at sunset, off at sunrise in {}", p.name),
+            (true, None) => "On at sunset, off at sunrise where you are".to_string(),
+            (false, _) => "On and off at the times you choose".to_string(),
         };
         card = card.push(ui::divider()).push(ui::choice(
             "Schedule",
-            if c.night_light_schedule == NightSchedule::Sun { &sun_hint } else { "Comes on and goes off at the times you choose" },
-            vec![
-                ("Sunset to sunrise", c.night_light_schedule == NightSchedule::Sun, m(Msg::Schedule(NightSchedule::Sun))),
-                ("Set times", c.night_light_schedule == NightSchedule::Times, m(Msg::Schedule(NightSchedule::Times))),
-            ],
+            &hint,
+            vec![("Sunset–sunrise", sun, m(Msg::Schedule(NightSchedule::Sun))), ("Set times", !sun, m(Msg::Schedule(NightSchedule::Times)))],
         ));
-        if c.night_light_schedule == NightSchedule::Times || place.is_none() {
+        if sun && place.is_none() {
+            card = card.push(ui::divider()).push(ui::row_with(
+                "Your location",
+                &format!("Not set, so it comes on at {} and goes off at {}", shown(&c.night_light_from), shown(&c.night_light_to)),
+                ui::action("Set location", Some(Message::Page(crate::Page::TimeWeather))),
+            ));
+        }
+        if !sun {
             let pick = |now: &str, f: fn(String) -> Msg| {
                 let mut options = times();
                 let now = shown(now);
@@ -81,18 +100,19 @@ pub fn view(c: &Config) -> El {
             };
             card = card
                 .push(ui::divider())
-                .push(ui::row_with("Comes on", "Fades in over 20 minutes from this time", pick(&c.night_light_from, Msg::From)))
+                .push(ui::row_with("Comes on", "Fades in over 20 minutes", pick(&c.night_light_from, Msg::From)))
                 .push(ui::divider())
                 .push(ui::row_with("Goes off", "Back to normal colours", pick(&c.night_light_to, Msg::To)));
         }
-        card = card
-            .push(ui::divider())
-            .push(ui::slider_row("Colour temperature", c.night_light_warmth, 2500.0..=5500.0, " K", |v| m(Msg::Warmth(v)), m(Msg::Save)))
-            .push(container(text("Lower is warmer. Daylight is 6500 K").size(ui::SIZE - 2.0).color(ui::dim())).padding(iced::Padding { bottom: 10.0, ..Default::default() }));
+        card = card.push(ui::divider()).push(ui::slider_hint_row(
+            "Colour temperature",
+            "Lower is warmer. Daylight is 6500 K",
+            c.night_light_warmth,
+            2500.0..=5500.0,
+            " K",
+            |v| m(Msg::Warmth(v)),
+            m(Msg::Save),
+        ));
     }
-    let mut c = column![ui::section("NIGHT LIGHT"), ui::card(card)].spacing(12);
-    if !wlsunset_installed() {
-        c = c.push(text("The night light needs wlsunset. Install it with: sudo pacman -S wlsunset").size(ui::SIZE - 1.0).color(ui::error()));
-    }
-    c.into()
+    column![ui::section("NIGHT LIGHT"), ui::card(card)].spacing(12).into()
 }

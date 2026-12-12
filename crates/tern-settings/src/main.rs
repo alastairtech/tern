@@ -629,7 +629,7 @@ impl Settings {
             Page::Home => home::view(&self.query, &self.system),
             Page::Theme => column![self.themes.view(&themes::Theme::current("", &self.bar.cfg, &self.windows.look)), self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
             Page::System => system::view(&self.system),
-            Page::Displays => column![self.displays.view(), nightlight::view(&self.bar.cfg)].spacing(12).into(),
+            Page::Displays => self.displays.view(nightlight::view(&self.bar.cfg)),
             Page::Input => self.input.view(),
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),

@@ -699,12 +699,15 @@ impl Displays {
         ui::card(c)
     }
 
-    pub fn view(&self) -> El {
+    /// The page, with `night` (the night light, which applies straight away) after the
+    /// display settings and their Apply.
+    pub fn view(&self, night: El) -> El {
         if !self.loaded {
-            return match &self.status {
+            let wait: El = match &self.status {
                 Some(Err(e)) => text(e.clone()).color(ui::error()).into(),
                 _ => text("Asking niri about the displays…").color(ui::dim()).into(),
             };
+            return column![wait, night].spacing(24).into();
         }
         let mut body = column![ui::section("ARRANGEMENT"), ui::card(self.layout())].spacing(12);
 
@@ -763,7 +766,9 @@ impl Displays {
             Some(Err(e)) => body = body.push(text(e.clone()).color(ui::error())),
             None => {}
         }
-        body.push(text(format!("Saved in {}", path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())).into()
+        body.push(container(night).padding(iced::Padding { top: 12.0, ..Default::default() }))
+            .push(text(format!("Saved in {}", path().display())).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()))
+            .into()
     }
 }
 
