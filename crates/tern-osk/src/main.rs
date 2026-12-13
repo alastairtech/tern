@@ -54,6 +54,9 @@ const REPEAT_AFTER: Duration = Duration::from_millis(450);
 const REPEAT_EVERY: Duration = Duration::from_millis(50);
 /// A field losing focus waits this long before hiding (focus may be moving to the next one).
 const HIDE_AFTER: Duration = Duration::from_millis(350);
+/// Sliding in and out.
+const SLIDE_IN: Duration = Duration::from_millis(240);
+const SLIDE_OUT: Duration = Duration::from_millis(200);
 /// Two taps of Shift this close lock it (Caps).
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
 
@@ -74,6 +77,25 @@ enum Shift {
     Locked,
 }
 
+/// The keyboard sliding in or out: its offset below its place, from and to, in pixels.
+#[derive(Debug, Clone, Copy)]
+struct Slide {
+    showing: bool,
+    start: Instant,
+    from: f32,
+    to: f32,
+    length: Duration,
+}
+
+impl Slide {
+    fn offset(&self, now: Instant) -> f32 {
+        let t = (now.saturating_duration_since(self.start).as_secs_f32() / self.length.as_secs_f32()).min(1.0);
+        // in: easing out (fast, then settling); out: easing in (gathering speed)
+        let e = if self.showing { 1.0 - (1.0 - t).powi(3) } else { t * t * t };
+        self.from + (self.to - self.from) * e
+    }
+}
+
 #[to_layer_message(multi)]
 #[derive(Debug, Clone)]
 enum Message {
@@ -89,13 +111,25 @@ enum Message {
     EmojiUp(String),
     EmojiScrolled,
     Tick,
+    /// A frame of the slide in or out.
+    Frame,
     /// Ask niri which layout is in use, and its answer (index and name).
     CheckGroup,
     Group(Option<(u32, String)>),
 }
 
 struct Osk {
+    /// The keyboard's surface (there while it slides out too), and the spacer: an invisible
+    /// surface a pixel tall that keeps the keyboard's room. Kept apart so the keyboard can slide
+    /// (by its margin) while the room it takes changes only once, and niri resizes the windows
+    /// with its own animation instead of on every frame.
     window: Option<window::Id>,
+    spacer: Option<window::Id>,
+    /// Up, or sliding in (not sliding out).
+    up: bool,
+    /// The keyboard surface's height.
+    surface_h: u32,
+    slide: Option<Slide>,
     handle: Option<wl::Handle>,
     layout: Option<Layout>,
     group_name: String,
@@ -143,7 +177,8 @@ fn main() -> std::process::ExitCode {
     ui::apply(&config::Config::load());
     let result = iced_layershell::daemon(Osk::new, || "tern-osk".to_string(), Osk::update, Osk::view)
         .subscription(Osk::subscription)
-        .style(|_: &Osk, _: &iced::Theme| iced::theme::Style { background_color: ui::panel(), text_color: ui::text_colour() })
+        // see-through, for the spacer: the keyboard draws its own background
+        .style(|_: &Osk, _: &iced::Theme| iced::theme::Style { background_color: Color::TRANSPARENT, text_color: ui::text_colour() })
         .theme(|_: &Osk, _: window::Id| if ui::mode().is_light() { iced::Theme::Light } else { iced::Theme::Dark })
         .settings(Settings {
             layer_settings: LayerShellSettings { start_mode: StartMode::Background, keyboard_interactivity: KeyboardInteractivity::None, ..Default::default() },
@@ -218,8 +253,12 @@ fn niri_group() -> Option<(u32, String)> {
 
 impl Osk {
     fn new() -> (Osk, Task<Message>) {
-        let osk = Osk {
+        let mut osk = Osk {
             window: None,
+            spacer: None,
+            up: false,
+            surface_h: 0,
+            slide: None,
             handle: None,
             layout: None,
             group_name: String::new(),
@@ -240,7 +279,8 @@ impl Osk {
             settings: osk::Settings::load(),
             error: None,
         };
-        (osk, Task::none())
+        let open = osk.open_surfaces();
+        (osk, open)
     }
 
     fn height(&self) -> u32 {
@@ -248,29 +288,82 @@ impl Osk {
         (rows * self.settings.key_height as f32 + (rows - 1.0) * GAP + PAD * 2.0).round() as u32
     }
 
-    fn show(&mut self) -> Task<Message> {
-        self.hide_at = None;
-        if self.window.is_some() {
-            return Task::none();
+    /// Showing, or sliding in (not sliding out).
+    fn shown(&self) -> bool {
+        self.up
+    }
+
+    /// How far below its place the keyboard is now, in pixels.
+    fn offset(&self) -> f32 {
+        match self.slide {
+            Some(s) => s.offset(Instant::now()),
+            None if self.up => 0.0,
+            None => self.surface_h as f32,
         }
-        // the look may have changed since it started
-        ui::apply(&config::Config::load());
-        self.settings = osk::Settings::load();
+    }
+
+    /// The keyboard, parked just below the screen, and the spacer, keeping no room yet. Made
+    /// once, at the start: a new surface takes a good part of a second to draw its first frame,
+    /// too long to wait each time it's shown.
+    fn open_surfaces(&mut self) -> Task<Message> {
         let h = self.height();
-        let (id, open) = Message::layershell_open(NewLayerShellSettings {
+        let (id, keyboard) = Message::layershell_open(NewLayerShellSettings {
             size: Some((0, h)),
             layer: Layer::Overlay,
             anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
-            exclusive_zone: Some(h as i32),
-            margin: None,
+            // over the spacer's room, not above it
+            exclusive_zone: Some(-1),
+            margin: Some((0, 0, -(h as i32), 0)),
             keyboard_interactivity: KeyboardInteractivity::None,
             output_option: OutputOption::Active,
             events_transparent: false,
             namespace: Some("tern-osk".into()),
         });
+        let (spacer, room) = Message::layershell_open(NewLayerShellSettings {
+            size: Some((0, 1)),
+            layer: Layer::Bottom,
+            anchor: Anchor::Bottom | Anchor::Left | Anchor::Right,
+            exclusive_zone: Some(0),
+            margin: None,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            output_option: OutputOption::Active,
+            events_transparent: true,
+            namespace: Some("tern-osk-room".into()),
+        });
         self.window = Some(id);
+        self.spacer = Some(spacer);
+        self.surface_h = h;
+        Task::batch([keyboard, room])
+    }
+
+    fn show(&mut self) -> Task<Message> {
+        self.hide_at = None;
+        if self.up {
+            return Task::none();
+        }
+        let (Some(id), Some(spacer)) = (self.window, self.spacer) else { return Task::none() };
+        let mut tasks = Vec::new();
+        if self.slide.is_none() {
+            // the look and the key height may have changed since it was last up
+            ui::apply(&config::Config::load());
+            self.settings = osk::Settings::load();
+        }
+        let h = self.height();
+        if h != self.surface_h {
+            self.surface_h = h;
+            self.slide = None;
+            tasks.push(Task::done(Message::SizeChange { id, size: (0, h) }));
+            tasks.push(Task::done(Message::MarginChange { id, margin: (0, 0, -(h as i32), 0) }));
+        }
+        // it slides in over the windows, from where it is; they make room once it's up (niri
+        // resizes windows for a change of room at once, without its animation, so making room
+        // first would leave a band of wallpaper for the keyboard to slide over)
+        let _ = spacer;
+        tasks.push(Task::perform(async { tokio::task::spawn_blocking(niri_group).await.ok().flatten() }, Message::Group));
+        self.slide = Some(Slide { showing: true, start: Instant::now(), from: self.offset(), to: 0.0, length: SLIDE_IN });
+        self.up = true;
         VISIBLE.store(true, Ordering::SeqCst);
-        Task::batch([open, Task::perform(async { tokio::task::spawn_blocking(niri_group).await.ok().flatten() }, Message::Group)])
+        Task::batch(tasks)
     }
 
     fn hide(&mut self) -> Task<Message> {
@@ -282,12 +375,16 @@ impl Osk {
         self.alt = false;
         self.super_ = false;
         self.emoji_down = None;
-        if self.page == Page::Emoji {
-            self.page = Page::Letters;
-        }
         VISIBLE.store(false, Ordering::SeqCst);
-        match self.window.take() {
-            Some(id) => Task::done(Message::RemoveWindow(id)),
+        if !self.up {
+            return Task::none();
+        }
+        // the windows get their room back (growing as the keyboard goes) as it slides out
+        let from = self.offset();
+        self.slide = Some(Slide { showing: false, start: Instant::now(), from, to: self.surface_h as f32, length: SLIDE_OUT });
+        self.up = false;
+        match self.spacer {
+            Some(spacer) => Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: 0 }),
             None => Task::none(),
         }
     }
@@ -427,12 +524,12 @@ impl Osk {
                             self.dismissed = false;
                         }
                         self.settings = osk::Settings::load();
-                        if self.window.is_none() && !self.dismissed && self.settings.opens_by_itself() {
+                        if !self.shown() && !self.dismissed && self.settings.opens_by_itself() {
                             self.page = self.page_for(f.purpose);
                             self.auto_shown = true;
                             return self.show();
                         }
-                        if self.window.is_some() {
+                        if self.shown() {
                             self.page = self.page_for(f.purpose);
                         }
                     } else {
@@ -452,7 +549,7 @@ impl Osk {
                 let show = match c {
                     Control::Show | Control::Emoji => true,
                     Control::Hide => false,
-                    Control::Toggle => self.window.is_none(),
+                    Control::Toggle => !self.shown(),
                 };
                 if show {
                     self.auto_shown = false;
@@ -483,13 +580,34 @@ impl Osk {
                 self.held = Some((r, c, sub, now, now));
                 // a page with more or fewer rows: a new height
                 if self.page != before && keys::rows(before).len() != keys::rows(self.page).len() {
-                    if let Some(id) = self.window {
+                    if let (Some(id), Some(spacer)) = (self.window, self.spacer) {
                         let h = self.height();
-                        return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id, zone_size: h as i32 })]);
+                        self.surface_h = h;
+                        return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: h as i32 })]);
                     }
                 }
             }
             Message::Up => self.held = None,
+            Message::Frame => {
+                let (Some(slide), Some(id)) = (self.slide, self.window) else { return Task::none() };
+                let now = Instant::now();
+                let offset = slide.offset(now).round() as i32;
+                let margin = Task::done(Message::MarginChange { id, margin: (0, 0, -offset, 0) });
+                if now < slide.start + slide.length {
+                    return margin;
+                }
+                self.slide = None;
+                if slide.showing {
+                    if let Some(spacer) = self.spacer {
+                        return Task::batch([margin, Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.surface_h as i32 })]);
+                    }
+                }
+                if !slide.showing && self.page == Page::Emoji {
+                    // back to the letters for next time (the emoji picker is a detour)
+                    self.page = Page::Letters;
+                }
+                return margin;
+            }
             Message::EmojiTab(t) => self.emoji_tab = t,
             Message::EmojiDown(e) => self.emoji_down = Some(e),
             Message::EmojiScrolled => self.emoji_down = None,
@@ -544,7 +662,10 @@ impl Osk {
         if self.held.is_some() || self.hide_at.is_some() {
             subs.push(iced::time::every(Duration::from_millis(25)).map(|_| Message::Tick));
         }
-        if self.window.is_some() {
+        if self.slide.is_some() {
+            subs.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::Frame));
+        }
+        if self.shown() {
             // the layout in use (switched with the physical keyboard's shortcut, say)
             subs.push(iced::time::every(Duration::from_secs(2)).map(|_| Message::CheckGroup));
         }
@@ -631,7 +752,10 @@ impl Osk {
         mouse_area(face).on_press(msg).into()
     }
 
-    fn view(&self, _: window::Id) -> Element<'_, Message> {
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if Some(id) == self.spacer {
+            return iced::widget::Space::new().into();
+        }
         let rows = keys::rows(self.page);
         let held = self.held.map(|(r, c, sub, ..)| (r, c, sub));
         let key_h = self.settings.key_height as f32;
@@ -665,7 +789,13 @@ impl Osk {
             }
         }
         let max_w = keys::width(self.page) * MAX_KEY + (rows[0].len() as f32 - 1.0) * GAP;
-        container(container(col).max_width(max_w)).center_x(Length::Fill).height(Length::Fill).padding(PAD).align_y(Alignment::Center).into()
+        container(container(col).max_width(max_w))
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .padding(PAD)
+            .align_y(Alignment::Center)
+            .style(|_| container::Style { background: Some(ui::panel().into()), ..Default::default() })
+            .into()
     }
 
     /// The emoji of the tab, in rows of 12 that scroll.
