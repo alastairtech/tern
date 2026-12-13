@@ -451,6 +451,7 @@ pub enum Msg {
     OskAuto(tern_common::osk::Auto),
     OskKeys(f32),
     OskOpacity(f32),
+    OskRoom(bool),
     OskSave,
 }
 
@@ -574,6 +575,11 @@ impl InputPage {
             }
             Msg::OskKeys(v) => {
                 self.osk.key_height = v.round() as u32;
+                return;
+            }
+            Msg::OskRoom(r) => {
+                self.osk.make_room = r;
+                self.save_osk();
                 return;
             }
             Msg::OskOpacity(v) => {
@@ -743,6 +749,12 @@ impl InputPage {
                 "Opens by itself",
                 "When a text field is tapped or clicked. UniBar's keyboard button shows or hides it any time",
                 tern_common::osk::Auto::ALL.iter().map(|a| (a.name(), o.auto == *a, m(Msg::OskAuto(*a)))).collect(),
+            ),
+            ui::divider(),
+            ui::choice(
+                "Windows",
+                "Whether windows move up out of its way, or it covers their bottom",
+                vec![("Move up", o.make_room, m(Msg::OskRoom(true))), ("Stay under it", !o.make_room, m(Msg::OskRoom(false)))],
             ),
             ui::divider(),
             ui::slider_row("Key height", o.key_height, 40.0..=80.0, " px", |x| m(Msg::OskKeys(x)), m(Msg::OskSave)),

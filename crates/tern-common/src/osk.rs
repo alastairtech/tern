@@ -39,11 +39,13 @@ pub struct Settings {
     pub key_height: u32,
     /// How solid the background behind the keys is, in percent (the keys stay solid).
     pub opacity: u32,
+    /// Windows move up out of its way (else it covers their bottom).
+    pub make_room: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { auto: Auto::Touchscreen, key_height: 54, opacity: 100 }
+        Settings { auto: Auto::Touchscreen, key_height: 54, opacity: 100, make_room: true }
     }
 }
 
@@ -155,7 +157,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { auto: Auto::Always, key_height: 60, opacity: 70 };
+        let s = Settings { auto: Auto::Always, key_height: 60, opacity: 70, make_room: false };
         assert_eq!(toml::from_str::<Settings>(&toml::to_string(&s).unwrap()).unwrap(), s);
         assert_eq!(toml::from_str::<Settings>("").unwrap(), Settings::default());
     }

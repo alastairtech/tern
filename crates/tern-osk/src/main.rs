@@ -369,24 +369,31 @@ impl Osk {
         Task::batch(tasks)
     }
 
-    /// New settings: the look, the opacity and the key height, at once if it's up.
+    /// The room the windows make for it: all of it, or none (it covers them).
+    fn room(&self) -> i32 {
+        if self.settings.make_room { self.surface_h as i32 } else { 0 }
+    }
+
+    /// New settings: the look, the opacity, the key height and the room it takes, at once if
+    /// it's up.
     fn reload(&mut self) -> Task<Message> {
         ui::apply(&config::Config::load());
         self.settings = osk::Settings::load();
         let h = self.height();
         let (Some(id), Some(spacer)) = (self.window, self.spacer) else { return Task::none() };
-        if h == self.surface_h {
-            return Task::none();
+        let mut tasks = Vec::new();
+        if h != self.surface_h {
+            self.surface_h = h;
+            tasks.push(Task::done(Message::SizeChange { id, size: (0, h) }));
+            if !self.up {
+                // parked: just out of sight at its new height
+                self.slide = None;
+                tasks.push(Task::done(Message::MarginChange { id, margin: (0, 0, -(h as i32), 0) }));
+            }
         }
-        self.surface_h = h;
-        if !self.up {
-            // parked: just out of sight at its new height
-            self.slide = None;
-            return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::MarginChange { id, margin: (0, 0, -(h as i32), 0) })]);
-        }
-        let mut tasks = vec![Task::done(Message::SizeChange { id, size: (0, h) })];
-        if self.slide.is_none() {
-            tasks.push(Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: h as i32 }));
+        // (sliding in: the room comes at the end of the slide)
+        if self.up && self.slide.is_none() {
+            tasks.push(Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.room() }));
         }
         Task::batch(tasks)
     }
@@ -610,7 +617,7 @@ impl Osk {
                     if let (Some(id), Some(spacer)) = (self.window, self.spacer) {
                         let h = self.height();
                         self.surface_h = h;
-                        return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: h as i32 })]);
+                        return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.room() })]);
                     }
                 }
             }
@@ -626,7 +633,7 @@ impl Osk {
                 self.slide = None;
                 if slide.showing {
                     if let Some(spacer) = self.spacer {
-                        return Task::batch([margin, Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.surface_h as i32 })]);
+                        return Task::batch([margin, Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.room() })]);
                     }
                 }
                 if !slide.showing && self.page == Page::Emoji {
