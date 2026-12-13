@@ -129,6 +129,8 @@ pub struct Settings {
     pub make_room: bool,
     /// The four shortcut keys along its top (those doing nothing aren't shown).
     pub shortcuts: [Shortcut; 4],
+    /// A finger swiping up from the bottom of the screen shows it (UniBar at the bottom sees it).
+    pub swipe: bool,
 }
 
 impl Default for Settings {
@@ -138,6 +140,7 @@ impl Default for Settings {
             opacity: 100,
             make_room: true,
             shortcuts: [Shortcut::new(Does::Search), Shortcut::new(Does::Overview), Shortcut::default(), Shortcut::default()],
+            swipe: true,
         }
     }
 }
@@ -250,7 +253,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let mut s = Settings { auto: Auto::Always, key_height: 60, opacity: 70, make_room: false, ..Default::default() };
+        let mut s = Settings { auto: Auto::Always, key_height: 60, opacity: 70, make_room: false, swipe: false, ..Default::default() };
         s.shortcuts[2] = Shortcut { does: Does::Keys, value: "Super+T".into(), icon: "🦊".into() };
         s.shortcuts[3] = Shortcut { does: Does::Command, value: "notify-send hi".into(), icon: "~/pics/x.svg".into() };
         assert_eq!(toml::from_str::<Settings>(&toml::to_string(&s).unwrap()).unwrap(), s);
@@ -260,5 +263,6 @@ mod tests {
         assert_eq!(old.shortcuts[0].does, Does::Search);
         assert_eq!(old.shortcuts[1].icon(), "overview");
         assert_eq!(old.shortcuts[2].does, Does::Nothing);
+        assert!(old.swipe);
     }
 }

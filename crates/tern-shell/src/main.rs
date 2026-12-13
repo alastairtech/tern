@@ -169,6 +169,10 @@ fn text<'a>(fragment: impl iced::widget::text::IntoFragment<'a>) -> iced::widget
 /// The font list entry that means "the system default".
 /// Width of the search box when it starts growing out of the bar's search hint.
 const START_W: f32 = 260.0;
+/// How far a finger that went down on UniBar (at the bottom) moves up, and how soon, to show the
+/// on-screen keyboard.
+const SWIPE_UP: f32 = 70.0;
+const SWIPE_WITHIN: Duration = Duration::from_millis(800);
 const INPUT_ID: &str = "tern-search-input";
 const WIFI_PW_ID: &str = "tern-wifi-password";
 const PK_INPUT_ID: &str = "tern-polkit-password";
@@ -270,6 +274,9 @@ struct Shell {
     /// wlsunset, run as the Displays page's night light says.
     night: nightlight::NightLight,
     overlay: Option<window::Id>,
+    /// A finger that went down on UniBar at the bottom: where and when, for swiping up to open
+    /// the on-screen keyboard.
+    swipe: Option<(iced::touch::Finger, f32, Instant)>,
     /// How much of the bottom the on-screen keyboard covers (tern-osk says): the search keeps
     /// above it, to be typed in with it.
     osk_height: u32,
@@ -1201,6 +1208,8 @@ enum Message {
     PowerRead(power::Power),
     /// Show or hide the on-screen keyboard (tern-osk), and how that went.
     ToggleKeyboard,
+    /// A finger on a surface: down or moved there, or lifted (None).
+    Finger(window::Id, iced::touch::Finger, Option<(Point, bool)>),
     KeyboardToggled(Result<bool, String>),
     SetProfile(String),
     ProfileSet(Result<(), String>),
@@ -1413,6 +1422,12 @@ impl Shell {
                     }
                 }
                 Event::Mouse(iced::mouse::Event::CursorMoved { position }) => Some(Message::Pointer(position)),
+                // swiping up from UniBar at the bottom shows the on-screen keyboard
+                Event::Touch(iced::touch::Event::FingerPressed { id: f, position }) => Some(Message::Finger(id, f, Some((position, true)))),
+                Event::Touch(iced::touch::Event::FingerMoved { id: f, position }) => Some(Message::Finger(id, f, Some((position, false)))),
+                Event::Touch(iced::touch::Event::FingerLifted { id: f, .. } | iced::touch::Event::FingerLost { id: f, .. }) => {
+                    Some(Message::Finger(id, f, None))
+                }
                 _ => None,
             }),
         ])
@@ -1570,6 +1585,29 @@ impl Shell {
                 }
             }
             Message::PowerRead(p) => self.power = p,
+            Message::Finger(id, finger, at) => match at {
+                Some((p, true)) => {
+                    // a new finger down: only on a bar at the bottom of the screen
+                    let on_bar = self.bars.contains(&id) && self.config.bar_position == config::BarPosition::Bottom;
+                    self.swipe = (on_bar && tern_common::osk::Settings::load().swipe).then(|| (finger, p.y, Instant::now()));
+                }
+                Some((p, false)) => {
+                    let Some((f, from, at)) = self.swipe else { return Task::none() };
+                    // up past the bar's top (and a little more), quickly: a swipe, not a drag
+                    if f == finger && from - p.y >= SWIPE_UP && at.elapsed() < SWIPE_WITHIN {
+                        self.swipe = None;
+                        return Task::perform(
+                            async { tokio::task::spawn_blocking(|| tern_common::osk::send_starting("show")).await.unwrap_or_else(|e| Err(e.to_string())) },
+                            Message::KeyboardToggled,
+                        );
+                    }
+                }
+                None => {
+                    if self.swipe.is_some_and(|(f, ..)| f == finger) {
+                        self.swipe = None;
+                    }
+                }
+            },
             Message::ToggleKeyboard => {
                 return Task::perform(
                     async { tokio::task::spawn_blocking(|| tern_common::osk::send_starting("toggle")).await.unwrap_or_else(|e| Err(e.to_string())) },

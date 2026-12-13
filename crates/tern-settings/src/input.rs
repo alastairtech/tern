@@ -452,6 +452,7 @@ pub enum Msg {
     OskKeys(f32),
     OskOpacity(f32),
     OskRoom(bool),
+    OskSwipe(bool),
     /// A shortcut key: what it does, its keys or command (saved on Enter), its icon.
     OskDoes(usize, tern_common::osk::Does),
     OskValue(usize, String),
@@ -642,6 +643,11 @@ impl InputPage {
                 self.osk.shortcuts[i].icon = t;
                 return;
             }
+            Msg::OskSwipe(on) => {
+                self.osk.swipe = on;
+                self.save_osk();
+                return;
+            }
             Msg::OskRoom(r) => {
                 self.osk.make_room = r;
                 self.save_osk();
@@ -814,6 +820,13 @@ impl InputPage {
                 "Opens by itself",
                 "When a text field is tapped or clicked. UniBar's keyboard button shows or hides it any time",
                 tern_common::osk::Auto::ALL.iter().map(|a| (a.name(), o.auto == *a, m(Msg::OskAuto(*a)))).collect(),
+            ),
+            ui::divider(),
+            ui::toggle_row(
+                "Swipe up to open",
+                "A finger swiping up from the bottom of the screen, over UniBar, opens it (with UniBar at the bottom)",
+                o.swipe,
+                |on| m(Msg::OskSwipe(on)),
             ),
             ui::divider(),
             ui::choice(
