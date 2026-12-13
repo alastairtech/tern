@@ -79,7 +79,7 @@ pub fn release_binds() -> bool {
         if std::fs::write(&p, "binds {\n    Mod { release { spawn \"true\"; } }\n}\n").is_err() {
             return false;
         }
-        let ok = std::process::Command::new("niri").arg("validate").arg("-c").arg(&p).output().is_ok_and(|o| o.status.success());
+        let ok = std::process::Command::new(tern_common::session_niri()).arg("validate").arg("-c").arg(&p).output().is_ok_and(|o| o.status.success());
         let _ = std::fs::remove_file(&p);
         ok
     })
@@ -87,7 +87,7 @@ pub fn release_binds() -> bool {
 
 /// `niri validate`, with niri's complaint as the error.
 fn validate(path: &Path) -> Result<(), String> {
-    let out = match std::process::Command::new("niri").arg("validate").arg("-c").arg(path).output() {
+    let out = match std::process::Command::new(tern_common::session_niri()).arg("validate").arg("-c").arg(path).output() {
         Ok(o) => o,
         // without niri there is nothing to check against
         Err(_) => return Ok(()),

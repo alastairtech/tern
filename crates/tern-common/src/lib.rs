@@ -23,6 +23,13 @@ pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
+/// The niri the Tern session runs: the one `tern niri` built (with Tern's patches), else the
+/// system's. Check configs with this one: the system's niri refuses the patches' binds.
+pub fn session_niri() -> PathBuf {
+    let built = home().join(".local/bin/niri-tern");
+    if built.exists() { built } else { PathBuf::from("niri") }
+}
+
 /// Made by tern-lock once every output shows the lock screen, removed when it unlocks.
 /// tern-shell waits for it before letting the computer sleep, so waking never shows the desktop.
 pub fn lock_ready_file() -> PathBuf {

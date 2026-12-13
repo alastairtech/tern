@@ -229,12 +229,6 @@ impl Settings {
     }
 }
 
-/// The niri the Tern session runs: the one `tern niri` built, else the system's.
-fn session_niri() -> PathBuf {
-    let built = crate::home().join(".local/bin/niri-tern");
-    if built.exists() { built } else { PathBuf::from("niri") }
-}
-
 /// The version in brackets in `niri --version` or `niri msg version`'s compositor line.
 fn bracketed(s: &str) -> Option<&str> {
     let (_, rest) = s.split_once('(')?;
@@ -244,7 +238,7 @@ fn bracketed(s: &str) -> Option<&str> {
 /// Whether the session's niri has Tern's touch gestures (`TouchTap4`, the newest of them), and so
 /// does the niri running now, if one is: an older one refuses the whole config while it runs.
 pub fn niri_has_gestures() -> bool {
-    let niri = session_niri();
+    let niri = crate::session_niri();
     let p = std::env::temp_dir().join(format!("tern-touch-check-{}.kdl", std::process::id()));
     if std::fs::write(&p, "binds {\n    TouchTap4 { spawn \"true\"; }\n}\n").is_err() {
         return false;
