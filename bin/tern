@@ -13,8 +13,10 @@
 #   tern comp       build tern-comp and run it in a window with UniBar and a terminal
 #   tern status     show what is installed and running
 #   tern niri       build niri from source (NIRI_SRC, default ~/Projects/niri, else the installer's
-#                   copy in ~/.local/share/tern/niri) and use it for the
-#                   Tern session from the next login (for window pictures in the switcher)
+#                   copy in ~/.local/share/tern/niri) with Tern's changes in niri/patches, and use it
+#                   for the Tern session from the next login (window pictures in the switcher,
+#                   swiping up for the on-screen keyboard). 'tern update' builds it again when
+#                   the changes change
 #   tern niri-remove  go back to the system's niri at the next login
 #   tern greeter install  build Tern's login screen and make greetd show it (asks for your
 #                   password; needs only greetd and niri, no other greeter)
@@ -40,6 +42,10 @@ if [ -z "${NIRI_SRC:-}" ]; then
 fi
 
 niri_bin() { if [ -x "$NIRI_TERN" ]; then echo "$NIRI_TERN"; else command -v niri; fi; }
+# Tern's changes to niri (animated room for the on-screen keyboard, swiping up from the bottom
+# edge), and which of them the built niri has.
+NIRI_PATCHES="$REPO/niri/patches"
+NIRI_PATCHES_STAMP="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri-patches"
 
 say() { printf '\033[1;33m::\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;31m!!\033[0m %s\n' "$*" >&2; }
@@ -80,6 +86,61 @@ update_greeter() {
         warn "Tern's login screen wasn't updated: run tern greeter install"
 }
 
+# Build niri with Tern's changes and use it for the Tern session ('tern niri').
+build_niri() {
+    [ -f "$NIRI_SRC/Cargo.toml" ] || {
+        warn "No niri source in $NIRI_SRC. Clone it first: git clone https://github.com/niri-wm/niri.git $NIRI_SRC"
+        return 1
+    }
+    # PipeWire's Rust bindings are generated with libclang
+    # (grep without -q: with pipefail, -q quitting early makes ldconfig fail on SIGPIPE)
+    if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null; then
+        warn "Building niri needs libclang. Install it first: sudo pacman -S clang"
+        return 1
+    fi
+    say "Building niri from $NIRI_SRC ($(git -C "$NIRI_SRC" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
+    # Tern's changes to niri, put in for the build and taken out after it, so the source stays as
+    # it was (and 'git pull' updates it). One that's in already (your own checkout) is left be.
+    local applied=() p
+    for p in "$NIRI_PATCHES"/*.patch; do
+        [ -f "$p" ] || continue
+        if git -C "$NIRI_SRC" apply --reverse --check "$p" 2>/dev/null; then
+            continue
+        elif git -C "$NIRI_SRC" apply "$p"; then
+            applied+=("$p")
+        else
+            warn "Tern's niri change $(basename "$p") doesn't fit this niri; building without it"
+        fi
+    done
+    local ok=0
+    cargo build --release --manifest-path "$NIRI_SRC/Cargo.toml" && ok=1
+    local i
+    for ((i = ${#applied[@]} - 1; i >= 0; i--)); do
+        git -C "$NIRI_SRC" apply -R "${applied[i]}" || warn "Couldn't take $(basename "${applied[i]}") out of $NIRI_SRC"
+    done
+    [ "$ok" = 1 ] || return 1
+    "$NIRI_SRC/target/release/niri" validate -c "$TERN_CONF/niri.kdl" >/dev/null 2>&1 || {
+        warn "The new niri refuses the Tern config, so it was not installed:"
+        "$NIRI_SRC/target/release/niri" validate -c "$TERN_CONF/niri.kdl" 2>&1 | tail -20 >&2
+        return 1
+    }
+    install -Dm755 "$NIRI_SRC/target/release/niri" "$NIRI_TERN"
+    mkdir -p "$(dirname "$NIRI_PATCHES_STAMP")"
+    niri_patches_id >"$NIRI_PATCHES_STAMP"
+    install -Dm644 "$REPO/session/tern.service" "$UNITS/tern.service"
+    systemctl --user daemon-reload 2>/dev/null || true # no user session when installed from the Arch USB
+    # touch.kdl has the swipe up from the bottom edge only for a niri that has it
+    [ -x "$BIN/tern-settings" ] && "$BIN/tern-settings" --apply-niri 2>/dev/null || true
+    say "Installed $("$NIRI_TERN" --version). The Tern session uses it from your next login;"
+    say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
+}
+
+# Which of Tern's niri changes there are, to rebuild niri when they change.
+niri_patches_id() { cat "$NIRI_PATCHES"/*.patch 2>/dev/null | sha256sum | cut -c1-16; }
+
+# A niri built by 'tern niri' without the current changes (none built: nothing to do).
+niri_outdated() { [ -x "$NIRI_TERN" ] && [ "$(cat "$NIRI_PATCHES_STAMP" 2>/dev/null)" != "$(niri_patches_id)" ]; }
+
 # Tern's niri config: your niri settings, without DMS's binds, plus Tern's binds.
 gen_niri_config() {
     mkdir -p "$TERN_CONF"
@@ -108,6 +169,7 @@ gen_niri_config() {
         echo 'include optional=true "input.kdl"'
         echo 'include "settings.kdl"'
         echo 'include "binds.kdl"'
+        echo 'include optional=true "touch.kdl"'
         echo 'include "vm.kdl"'
     } >"$TERN_CONF/niri.kdl"
     # binds.kdl (the defaults with the Shortcuts page's changes), appearance.kdl (the Windows page)
@@ -376,6 +438,10 @@ done
 case "$CMD" in
 update)
     [ "$NO_BUILD" = 1 ] || build
+    if [ "$NO_BUILD" = 0 ] && niri_outdated; then
+        say "Tern's changes to niri changed: building niri again (about 10 minutes)"
+        build_niri || warn "niri didn't build; the Tern session keeps the one it has"
+    fi
     install_files
     update_greeter
     restart_shell
@@ -429,30 +495,7 @@ comp)
     say "Starting tern-comp in a window. Keys use Alt while nested: Alt+Tab switcher, Alt+T terminal, Alt+Space search, Alt+Shift+E quit"
     "$REPO/target/release/tern-comp" -- sh -c "$BIN/tern-shell & sleep 0.5; \${TERMINAL:-alacritty} & wait"
     ;;
-niri)
-    [ -f "$NIRI_SRC/Cargo.toml" ] || {
-        warn "No niri source in $NIRI_SRC. Clone it first: git clone https://github.com/niri-wm/niri.git $NIRI_SRC"
-        exit 1
-    }
-    # PipeWire's Rust bindings are generated with libclang
-    # (grep without -q: with pipefail, -q quitting early makes ldconfig fail on SIGPIPE)
-    if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null; then
-        warn "Building niri needs libclang. Install it first: sudo pacman -S clang"
-        exit 1
-    fi
-    say "Building niri from $NIRI_SRC ($(git -C "$NIRI_SRC" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
-    cargo build --release --manifest-path "$NIRI_SRC/Cargo.toml"
-    "$NIRI_SRC/target/release/niri" validate -c "$TERN_CONF/niri.kdl" >/dev/null 2>&1 || {
-        warn "The new niri refuses the Tern config, so it was not installed:"
-        "$NIRI_SRC/target/release/niri" validate -c "$TERN_CONF/niri.kdl" 2>&1 | tail -20 >&2
-        exit 1
-    }
-    install -Dm755 "$NIRI_SRC/target/release/niri" "$NIRI_TERN"
-    install -Dm644 "$REPO/session/tern.service" "$UNITS/tern.service"
-    systemctl --user daemon-reload 2>/dev/null || true # no user session when installed from the Arch USB
-    say "Installed $("$NIRI_TERN" --version). The Tern session uses it from your next login;"
-    say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
-    ;;
+niri) build_niri || exit 1 ;;
 cursors) get_cursors ;;
 greeter)
     build_greeter() {

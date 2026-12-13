@@ -1,0 +1,15 @@
+diff --git a/src/layout/scrolling.rs b/src/layout/scrolling.rs
+index 090149c0..5c6ee4f5 100644
+--- a/src/layout/scrolling.rs
++++ b/src/layout/scrolling.rs
+@@ -4154,7 +4154,9 @@ impl<W: LayoutElement> Column<W> {
+         self.options = options;
+ 
+         if update_sizes {
+-            self.update_tile_sizes(false);
++            // Animate, so windows glide when the working area changes (an on-screen keyboard
++            // reserving room at the bottom, a bar moving).
++            self.update_tile_sizes(true);
+         }
+     }
+ 

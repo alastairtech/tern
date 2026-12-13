@@ -1583,6 +1583,9 @@ if chosen niri; then
         rebuild=1
     fi
     [ -x "$niri_tern" ] || rebuild=1
+    # Tern's own changes to niri (niri/patches) changed since it was built
+    stamp="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri-patches"
+    [ "$(cat "$stamp" 2>/dev/null)" = "$(cat "$src"/niri/patches/*.patch 2>/dev/null | sha256sum | cut -c1-16)" ] || rebuild=1
     if [ "$rebuild" = 1 ]; then
         # PipeWire's Rust bindings are generated with libclang
         if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null && [ "$PACMAN" = 1 ]; then

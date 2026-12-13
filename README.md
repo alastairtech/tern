@@ -65,7 +65,7 @@ The pieces:
 - **tern-shell** runs the bar, overview, search, menus and notifications. It uses NetworkManager for Wi-Fi,
   PipeWire for sound, BlueZ for Bluetooth and UPower for the battery.
 - **tern-settings**, **tern-lock** and **tern-wallpaper** are the settings app, the lock screen and the background.
-- **tern-osk** is the on-screen keyboard for touchscreens. It opens when you tap a text field, swipe up from UniBar, or from UniBar's
+- **tern-osk** is the on-screen keyboard for touchscreens. It opens when you tap a text field, swipe up from the bottom edge, or from UniBar's
   keyboard button. The lock and login screens have it built in. Up to four shortcut keys sit along its top
   (UniBar search and the overview to start with); each can press keys, run a command or open part of Tern, with
   an icon of your choice.
@@ -201,6 +201,11 @@ The shell drives itself from a terminal too: `tern-shell msg switcher show`, `te
 **Live window previews** need a compositor that can capture single windows (ext-image-copy-capture). niri 26.04
 can't yet; niri's main branch can. `tern niri` builds niri from `~/Projects/niri` for the Tern session only, and
 `tern niri-remove` goes back. Without it the overview shows app icons instead.
+
+It builds niri with two small changes of Tern's, in `niri/patches`: windows glide up and down when the
+on-screen keyboard makes room for itself, and a `TouchEdgeSwipeUp` bind trigger, so a finger swiping up from
+the bottom edge of the screen opens the keyboard. The patches go in for the build and come out after it, so the
+niri checkout stays clean. `tern update` builds niri again when they change.
 
 ## Licence
 

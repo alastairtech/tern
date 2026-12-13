@@ -129,7 +129,8 @@ pub struct Settings {
     pub make_room: bool,
     /// The four shortcut keys along its top (those doing nothing aren't shown).
     pub shortcuts: [Shortcut; 4],
-    /// A finger swiping up from the bottom of the screen shows it (UniBar at the bottom sees it).
+    /// A finger swiping up from the bottom edge of the screen shows it (a niri bind in touch.kdl,
+    /// which Tern Settings writes; Tern's patched niri has the gesture).
     pub swipe: bool,
 }
 

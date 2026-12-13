@@ -85,6 +85,46 @@ pub fn release_binds() -> bool {
     })
 }
 
+/// The niri the Tern session runs: the one `tern niri` built, else the system's.
+fn session_niri() -> PathBuf {
+    let built = tern_common::home().join(".local/bin/niri-tern");
+    if built.exists() { built } else { PathBuf::from("niri") }
+}
+
+/// Whether the session's niri has Tern's touch patch (the `TouchEdgeSwipeUp` bind).
+fn has_touch_swipe() -> bool {
+    let p = std::env::temp_dir().join(format!("tern-touch-check-{}.kdl", std::process::id()));
+    if std::fs::write(&p, "binds {\n    TouchEdgeSwipeUp { spawn \"true\"; }\n}\n").is_err() {
+        return false;
+    }
+    let ok = std::process::Command::new(session_niri()).arg("validate").arg("-c").arg(&p).output().is_ok_and(|o| o.status.success());
+    let _ = std::fs::remove_file(&p);
+    ok
+}
+
+pub fn touch_kdl_path() -> PathBuf {
+    dir().join("touch.kdl")
+}
+
+/// `touch.kdl`: swiping up from the bottom edge of the screen shows the on-screen keyboard, if
+/// that's on and the session's niri can (Tern's patched niri; niri reloads it by itself).
+pub fn write_touch(swipe: bool) -> Result<(), String> {
+    let text = if !swipe {
+        "// Written by Tern Settings: swiping up from the bottom edge is off (Keyboard & mouse).\n".to_string()
+    } else if has_touch_swipe() {
+        "// Written by Tern Settings (Keyboard & mouse, On-screen keyboard); changes made here are overwritten.\n\
+         binds {\n    TouchEdgeSwipeUp { spawn \"tern-osk\" \"show\"; }\n}\n"
+            .to_string()
+    } else {
+        "// Written by Tern Settings: swiping up from the bottom edge needs the niri 'tern niri' builds.\n".to_string()
+    };
+    let p = touch_kdl_path();
+    if std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
 /// `niri validate`, with niri's complaint as the error.
 fn validate(path: &Path) -> Result<(), String> {
     let out = match std::process::Command::new("niri").arg("validate").arg("-c").arg(path).output() {
@@ -561,6 +601,7 @@ pub fn apply_saved() -> Result<(), String> {
     for (p, t) in files {
         std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
     }
+    write_touch(tern_common::osk::Settings::load().swipe)?;
     // last: it changes niri.kdl, which tern update has just made
     crate::input::apply_saved()
 }

@@ -561,7 +561,11 @@ impl InputPage {
             Ok(()) => {
                 // a running keyboard takes it now (one that isn't running reads it when it starts)
                 let _ = tern_common::osk::send("reload");
-                Some(Ok("Saved".into()))
+                // swiping up from the bottom edge: niri's
+                match crate::niri::write_touch(self.osk.swipe) {
+                    Ok(()) => Some(Ok("Saved".into())),
+                    Err(e) => Some(Err(e)),
+                }
             }
             Err(e) => Some(Err(format!("Couldn't save {}: {e}", tern_common::osk::path().display()))),
         };
@@ -824,7 +828,7 @@ impl InputPage {
             ui::divider(),
             ui::toggle_row(
                 "Swipe up to open",
-                "A finger swiping up from the bottom of the screen, over UniBar, opens it (with UniBar at the bottom)",
+                "A finger swiping up from the bottom edge of the screen opens it (needs the niri “tern niri” builds)",
                 o.swipe,
                 |on| m(Msg::OskSwipe(on)),
             ),
