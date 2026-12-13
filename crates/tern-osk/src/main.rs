@@ -271,6 +271,13 @@ fn tell_unibar(height: u32) {
 impl Osk {
     fn new() -> (Osk, Task<Message>) {
         let settings = osk::Settings::load();
+        // niri's swipe up from the bottom edge, now that this niri may have it (after a login)
+        let swipe = settings.swipe;
+        std::thread::spawn(move || {
+            if let Err(e) = osk::write_touch(swipe) {
+                eprintln!("tern-osk: {e}");
+            }
+        });
         let mut osk = Osk {
             window: None,
             spacer: None,

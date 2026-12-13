@@ -562,7 +562,7 @@ impl InputPage {
                 // a running keyboard takes it now (one that isn't running reads it when it starts)
                 let _ = tern_common::osk::send("reload");
                 // swiping up from the bottom edge: niri's
-                match crate::niri::write_touch(self.osk.swipe) {
+                match tern_common::osk::write_touch(self.osk.swipe) {
                     Ok(()) => Some(Ok("Saved".into())),
                     Err(e) => Some(Err(e)),
                 }

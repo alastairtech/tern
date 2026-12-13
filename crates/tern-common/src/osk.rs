@@ -146,6 +146,68 @@ impl Default for Settings {
     }
 }
 
+/// The niri the Tern session runs: the one `tern niri` built, else the system's.
+fn session_niri() -> PathBuf {
+    let built = crate::home().join(".local/bin/niri-tern");
+    if built.exists() { built } else { PathBuf::from("niri") }
+}
+
+/// The version in brackets in `niri --version` or `niri msg version`'s compositor line.
+fn bracketed(s: &str) -> Option<&str> {
+    let (_, rest) = s.split_once('(')?;
+    rest.split_once(')').map(|(v, _)| v.trim())
+}
+
+/// Whether the session's niri has Tern's touch patch (the `TouchEdgeSwipeUp` bind), and so does
+/// the niri running now, if one is: an older one refuses the whole config while it runs.
+fn has_touch_swipe() -> bool {
+    let niri = session_niri();
+    let p = std::env::temp_dir().join(format!("tern-touch-check-{}.kdl", std::process::id()));
+    if std::fs::write(&p, "binds {\n    TouchEdgeSwipeUp { spawn \"true\"; }\n}\n").is_err() {
+        return false;
+    }
+    let ok = std::process::Command::new(&niri).arg("validate").arg("-c").arg(&p).output().is_ok_and(|o| o.status.success());
+    let _ = std::fs::remove_file(&p);
+    if !ok {
+        return false;
+    }
+    if std::env::var_os("NIRI_SOCKET").is_none() {
+        return true;
+    }
+    let out = |args: &[&str]| std::process::Command::new(&niri).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let installed = out(&["--version"]);
+    let running = out(&["msg", "version"]);
+    let running = running.lines().find(|l| l.starts_with("Compositor")).unwrap_or("");
+    match (bracketed(&installed), bracketed(running)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn touch_kdl_path() -> PathBuf {
+    crate::config_dir().join("touch.kdl")
+}
+
+/// `touch.kdl` (included by the Tern session's niri config): swiping up from the bottom edge of
+/// the screen shows the keyboard, if that's on and niri can. Tern Settings writes it, and
+/// tern-osk as it starts (after logging in to a niri that has just gained the gesture).
+pub fn write_touch(swipe: bool) -> Result<(), String> {
+    let text = if !swipe {
+        "// Written by Tern: swiping up from the bottom edge is off (Tern Settings, Keyboard & mouse).\n".to_string()
+    } else if has_touch_swipe() {
+        "// Written by Tern (Tern Settings, Keyboard & mouse: On-screen keyboard); changes made here are overwritten.\n\
+         binds {\n    TouchEdgeSwipeUp { spawn \"tern-osk\" \"show\"; }\n}\n"
+            .to_string()
+    } else {
+        "// Written by Tern: swiping up from the bottom edge needs the niri 'tern niri' builds, running.\n".to_string()
+    };
+    let p = touch_kdl_path();
+    if std::fs::read_to_string(&p).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
 pub fn path() -> PathBuf {
     crate::config_dir().join("osk.toml")
 }
@@ -250,6 +312,13 @@ mod tests {
         // more than one word
         assert!(has_bit("1 0", 64));
         assert!(!has_bit("1 0", 0));
+    }
+
+    #[test]
+    fn versions() {
+        assert_eq!(bracketed("niri 26.04 (v26.04-352-gcdd93aa1-modified)\n"), Some("v26.04-352-gcdd93aa1-modified"));
+        assert_eq!(bracketed("Compositor version: 26.04 (v26.04-352-gcdd93aa1)"), Some("v26.04-352-gcdd93aa1"));
+        assert_eq!(bracketed("niri 26.04"), None);
     }
 
     #[test]
