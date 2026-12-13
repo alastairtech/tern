@@ -31,6 +31,92 @@ impl Auto {
     }
 }
 
+/// What a shortcut key does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Does {
+    /// No key.
+    #[default]
+    Nothing,
+    /// UniBar's search (Super+Space).
+    Search,
+    /// The overview (Super+Tab).
+    Overview,
+    Clipboard,
+    Screenshot,
+    Settings,
+    Terminal,
+    CloseWindow,
+    /// Keys pressed together, as in "Super+T" (the shortcut's `value`).
+    Keys,
+    /// A shell command (the shortcut's `value`).
+    Command,
+}
+
+impl Does {
+    pub const ALL: [Does; 10] =
+        [Does::Nothing, Does::Search, Does::Overview, Does::Clipboard, Does::Screenshot, Does::Settings, Does::Terminal, Does::CloseWindow, Does::Keys, Does::Command];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Does::Nothing => "Nothing",
+            Does::Search => "UniBar search",
+            Does::Overview => "Overview",
+            Does::Clipboard => "Clipboard history",
+            Does::Screenshot => "Screenshot",
+            Does::Settings => "Tern Settings",
+            Does::Terminal => "Terminal",
+            Does::CloseWindow => "Close window",
+            Does::Keys => "Keys…",
+            Does::Command => "Command…",
+        }
+    }
+
+    /// The icon it has unless another is chosen (a name in tern-shell's icons::NAMED, or text).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Does::Nothing => "",
+            Does::Search => "search",
+            Does::Overview => "overview",
+            Does::Clipboard => "clipboard",
+            Does::Screenshot => "camera",
+            Does::Settings => "settings",
+            Does::Terminal | Does::Command => "terminal",
+            Does::CloseWindow => "✕",
+            Does::Keys => "keyboard",
+        }
+    }
+}
+
+impl std::fmt::Display for Does {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// One of the keyboard's shortcut keys, along its top.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcut {
+    pub does: Does,
+    /// The keys ("Super+T") or the command.
+    pub value: String,
+    /// Empty: the action's own. Else an icon's name (tern-shell's icons::NAMED), a picture's
+    /// path (SVG or PNG; ~ for home), or text (an emoji, a letter or two).
+    pub icon: String,
+}
+
+impl Shortcut {
+    pub fn new(does: Does) -> Shortcut {
+        Shortcut { does, ..Default::default() }
+    }
+
+    /// The icon to show: the one chosen, or the action's.
+    pub fn icon(&self) -> &str {
+        if self.icon.trim().is_empty() { self.does.icon() } else { self.icon.trim() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,11 +127,18 @@ pub struct Settings {
     pub opacity: u32,
     /// Windows move up out of its way (else it covers their bottom).
     pub make_room: bool,
+    /// The four shortcut keys along its top (those doing nothing aren't shown).
+    pub shortcuts: [Shortcut; 4],
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { auto: Auto::Touchscreen, key_height: 54, opacity: 100, make_room: true }
+        Settings {
+            auto: Auto::Touchscreen, key_height: 54,
+            opacity: 100,
+            make_room: true,
+            shortcuts: [Shortcut::new(Does::Search), Shortcut::new(Does::Overview), Shortcut::default(), Shortcut::default()],
+        }
     }
 }
 
@@ -157,8 +250,15 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings { auto: Auto::Always, key_height: 60, opacity: 70, make_room: false };
+        let mut s = Settings { auto: Auto::Always, key_height: 60, opacity: 70, make_room: false, ..Default::default() };
+        s.shortcuts[2] = Shortcut { does: Does::Keys, value: "Super+T".into(), icon: "🦊".into() };
+        s.shortcuts[3] = Shortcut { does: Does::Command, value: "notify-send hi".into(), icon: "~/pics/x.svg".into() };
         assert_eq!(toml::from_str::<Settings>(&toml::to_string(&s).unwrap()).unwrap(), s);
         assert_eq!(toml::from_str::<Settings>("").unwrap(), Settings::default());
+        // a file from before shortcut keys: the first two are search and the overview
+        let old: Settings = toml::from_str("auto = \"never\"\nkey_height = 54\n").unwrap();
+        assert_eq!(old.shortcuts[0].does, Does::Search);
+        assert_eq!(old.shortcuts[1].icon(), "overview");
+        assert_eq!(old.shortcuts[2].does, Does::Nothing);
     }
 }

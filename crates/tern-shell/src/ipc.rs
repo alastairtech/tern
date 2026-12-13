@@ -10,6 +10,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// The on-screen keyboard covers this much of the bottom now (0: it's gone).
+    Osk(u32),
     SearchToggle,
     SearchOpen(String),
     SearchClose,
@@ -81,6 +83,7 @@ fn parse(line: &str) -> Option<Command> {
         ("session", "toggle") => Some(Command::SessionToggle),
         ("session", "open") => Some(Command::SessionOpen),
         ("session", "close") => Some(Command::SessionClose),
+        ("osk", h) => h.parse().ok().map(Command::Osk),
         ("search", "query") => Some(Command::SearchOpen(parts.next().unwrap_or("").to_string())),
         _ => None,
     }

@@ -452,6 +452,11 @@ pub enum Msg {
     OskKeys(f32),
     OskOpacity(f32),
     OskRoom(bool),
+    /// A shortcut key: what it does, its keys or command (saved on Enter), its icon.
+    OskDoes(usize, tern_common::osk::Does),
+    OskValue(usize, String),
+    OskIcon(usize, IconChoice),
+    OskIconText(usize, String),
     OskSave,
 }
 
@@ -471,6 +476,43 @@ pub struct InputPage {
     tern_session: bool,
     osk: tern_common::osk::Settings,
     touchscreen: bool,
+    /// UniBar's icon style, for the shortcut keys' icons.
+    icon_set: crate::config::IconSet,
+}
+
+/// A shortcut key's icon, as picked: the action's own, one of Tern's, or text or a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconChoice {
+    Own,
+    Named(&'static str),
+    Custom,
+}
+
+impl std::fmt::Display for IconChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IconChoice::Own => f.write_str("Its own"),
+            IconChoice::Named(n) => {
+                let mut c = n.chars();
+                let first = c.next().map(|x| x.to_uppercase().collect::<String>()).unwrap_or_default();
+                write!(f, "{first}{}", c.as_str())
+            }
+            IconChoice::Custom => f.write_str("Custom…"),
+        }
+    }
+}
+
+impl IconChoice {
+    fn of(s: &tern_common::osk::Shortcut) -> IconChoice {
+        let icon = s.icon.trim();
+        if icon.is_empty() {
+            IconChoice::Own
+        } else if let Some(n) = crate::icons::NAMED.iter().find(|n| **n == icon) {
+            IconChoice::Named(n)
+        } else {
+            IconChoice::Custom
+        }
+    }
 }
 
 impl InputPage {
@@ -485,7 +527,7 @@ impl InputPage {
     pub fn new() -> InputPage {
         let (input, managed) = Input::load();
         let (layouts, variants) = xkb_lists();
-        InputPage { input, managed, layouts, variants, touchpad: has_touchpad(), others: other_sources(), status: None, tern_session: niri::in_tern_session(), osk: tern_common::osk::Settings::load(), touchscreen: tern_common::osk::has_touchscreen() }
+        InputPage { input, managed, layouts, variants, touchpad: has_touchpad(), others: other_sources(), status: None, tern_session: niri::in_tern_session(), osk: tern_common::osk::Settings::load(), touchscreen: tern_common::osk::has_touchscreen(), icon_set: crate::config::Config::load().icons }
     }
 
     fn save(&mut self) {
@@ -575,6 +617,29 @@ impl InputPage {
             }
             Msg::OskKeys(v) => {
                 self.osk.key_height = v.round() as u32;
+                return;
+            }
+            Msg::OskDoes(i, d) => {
+                self.osk.shortcuts[i].does = d;
+                self.save_osk();
+                return;
+            }
+            Msg::OskValue(i, v) => {
+                self.osk.shortcuts[i].value = v;
+                return;
+            }
+            Msg::OskIcon(i, c) => {
+                self.osk.shortcuts[i].icon = match c {
+                    IconChoice::Own => String::new(),
+                    IconChoice::Named(n) => n.to_string(),
+                    // something to change: a star, until it's typed over
+                    IconChoice::Custom => "★".into(),
+                };
+                self.save_osk();
+                return;
+            }
+            Msg::OskIconText(i, t) => {
+                self.osk.shortcuts[i].icon = t;
                 return;
             }
             Msg::OskRoom(r) => {
@@ -762,6 +827,60 @@ impl InputPage {
             ui::slider_row("Background opacity", o.opacity, 30.0..=100.0, "%", |x| m(Msg::OskOpacity(x)), m(Msg::OskSave)),
             text("How much shows through behind the keys").size(ui::SIZE - 2.0).color(ui::dim()),
         ];
+        let mut keys = column![
+            text("Shortcut keys").color(ui::text_colour()),
+            text("Along the keyboard's top: the first two at the left, the others at the right. Keys are pressed together, as in Super+T or Ctrl+Alt+Delete. An icon can be an emoji, a letter or two, or a picture's path (SVG or PNG). Text is saved on Enter")
+                .size(ui::SIZE - 2.0)
+                .color(ui::dim()),
+        ]
+        .spacing(6)
+        .padding([10, 0]);
+        let glyphs = crate::icons::of(self.icon_set);
+        let mut icon_choices = vec![IconChoice::Own];
+        icon_choices.extend(crate::icons::NAMED.iter().map(|n| IconChoice::Named(n)));
+        icon_choices.push(IconChoice::Custom);
+        for (i, s) in o.shortcuts.iter().enumerate() {
+            let mut line = row![
+                text(format!("Key {}", i + 1)).color(ui::dim()).width(48),
+                ui::pick(tern_common::osk::Does::ALL.to_vec(), Some(s.does), move |d| m(Msg::OskDoes(i, d)), 170.0, ui::font()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if matches!(s.does, tern_common::osk::Does::Keys | tern_common::osk::Does::Command) {
+                let hint = if s.does == tern_common::osk::Does::Keys { "Super+T" } else { "a command" };
+                line = line.push(
+                    text_input(hint, &s.value)
+                        .on_input(move |t| m(Msg::OskValue(i, t)))
+                        .on_submit(m(Msg::OskSave))
+                        .font(ui::mono())
+                        .width(Length::Fill)
+                        .padding([6, 8])
+                        .style(ui::input_style(false)),
+                );
+            } else {
+                line = line.push(iced::widget::Space::new().width(Length::Fill));
+            }
+            if s.does != tern_common::osk::Does::Nothing {
+                let choice = IconChoice::of(s);
+                line = line.push(ui::pick(icon_choices.clone(), Some(choice), move |c| m(Msg::OskIcon(i, c)), 150.0, ui::font()));
+                if choice == IconChoice::Custom {
+                    line = line.push(text_input("★", &s.icon).on_input(move |t| m(Msg::OskIconText(i, t))).on_submit(m(Msg::OskSave)).width(140).padding([6, 8]).style(ui::input_style(false)));
+                }
+                // what it'll look like (pictures and text are shown as they are on the keyboard)
+                let shown: El = match glyphs.named(s.icon()) {
+                    Some(bytes) => iced::widget::svg(iced::widget::svg::Handle::from_memory(bytes))
+                        .width(20)
+                        .height(20)
+                        .style(|_, _| iced::widget::svg::Style { color: Some(ui::text_colour()) })
+                        .into(),
+                    None if s.icon().starts_with('/') || s.icon().starts_with("~/") => text("🖼").into(),
+                    None => text(s.icon().chars().take(3).collect::<String>()).size(16).into(),
+                };
+                line = line.push(iced::widget::container(shown).center_x(28));
+            }
+            keys = keys.push(line);
+        }
+        let osk = osk.push(ui::divider()).push(keys);
         body = body.push(ui::section("ON-SCREEN KEYBOARD"));
         if !self.touchscreen {
             body = body.push(text("No touchscreen found: “With a touchscreen” keeps it closed until one is connected.").size(ui::SIZE - 1.0).color(ui::dim()));

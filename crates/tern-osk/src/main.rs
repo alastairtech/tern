@@ -11,7 +11,8 @@
 //! physical keyboard has; see wl.rs. It opens by itself when a text field takes focus (Tern
 //! Settings > Keyboard & mouse: never, with a touchscreen, or always), with the number pad for
 //! number fields, and closes again when the field loses focus, unless it was opened by hand.
-//! The keyboard itself is board.rs, which the lock and login screens use too.
+//! The keyboard itself is board.rs, which the lock and login screens use too. Along its top, up
+//! to four shortcut keys (Tern Settings: UniBar's search and the overview to start with).
 
 #[path = "../../tern-shell/src/config.rs"]
 #[allow(dead_code)]
@@ -19,6 +20,9 @@ mod config;
 #[path = "../../tern-shell/src/fonts.rs"]
 #[allow(dead_code)]
 mod fonts;
+#[path = "../../tern-shell/src/icons.rs"]
+#[allow(dead_code)]
+mod icons;
 #[path = "../../tern-settings/src/ui.rs"]
 #[allow(dead_code)]
 mod ui;
@@ -35,6 +39,7 @@ use iced_layershell::settings::{LayerShellSettings, Settings, StartMode};
 use iced_layershell::to_layer_message;
 use tern_common::osk;
 use tern_osk::keys::Page;
+use tern_osk::board::Icon;
 use tern_osk::{Board, Look, Mode, Out, wl};
 
 /// Showing, for the socket's answers.
@@ -212,6 +217,57 @@ fn look(settings: &osk::Settings) -> Look {
     }
 }
 
+/// A shortcut key's icon: one of Tern's (in UniBar's icon style), a picture, or text.
+fn shortcut_icon(s: &osk::Shortcut) -> Option<Icon> {
+    if s.does == osk::Does::Nothing {
+        return None;
+    }
+    let name = s.icon();
+    let set = config::Config::load().icons;
+    if let Some(bytes) = icons::of(set).named(name) {
+        return Some(Icon::Svg(iced::widget::svg::Handle::from_memory(bytes)));
+    }
+    let path = match name.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(rest)),
+        None if name.starts_with('/') => Some(std::path::PathBuf::from(name)),
+        None => None,
+    };
+    if let Some(p) = path {
+        return Some(if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            Icon::Svg(iced::widget::svg::Handle::from_path(p))
+        } else {
+            Icon::Image(iced::widget::image::Handle::from_path(p))
+        });
+    }
+    Some(Icon::Text(name.chars().take(3).collect()))
+}
+
+/// Run a program in the background, finding Tern's in ~/.local/bin (the service's PATH may not
+/// have it).
+fn run(program: &str, args: &[&str]) {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let local = format!("{home}/.local/bin");
+    let path = format!("{local}:{}", std::env::var("PATH").unwrap_or_default());
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args).env("PATH", path).stdin(std::process::Stdio::null());
+    std::thread::spawn(move || match cmd.status() {
+        Ok(_) => {}
+        Err(e) => eprintln!("tern-osk: couldn't run a shortcut: {e}"),
+    });
+}
+
+/// Tell UniBar how much of the bottom the keyboard covers (0: none), so its search sits above.
+fn tell_unibar(height: u32) {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let path = dir.join(format!("tern-shell-{display}.sock"));
+    std::thread::spawn(move || {
+        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(path) {
+            let _ = s.write_all(format!("osk {height}\n").as_bytes());
+        }
+    });
+}
+
 impl Osk {
     fn new() -> (Osk, Task<Message>) {
         let settings = osk::Settings::load();
@@ -221,7 +277,11 @@ impl Osk {
             up: false,
             surface_h: 0,
             slide: None,
-            board: Board::new(Mode::Typing, look(&settings), settings.key_height),
+            board: {
+                let mut b = Board::new(Mode::Typing, look(&settings), settings.key_height);
+                b.set_shortcuts(settings.shortcuts.each_ref().map(shortcut_icon));
+                b
+            },
             focus: wl::Focus::default(),
             auto_shown: false,
             dismissed: false,
@@ -294,6 +354,30 @@ impl Osk {
         self.settings = osk::Settings::load();
         self.board.look = look(&self.settings);
         self.board.key_height = self.settings.key_height;
+        self.board.set_shortcuts(self.settings.shortcuts.each_ref().map(shortcut_icon));
+    }
+
+    /// A shortcut key: what it does.
+    fn shortcut(&self, i: usize) {
+        let Some(s) = self.settings.shortcuts.get(i) else { return };
+        let shell = |a: &str, b: &str| run("tern-shell", &["msg", a, b]);
+        match s.does {
+            osk::Does::Nothing => {}
+            osk::Does::Search => shell("search", "toggle"),
+            osk::Does::Overview => shell("switcher", "show"),
+            osk::Does::Clipboard => shell("clipboard", "toggle"),
+            osk::Does::Screenshot => shell("screenshot", "toggle"),
+            osk::Does::CloseWindow => shell("window", "close"),
+            osk::Does::Settings => run("tern-settings", &[]),
+            osk::Does::Terminal => run("tern-terminal", &[]),
+            osk::Does::Keys => {
+                if let Err(e) = self.board.press_combo(&s.value) {
+                    eprintln!("tern-osk: shortcut {}: {e}", i + 1);
+                }
+            }
+            osk::Does::Command if !s.value.trim().is_empty() => run("sh", &["-c", s.value.trim()]),
+            osk::Does::Command => {}
+        }
     }
 
     /// The surface and its room at the board's height, if that changed.
@@ -311,6 +395,7 @@ impl Osk {
             tasks.push(Task::done(Message::MarginChange { id, margin: (0, 0, -(h as i32), 0) }));
         } else if self.slide.is_none() {
             tasks.push(Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.room() }));
+            tell_unibar(h);
         }
         Task::batch(tasks)
     }
@@ -359,6 +444,7 @@ impl Osk {
         let from = self.offset();
         self.slide = Some(Slide { showing: false, start: Instant::now(), from, to: self.surface_h as f32, length: SLIDE_OUT });
         self.up = false;
+        tell_unibar(0);
         match self.spacer {
             Some(spacer) => Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: 0 }),
             None => Task::none(),
@@ -414,6 +500,10 @@ impl Osk {
                         self.hide()
                     }
                     Out::Focus(f) => self.focus(f),
+                    Out::Shortcut(i) => {
+                        self.shortcut(i);
+                        Task::none()
+                    }
                     // a page with more or fewer rows
                     Out::None | Out::Key(..) => self.fit(),
                 };
@@ -457,6 +547,7 @@ impl Osk {
                 }
                 self.slide = None;
                 if slide.showing {
+                    tell_unibar(self.surface_h);
                     if let Some(spacer) = self.spacer {
                         return Task::batch([margin, Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: self.room() })]);
                     }

@@ -7,7 +7,7 @@ description = "Tern's on-screen keyboard, for touchscreens"
 
 [dependencies]
 chrono = "0.4.45"
-iced = { version = "0.14", features = ["tokio"] }
+iced = { version = "0.14", features = ["image", "svg", "tokio"] }
 iced_layershell = "0.19.1"
 libc = "0.2"
 serde = { version = "1.0.229", features = ["derive"] }

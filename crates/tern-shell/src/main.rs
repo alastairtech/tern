@@ -18,6 +18,7 @@ mod notegroups;
 #[allow(dead_code)]
 mod fonts;
 mod hw;
+#[allow(dead_code)]
 mod icons;
 mod idle;
 mod locker;
@@ -269,6 +270,9 @@ struct Shell {
     /// wlsunset, run as the Displays page's night light says.
     night: nightlight::NightLight,
     overlay: Option<window::Id>,
+    /// How much of the bottom the on-screen keyboard covers (tern-osk says): the search keeps
+    /// above it, to be typed in with it.
+    osk_height: u32,
     apps: Arc<Vec<App>>,
     toplevels: Option<Toplevels>,
     windows: Vec<Window>,
@@ -1477,6 +1481,12 @@ impl Shell {
             Message::Ipc(ipc::Command::SearchToggle) => {
                 return if self.overlay.is_some() { self.update(Message::CloseSearch) } else { self.update(Message::OpenSearch(String::new())) };
             }
+            Message::Ipc(ipc::Command::Osk(h)) => {
+                self.osk_height = h;
+                if let Some(id) = self.overlay {
+                    return Task::done(Message::MarginChange { id, margin: (0, 0, h as i32, 0) });
+                }
+            }
             Message::Ipc(ipc::Command::SearchOpen(q)) => return self.update(Message::OpenSearch(q)),
             Message::Ipc(ipc::Command::SearchClose) => return self.update(Message::CloseSearch),
             Message::AnimFrame => {
@@ -2138,7 +2148,7 @@ impl Shell {
                     layer: Layer::Overlay,
                     anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
                     exclusive_zone: Some(-1),
-                    margin: None,
+                    margin: Some((0, 0, self.osk_height as i32, 0)),
                     keyboard_interactivity: KeyboardInteractivity::Exclusive,
                     output_option: OutputOption::Active,
                     events_transparent: false,

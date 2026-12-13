@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use iced::widget::{column, container, mouse_area, row, scrollable, text};
+use iced::widget::{Space, column, container, image, mouse_area, row, scrollable, svg, text};
 use iced::{Alignment, Border, Color, Element, Font, Length, Subscription, Task, keyboard};
 
 use crate::emoji;
@@ -74,11 +74,24 @@ pub enum Msg {
     /// Ask niri which layout is in use, and its answer (index and name).
     CheckGroup,
     Group(Option<(u32, String)>),
+    /// A shortcut key was tapped (let go over it).
+    Shortcut(usize),
+}
+
+/// A shortcut key's icon.
+#[derive(Debug, Clone)]
+pub enum Icon {
+    Svg(svg::Handle),
+    Image(image::Handle),
+    /// An emoji, a letter or two.
+    Text(String),
 }
 
 /// What the app it's in has to do.
 #[derive(Debug, Clone)]
 pub enum Out {
+    /// A shortcut key (0–3).
+    Shortcut(usize),
     None,
     /// The Hide key.
     Hide,
@@ -108,6 +121,8 @@ pub struct Board {
     emoji_tab: usize,
     emoji_down: Option<String>,
     recent: Vec<String>,
+    /// The four shortcut keys along the top: None for those doing nothing (Typing).
+    shortcuts: [Option<Icon>; 4],
 }
 
 /// niri's layout in use: its index and name.
@@ -117,6 +132,67 @@ fn niri_group() -> Option<(u32, String)> {
     let idx = v.get("current_idx")?.as_u64()? as u32;
     let name = v.get("names")?.get(idx as usize)?.as_str()?.to_string();
     Some((idx, name))
+}
+
+/// Keys pressed together, as in "Super+T": the key, and the keys to hold around it.
+pub fn parse_combo(combo: &str, layout: &Layout) -> Result<(u32, Vec<u32>), String> {
+    let parts: Vec<&str> = combo.split('+').map(str::trim).collect();
+    // "Ctrl++": the key is the plus
+    let (mods, key) = match parts.as_slice() {
+        [.., "", ""] => (&parts[..parts.len() - 2], "+"),
+        [mods @ .., key] => (mods, *key),
+        [] => return Err("no keys".into()),
+    };
+    let mut held = Vec::new();
+    for m in mods {
+        held.push(match m.to_lowercase().as_str() {
+            "ctrl" | "control" => code::LEFTCTRL,
+            "alt" => code::LEFTALT,
+            "shift" => code::LEFTSHIFT,
+            "super" | "mod" | "meta" | "win" | "logo" => code::LEFTMETA,
+            "altgr" => code::RIGHTALT,
+            other => return Err(format!("unknown modifier: {other}")),
+        });
+    }
+    let lower = key.to_lowercase();
+    let named = match lower.as_str() {
+        "enter" | "return" => Some(code::ENTER),
+        "tab" => Some(code::TAB),
+        "esc" | "escape" => Some(code::ESC),
+        "space" => Some(code::SPACE),
+        "backspace" => Some(code::BACKSPACE),
+        "delete" | "del" => Some(code::DELETE),
+        "home" => Some(code::HOME),
+        "end" => Some(code::END),
+        "pageup" | "pgup" => Some(code::PAGEUP),
+        "pagedown" | "pgdn" => Some(code::PAGEDOWN),
+        "up" => Some(code::UP),
+        "down" => Some(code::DOWN),
+        "left" => Some(code::LEFT),
+        "right" => Some(code::RIGHT),
+        "insert" => Some(110),
+        "print" => Some(99),
+        f if f.len() > 1 && f.starts_with('f') => match f[1..].parse::<u32>() {
+            Ok(n @ 1..=10) => Some(58 + n),
+            Ok(11) => Some(87),
+            Ok(12) => Some(88),
+            _ => None,
+        },
+        _ => None,
+    };
+    let code = match named {
+        Some(c) => c,
+        None => {
+            let mut chars = key.chars();
+            let (Some(ch), None) = (chars.next(), chars.next()) else { return Err(format!("unknown key: {key}")) };
+            // a letter by its lower case, so Shift is only there when asked for
+            let ch = ch.to_lowercase().next().unwrap_or(ch);
+            let (c, level) = layout.find(ch).ok_or_else(|| format!("{ch} isn't in the keyboard layout"))?;
+            held.extend_from_slice(keys::level_mods(level));
+            c
+        }
+    };
+    Ok((code, held))
 }
 
 /// The key a physical keyboard's named key would be, for InApp.
@@ -160,7 +236,25 @@ impl Board {
             emoji_tab: 1,
             emoji_down: None,
             recent: if mode == Mode::Typing { emoji::load_recent() } else { Vec::new() },
+            shortcuts: Default::default(),
         }
+    }
+
+    pub fn set_shortcuts(&mut self, keys: [Option<Icon>; 4]) {
+        self.shortcuts = keys;
+    }
+
+    /// The strip of shortcut keys along the top, if any: its height, with the gap under it.
+    fn strip_height(&self) -> f32 {
+        if self.mode == Mode::Typing && self.shortcuts.iter().any(Option::is_some) { (self.key_height as f32 * 0.8).round() + GAP } else { 0.0 }
+    }
+
+    /// Press keys together, as in "Super+T", "Ctrl+Alt+Delete" or "F5" (Typing).
+    pub fn press_combo(&self, combo: &str) -> Result<(), String> {
+        let (Some(h), Some(layout)) = (&self.handle, &self.layout) else { return Err("the keyboard isn't ready".into()) };
+        let (code, held) = parse_combo(combo, layout)?;
+        h.tap(code, &held);
+        Ok(())
     }
 
     fn rows(&self) -> Vec<Vec<Key>> {
@@ -170,7 +264,7 @@ impl Board {
     /// Its height, in pixels.
     pub fn height(&self) -> u32 {
         let rows = self.rows().len() as f32;
-        (rows * self.key_height as f32 + (rows - 1.0) * GAP + PAD * 2.0).round() as u32
+        (rows * self.key_height as f32 + (rows - 1.0) * GAP + PAD * 2.0 + self.strip_height()).round() as u32
     }
 
     pub fn page(&self) -> Page {
@@ -389,6 +483,7 @@ impl Board {
                 Out::None
             }
             Msg::CheckGroup => return (self.check_group(), Out::None),
+            Msg::Shortcut(i) => Out::Shortcut(i),
             Msg::Group(g) => {
                 if let Some((idx, name)) = g {
                     if let Some(l) = &mut self.layout {
@@ -511,6 +606,9 @@ impl Board {
         let held = self.held.map(|(r, c, sub, ..)| (r, c, sub));
         let key_h = self.key_height as f32;
         let mut col = column![].spacing(GAP);
+        if self.strip_height() > 0.0 {
+            col = col.push(self.strip());
+        }
         if self.page == Page::Emoji {
             col = col.push(self.emoji_grid(3.0 * key_h + 2.0 * GAP)).push(self.emoji_tabs(key_h));
         } else {
@@ -548,6 +646,43 @@ impl Board {
             .align_y(Alignment::Center)
             .style(move |_| container::Style { background: Some(bg.into()), ..Default::default() })
             .into()
+    }
+
+    /// The shortcut keys: the first two at the left, the others at the right.
+    fn strip(&self) -> Element<'_, Msg> {
+        let lk = self.look;
+        let h = (self.key_height as f32 * 0.8).round();
+        let size = (h * 0.5).clamp(16.0, 28.0);
+        let key = |i: usize, icon: &Icon| -> Element<'_, Msg> {
+            let glyph: Element<'_, Msg> = match icon {
+                Icon::Svg(s) => svg(s.clone()).width(size).height(size).style(move |_, _| svg::Style { color: Some(lk.text) }).into(),
+                Icon::Image(p) => image(p.clone()).width(size).height(size).into(),
+                Icon::Text(t) => text(t.clone()).font(lk.font).size(size * 0.9).color(lk.text).center().into(),
+            };
+            let face = container(glyph).center(Length::Fill).style(move |_| container::Style {
+                background: Some(lk.surface.into()),
+                border: Border { radius: 8.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+            // on letting go, as a button: a finger brushing it on the way to the keys doesn't
+            // set it off
+            container(mouse_area(face).on_release(Msg::Shortcut(i))).width(Length::FillPortion(6)).into()
+        };
+        let mut line = row![].spacing(GAP).height(h);
+        let mut used = 0;
+        for (i, icon) in self.shortcuts.iter().enumerate().take(2) {
+            if let Some(icon) = icon {
+                line = line.push(key(i, icon));
+                used += 6;
+            }
+        }
+        let right: Vec<(usize, &Icon)> = self.shortcuts.iter().enumerate().skip(2).filter_map(|(i, s)| s.as_ref().map(|s| (i, s))).collect();
+        // the rest of the width between (the strip is as wide as a row of keys: 50 parts)
+        line = line.push(Space::new().width(Length::FillPortion((50 - used - 6 * right.len() as u16).max(1))));
+        for (i, icon) in right {
+            line = line.push(key(i, icon));
+        }
+        line.into()
     }
 
     /// The emoji of the tab, in rows of 12 that scroll.
@@ -606,5 +741,25 @@ impl Board {
         let down = held == Some((usize::MAX, 1, 0));
         line = line.push(container(self.face(back, down, false, Msg::Down(usize::MAX, 1, 0))).width(Length::FillPortion(4)));
         line.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combos() {
+        let Some(us) = Layout::from_names("us", "") else { return };
+        assert_eq!(parse_combo("Super+T", &us), Ok((20, vec![code::LEFTMETA])));
+        assert_eq!(parse_combo("ctrl + alt + Delete", &us), Ok((code::DELETE, vec![code::LEFTCTRL, code::LEFTALT])));
+        assert_eq!(parse_combo("F5", &us), Ok((63, vec![])));
+        assert_eq!(parse_combo("F12", &us), Ok((88, vec![])));
+        // a character Shift gives brings Shift along
+        assert_eq!(parse_combo("Ctrl+?", &us), Ok((53, vec![code::LEFTCTRL, code::LEFTSHIFT])));
+        // "Ctrl++": the plus (the number pad's, which needs no Shift)
+        assert_eq!(parse_combo("Ctrl++", &us), Ok((78, vec![code::LEFTCTRL])));
+        assert!(parse_combo("Hyper+T", &us).is_err());
+        assert!(parse_combo("Super+Banana", &us).is_err());
     }
 }

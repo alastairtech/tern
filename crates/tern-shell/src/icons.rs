@@ -40,6 +40,10 @@ pub struct Glyphs {
     pub camera: &'static [u8],
     pub clipboard: &'static [u8],
     pub keyboard: &'static [u8],
+    /// For the on-screen keyboard's shortcut keys.
+    pub search: &'static [u8],
+    pub overview: &'static [u8],
+    pub terminal: &'static [u8],
     /// Removable drives (bar item and its menu).
     pub drive: &'static [u8],
     /// Light, dim or dark (the side panel's Mode tile).
@@ -84,6 +88,9 @@ macro_rules! glyphs {
             camera: include_bytes!(concat!("../icons/", $dir, "/camera.svg")),
             clipboard: include_bytes!(concat!("../icons/", $dir, "/clipboard.svg")),
             keyboard: include_bytes!(concat!("../icons/", $dir, "/keyboard.svg")),
+            search: include_bytes!(concat!("../icons/", $dir, "/search.svg")),
+            overview: include_bytes!(concat!("../icons/", $dir, "/overview.svg")),
+            terminal: include_bytes!(concat!("../icons/", $dir, "/terminal.svg")),
             drive: include_bytes!(concat!("../icons/", $dir, "/drive.svg")),
             contrast: include_bytes!(concat!("../icons/", $dir, "/contrast.svg")),
         }
@@ -110,7 +117,37 @@ pub fn of(set: IconSet) -> &'static Glyphs {
     }
 }
 
+/// The icons that can be picked by name (the on-screen keyboard's shortcut keys).
+pub const NAMED: [&str; 17] = [
+    "search", "overview", "terminal", "keyboard", "clipboard", "camera", "settings", "power", "lock", "bell", "music",
+    "calendar", "activity", "brightness", "contrast", "bluetooth", "drive",
+];
+
 impl Glyphs {
+    /// An icon by its name in `NAMED`.
+    pub fn named(&self, name: &str) -> Option<&'static [u8]> {
+        Some(match name {
+            "search" => self.search,
+            "overview" => self.overview,
+            "terminal" => self.terminal,
+            "keyboard" => self.keyboard,
+            "clipboard" => self.clipboard,
+            "camera" => self.camera,
+            "settings" => self.settings,
+            "power" => self.power,
+            "lock" => self.lock,
+            "bell" => self.bell,
+            "music" => self.music,
+            "calendar" => self.calendar,
+            "activity" => self.activity,
+            "brightness" => self.brightness,
+            "contrast" => self.contrast,
+            "bluetooth" => self.bluetooth,
+            "drive" => self.drive,
+            _ => return None,
+        })
+    }
+
     pub fn volume(&self, v: u8, muted: bool) -> &'static [u8] {
         match (muted, v) {
             (true, _) => self.volume_muted,
