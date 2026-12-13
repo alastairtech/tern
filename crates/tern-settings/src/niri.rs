@@ -561,7 +561,7 @@ pub fn apply_saved() -> Result<(), String> {
     for (p, t) in files {
         std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()))?;
     }
-    tern_common::osk::write_touch(tern_common::osk::Settings::load().swipe)?;
+    tern_common::gestures::write_touch()?;
     // last: it changes niri.kdl, which tern update has just made
     crate::input::apply_saved()
 }

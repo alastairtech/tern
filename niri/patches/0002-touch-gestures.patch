@@ -1,0 +1,564 @@
+diff --git a/niri-config/src/binds.rs b/niri-config/src/binds.rs
+index a172ec53..396f3670 100644
+--- a/niri-config/src/binds.rs
++++ b/niri-config/src/binds.rs
+@@ -108,6 +108,23 @@ pub enum Trigger {
+     TabletStylusButton1,
+     TabletStylusButton2,
+     TabletStylusButton3,
++    /// A finger swiping in from a screen's edge: up from the bottom, down from the top, left
++    /// from the right, right from the left.
++    TouchEdgeSwipeUp,
++    TouchEdgeSwipeDown,
++    TouchEdgeSwipeLeft,
++    TouchEdgeSwipeRight,
++    /// Three or four fingers swiping or tapping together on a touchscreen.
++    TouchSwipe3Up,
++    TouchSwipe3Down,
++    TouchSwipe3Left,
++    TouchSwipe3Right,
++    TouchSwipe4Up,
++    TouchSwipe4Down,
++    TouchSwipe4Left,
++    TouchSwipe4Right,
++    TouchTap3,
++    TouchTap4,
+ }
+ 
+ /// Returns whether `keysym` is a modifier key like `Shift_L`.
+@@ -1391,6 +1408,34 @@ impl FromStr for Key {
+             Trigger::TouchpadScrollLeft
+         } else if key.eq_ignore_ascii_case("TouchpadScrollRight") {
+             Trigger::TouchpadScrollRight
++        } else if key.eq_ignore_ascii_case("TouchEdgeSwipeUp") {
++            Trigger::TouchEdgeSwipeUp
++        } else if key.eq_ignore_ascii_case("TouchEdgeSwipeDown") {
++            Trigger::TouchEdgeSwipeDown
++        } else if key.eq_ignore_ascii_case("TouchEdgeSwipeLeft") {
++            Trigger::TouchEdgeSwipeLeft
++        } else if key.eq_ignore_ascii_case("TouchEdgeSwipeRight") {
++            Trigger::TouchEdgeSwipeRight
++        } else if key.eq_ignore_ascii_case("TouchSwipe3Up") {
++            Trigger::TouchSwipe3Up
++        } else if key.eq_ignore_ascii_case("TouchSwipe3Down") {
++            Trigger::TouchSwipe3Down
++        } else if key.eq_ignore_ascii_case("TouchSwipe3Left") {
++            Trigger::TouchSwipe3Left
++        } else if key.eq_ignore_ascii_case("TouchSwipe3Right") {
++            Trigger::TouchSwipe3Right
++        } else if key.eq_ignore_ascii_case("TouchSwipe4Up") {
++            Trigger::TouchSwipe4Up
++        } else if key.eq_ignore_ascii_case("TouchSwipe4Down") {
++            Trigger::TouchSwipe4Down
++        } else if key.eq_ignore_ascii_case("TouchSwipe4Left") {
++            Trigger::TouchSwipe4Left
++        } else if key.eq_ignore_ascii_case("TouchSwipe4Right") {
++            Trigger::TouchSwipe4Right
++        } else if key.eq_ignore_ascii_case("TouchTap3") {
++            Trigger::TouchTap3
++        } else if key.eq_ignore_ascii_case("TouchTap4") {
++            Trigger::TouchTap4
+         } else if key.eq_ignore_ascii_case("TabletStylusButton1") {
+             Trigger::TabletStylusButton1
+         } else if key.eq_ignore_ascii_case("TabletStylusButton2") {
+diff --git a/src/input/mod.rs b/src/input/mod.rs
+index fd6ae041..a1e640f3 100644
+--- a/src/input/mod.rs
++++ b/src/input/mod.rs
+@@ -17,7 +17,7 @@ use smithay::backend::input::{
+     InputEvent, InputTime, KeyState, KeyboardKeyEvent, Keycode, MouseButton, PointerAxisEvent,
+     PointerButtonEvent, PointerMotionEvent, ProximityState, Switch, SwitchState, SwitchToggleEvent,
+     TabletToolButtonEvent, TabletToolEvent, TabletToolProximityEvent, TabletToolTipEvent,
+-    TabletToolTipState, TouchEvent,
++    TabletToolTipState, TouchEvent, TouchSlot,
+ };
+ use smithay::backend::libinput::LibinputInputBackend;
+ use smithay::desktop::layer_map_for_output;
+@@ -45,6 +45,8 @@ use smithay::wayland::shell::wlr_layer::{self, Layer};
+ use smithay::wayland::virtual_keyboard::VirtualKeyboardDevice;
+ use touch_overview_grab::TouchOverviewGrab;
+ 
++use touch_gestures::{EdgeStep, EdgeSwipe, Fingers};
++
+ use self::move_grab::MoveGrab;
+ use self::pick_color_grab::PickColorGrab;
+ use self::pick_window_grab::PickWindowGrab;
+@@ -74,6 +76,7 @@ pub mod scroll_swipe_gesture;
+ pub mod scroll_tracker;
+ pub mod spatial_movement_grab;
+ pub mod swipe_tracker;
++pub mod touch_gestures;
+ pub mod touch_overview_grab;
+ 
+ use backend_ext::{NiriInputBackend as InputBackend, NiriInputDevice as _};
+@@ -4823,6 +4826,80 @@ impl State {
+         };
+         let slot = evt.slot();
+ 
++        self.niri.touches.insert(slot, pos);
++        if let Some(fingers) = &mut self.niri.touch_fingers {
++            fingers.down(slot, pos);
++            return;
++        }
++
++        let gestures = !handle.is_grabbed()
++            && !self.niri.is_locked()
++            && !self.niri.screenshot_ui.is_open()
++            && self.niri.window_mru_ui.output().is_none();
++        let count = self.niri.touches.len();
++        if gestures && count >= 3 && self.has_fingers_bind(count) {
++            // as many fingers as a gesture has: theirs until they're all up
++            self.niri.touch_edge_swipe = None;
++            self.niri.touch_fingers = Some(Fingers::new(&self.niri.touches, evt.time()));
++            handle.cancel(self);
++            self.niri.pointer_visibility = PointerVisibility::Disabled;
++            return;
++        }
++        if gestures && count == 1 {
++            // At a screen's edge, with a bind for swiping in from it: hold the touch back until
++            // it's clear whether it's that swipe.
++            let edges = self.niri.output_under(pos).map(|(output, within)| {
++                let size = self.niri.global_space.output_geometry(output).unwrap().size;
++                touch_gestures::edges_at(within, size.to_f64())
++            });
++            for dir in edges.unwrap_or_default() {
++                if let Some(bind) = self.find_touch_bind(dir.edge_trigger()) {
++                    self.niri.touch_edge_swipe = Some(EdgeSwipe {
++                        slot,
++                        start: pos,
++                        time: evt.time(),
++                        dir,
++                        bind,
++                        fired: false,
++                    });
++                    self.niri.pointer_visibility = PointerVisibility::Disabled;
++                    return;
++                }
++            }
++        }
++
++        // another finger with one held back at an edge: that one was no swipe
++        if self.niri.touch_edge_swipe.as_ref().is_some_and(|s| !s.fired) {
++            let swipe = self.niri.touch_edge_swipe.take().unwrap();
++            self.touch_down_at(swipe.slot, swipe.start, swipe.time);
++        }
++
++        self.touch_down_at(slot, pos, evt.time());
++    }
++
++    /// The bind for a touchscreen gesture, with the modifiers held now.
++    fn find_touch_bind(&mut self, trigger: Trigger) -> Option<Bind> {
++        let mod_key = self.backend.mod_key(&self.niri.config.borrow());
++        let mods = self.niri.seat.get_keyboard().unwrap().modifier_state();
++        self.find_pointer_bind(mod_key, trigger, mods)
++    }
++
++    /// Whether there's a bind for this many fingers swiping or tapping.
++    fn has_fingers_bind(&mut self, fingers: usize) -> bool {
++        let triggers = touch_gestures::Dir::ALL
++            .iter()
++            .filter_map(|d| d.fingers_trigger(fingers))
++            .chain(touch_gestures::tap_trigger(fingers));
++        let triggers: Vec<_> = triggers.collect();
++        triggers.into_iter().any(|t| self.find_touch_bind(t).is_some())
++    }
++
++    /// A touch going down: to niri's own interfaces, or the client under it.
++    fn touch_down_at(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
++        let Some(handle) = self.niri.seat.get_touch() else {
++            return;
++        };
++
+         self.niri.cancel_interrupted_release_binds();
+ 
+         let serial = SERIAL_COUNTER.next_serial();
+@@ -4891,7 +4968,7 @@ impl State {
+                     location: pos,
+                 };
+                 let start_data = AnyStartData::Touch(start_data);
+-                let start_timestamp = Duration::from_micros(evt.time().micros());
++                let start_timestamp = Duration::from_micros(time.micros());
+                 let grab = TouchOverviewGrab::new(
+                     start_data,
+                     start_timestamp,
+@@ -4937,7 +5014,7 @@ impl State {
+                 slot,
+                 location: pos,
+                 serial,
+-                time: evt.time(),
++                time,
+             },
+         );
+ 
+@@ -4950,6 +5027,29 @@ impl State {
+         };
+         let slot = evt.slot();
+ 
++        self.niri.touches.remove(&slot);
++        if let Some(fingers) = &mut self.niri.touch_fingers {
++            if fingers.up(slot) {
++                let fingers = self.niri.touch_fingers.take().unwrap();
++                if fingers.tapped(evt.time()) {
++                    let bind = touch_gestures::tap_trigger(fingers.most)
++                        .and_then(|t| self.find_touch_bind(t));
++                    if let Some(bind) = bind {
++                        self.handle_bind(bind, true, evt.time());
++                    }
++                }
++            }
++            return;
++        }
++
++        // An edge touch that wasn't a swipe after all: a tap, for the client under it.
++        if let Some(swipe) = self.niri.touch_edge_swipe.take_if(|s| s.slot == slot) {
++            if swipe.fired {
++                return;
++            }
++            self.touch_down_at(swipe.slot, swipe.start, swipe.time);
++        }
++
+         if let Some(capture) = self.niri.screenshot_ui.pointer_up(Some(slot)) {
+             if capture {
+                 self.confirm_screenshot(true);
+@@ -4977,6 +5077,33 @@ impl State {
+         };
+         let slot = evt.slot();
+ 
++        if let Some(p) = self.niri.touches.get_mut(&slot) {
++            *p = pos;
++        }
++        if let Some(fingers) = &mut self.niri.touch_fingers {
++            let most = fingers.most;
++            if let Some(dir) = fingers.motion(slot, pos) {
++                if let Some(bind) = dir.fingers_trigger(most).and_then(|t| self.find_touch_bind(t)) {
++                    self.handle_bind(bind, true, evt.time());
++                }
++            }
++            return;
++        }
++
++        if let Some(swipe) = self.niri.touch_edge_swipe.as_mut().filter(|s| s.slot == slot) {
++            match swipe.motion(pos, evt.time()) {
++                EdgeStep::Wait => return,
++                EdgeStep::Fire(bind) => {
++                    self.handle_bind(bind, true, evt.time());
++                    return;
++                }
++                EdgeStep::Release => {
++                    let swipe = self.niri.touch_edge_swipe.take().unwrap();
++                    self.touch_down_at(swipe.slot, swipe.start, swipe.time);
++                }
++            }
++        }
++
+         if let Some(output) = self.niri.screenshot_ui.selection_output().cloned() {
+             let geom = self.niri.global_space.output_geometry(&output).unwrap();
+             let point = (pos - geom.loc.to_f64())
+@@ -5019,6 +5146,9 @@ impl State {
+         let Some(handle) = self.niri.seat.get_touch() else {
+             return;
+         };
++        self.niri.touches.clear();
++        self.niri.touch_edge_swipe = None;
++        self.niri.touch_fingers = None;
+         handle.cancel(self);
+     }
+ 
+diff --git a/src/input/touch_gestures.rs b/src/input/touch_gestures.rs
+new file mode 100644
+index 00000000..c0e0c0f2
+--- /dev/null
++++ b/src/input/touch_gestures.rs
+@@ -0,0 +1,239 @@
++//! Touchscreen gestures for binds: a finger swiping in from a screen's edge, and three or four
++//! fingers swiping or tapping together.
++//!
++//! A touch at an edge with a bind for swiping in from it is held back from clients until it's
++//! clear whether it's that swipe; if it isn't, the client gets it from where it began. When as
++//! many fingers are down as a bind has (`TouchSwipe3Up`, `TouchTap4`, ...), clients' touches are
++//! cancelled and the fingers go nowhere until they're all up.
++
++use std::collections::HashMap;
++
++use niri_config::{Bind, Trigger};
++use smithay::backend::input::{InputTime, TouchSlot};
++use smithay::utils::{Logical, Point, Size};
++
++/// How near a screen's edge a touch starts to be a swipe in from it, how far in it goes
++/// (logical pixels), and within how long.
++pub const EDGE: f64 = 12.;
++pub const EDGE_SWIPE: f64 = 40.;
++pub const EDGE_WITHIN_US: u64 = 600_000;
++/// How far fingers move together to be a swipe; less than this, and down and up within this
++/// long, is a tap.
++pub const FINGERS_SWIPE: f64 = 60.;
++pub const TAP_SLOP: f64 = 20.;
++pub const TAP_WITHIN_US: u64 = 400_000;
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Dir {
++    Up,
++    Down,
++    Left,
++    Right,
++}
++
++impl Dir {
++    pub const ALL: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
++
++    /// Swiping this way in from an edge: up from the bottom, left from the right, ...
++    pub fn edge_trigger(self) -> Trigger {
++        match self {
++            Dir::Up => Trigger::TouchEdgeSwipeUp,
++            Dir::Down => Trigger::TouchEdgeSwipeDown,
++            Dir::Left => Trigger::TouchEdgeSwipeLeft,
++            Dir::Right => Trigger::TouchEdgeSwipeRight,
++        }
++    }
++
++    /// Three or four fingers swiping this way.
++    pub fn fingers_trigger(self, fingers: usize) -> Option<Trigger> {
++        Some(match (fingers, self) {
++            (3, Dir::Up) => Trigger::TouchSwipe3Up,
++            (3, Dir::Down) => Trigger::TouchSwipe3Down,
++            (3, Dir::Left) => Trigger::TouchSwipe3Left,
++            (3, Dir::Right) => Trigger::TouchSwipe3Right,
++            (4, Dir::Up) => Trigger::TouchSwipe4Up,
++            (4, Dir::Down) => Trigger::TouchSwipe4Down,
++            (4, Dir::Left) => Trigger::TouchSwipe4Left,
++            (4, Dir::Right) => Trigger::TouchSwipe4Right,
++            _ => return None,
++        })
++    }
++
++    /// How far `d` goes this way, and how far across it.
++    fn along_across(self, d: Point<f64, Logical>) -> (f64, f64) {
++        match self {
++            Dir::Up => (-d.y, d.x.abs()),
++            Dir::Down => (d.y, d.x.abs()),
++            Dir::Left => (-d.x, d.y.abs()),
++            Dir::Right => (d.x, d.y.abs()),
++        }
++    }
++
++    /// The way `d` mostly goes.
++    fn of(d: Point<f64, Logical>) -> Dir {
++        if d.x.abs() > d.y.abs() {
++            if d.x < 0. {
++                Dir::Left
++            } else {
++                Dir::Right
++            }
++        } else if d.y < 0. {
++            Dir::Up
++        } else {
++            Dir::Down
++        }
++    }
++}
++
++/// Three or four fingers tapping together.
++pub fn tap_trigger(fingers: usize) -> Option<Trigger> {
++    match fingers {
++        3 => Some(Trigger::TouchTap3),
++        4 => Some(Trigger::TouchTap4),
++        _ => None,
++    }
++}
++
++/// The ways a touch at `within` (of an output of `size`) could swipe in from an edge, the
++/// nearest edge first.
++pub fn edges_at(within: Point<f64, Logical>, size: Size<f64, Logical>) -> Vec<Dir> {
++    let mut near: Vec<(f64, Dir)> = [
++        (size.h - within.y, Dir::Up),
++        (within.y, Dir::Down),
++        (size.w - within.x, Dir::Left),
++        (within.x, Dir::Right),
++    ]
++    .into_iter()
++    .filter(|(d, _)| *d <= EDGE)
++    .collect();
++    near.sort_by(|a, b| a.0.total_cmp(&b.0));
++    near.into_iter().map(|(_, dir)| dir).collect()
++}
++
++/// A touch that began at a screen's edge, held back while it may be a swipe in from it.
++pub struct EdgeSwipe {
++    pub slot: TouchSlot,
++    pub start: Point<f64, Logical>,
++    pub time: InputTime,
++    pub dir: Dir,
++    pub bind: Bind,
++    /// It was a swipe and ran the bind: the rest of the touch goes nowhere.
++    pub fired: bool,
++}
++
++pub enum EdgeStep {
++    /// Not clear yet, or it fired already: the touch goes nowhere.
++    Wait,
++    /// It's the swipe: run the bind.
++    Fire(Bind),
++    /// It isn't: the client under it has the touch from where it began.
++    Release,
++}
++
++impl EdgeSwipe {
++    pub fn motion(&mut self, pos: Point<f64, Logical>, time: InputTime) -> EdgeStep {
++        if self.fired {
++            return EdgeStep::Wait;
++        }
++        let (along, across) = self.dir.along_across(pos - self.start);
++        let took = time.micros().saturating_sub(self.time.micros());
++        if along >= EDGE_SWIPE && along > across {
++            self.fired = true;
++            EdgeStep::Fire(self.bind.clone())
++        } else if across > EDGE_SWIPE || along < -EDGE || took > EDGE_WITHIN_US {
++            EdgeStep::Release
++        } else {
++            EdgeStep::Wait
++        }
++    }
++}
++
++/// Fingers down together for a gesture: they go nowhere until they're all up.
++pub struct Fingers {
++    start: HashMap<TouchSlot, Point<f64, Logical>>,
++    now: HashMap<TouchSlot, Point<f64, Logical>>,
++    time: u64,
++    /// The most down at once.
++    pub most: usize,
++    fired: bool,
++    moved: bool,
++}
++
++impl Fingers {
++    pub fn new(touches: &HashMap<TouchSlot, Point<f64, Logical>>, time: InputTime) -> Self {
++        Self {
++            start: touches.clone(),
++            now: touches.clone(),
++            time: time.micros(),
++            most: touches.len(),
++            fired: false,
++            moved: false,
++        }
++    }
++
++    pub fn down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) {
++        self.start.insert(slot, pos);
++        self.now.insert(slot, pos);
++        self.most = self.most.max(self.now.len());
++    }
++
++    /// A finger moving: the way they swiped, the first time they've gone far enough together.
++    pub fn motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>) -> Option<Dir> {
++        self.now.insert(slot, pos);
++        let n = self.now.len() as f64;
++        let mut d = Point::from((0., 0.));
++        for (slot, now) in &self.now {
++            if let Some(start) = self.start.get(slot) {
++                d += *now - *start;
++            }
++        }
++        let d = Point::from((d.x / n, d.y / n));
++        let len = d.x.hypot(d.y);
++        if len > TAP_SLOP {
++            self.moved = true;
++        }
++        if !self.fired && len >= FINGERS_SWIPE {
++            self.fired = true;
++            return Some(Dir::of(d));
++        }
++        None
++    }
++
++    /// A finger lifting: whether they're all up.
++    pub fn up(&mut self, slot: TouchSlot) -> bool {
++        self.now.remove(&slot);
++        self.now.is_empty()
++    }
++
++    /// All up: whether it was a tap.
++    pub fn tapped(&self, time: InputTime) -> bool {
++        !self.fired && !self.moved && time.micros().saturating_sub(self.time) <= TAP_WITHIN_US
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn edges() {
++        let size = Size::from((1000., 600.));
++        assert_eq!(edges_at(Point::from((500., 595.)), size), vec![Dir::Up]);
++        assert_eq!(edges_at(Point::from((500., 2.)), size), vec![Dir::Down]);
++        assert_eq!(edges_at(Point::from((995., 300.)), size), vec![Dir::Left]);
++        assert_eq!(edges_at(Point::from((0., 300.)), size), vec![Dir::Right]);
++        // a corner: the nearer edge first
++        assert_eq!(edges_at(Point::from((3., 590.)), size), vec![Dir::Right, Dir::Up]);
++        assert!(edges_at(Point::from((500., 300.)), size).is_empty());
++    }
++
++    #[test]
++    fn ways() {
++        assert_eq!(Dir::of(Point::from((5., -80.))), Dir::Up);
++        assert_eq!(Dir::of(Point::from((-80., 5.))), Dir::Left);
++        assert_eq!(Dir::Up.along_across(Point::from((10., -50.))), (50., 10.));
++        assert_eq!(Dir::Left.fingers_trigger(4), Some(Trigger::TouchSwipe4Left));
++        assert_eq!(Dir::Left.fingers_trigger(2), None);
++        assert_eq!(tap_trigger(5), None);
++    }
++}
+diff --git a/src/niri.rs b/src/niri.rs
+index 5754d970..6b1e4524 100644
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -420,6 +420,13 @@ pub struct Niri {
+     /// which passes it down through grabs, which decide what to do with it as they see fit.
+     pub pointer_contents: PointContents,
+     pub pointer_visibility: PointerVisibility,
++    /// The touches down now, where they are.
++    pub touches: HashMap<smithay::backend::input::TouchSlot, Point<f64, Logical>>,
++    /// A touch that started at a screen's edge, held back from clients while it may be a swipe
++    /// in from it (a `TouchEdgeSwipeUp` bind, ...).
++    pub touch_edge_swipe: Option<crate::input::touch_gestures::EdgeSwipe>,
++    /// Fingers down together for a gesture (a `TouchSwipe3Up` bind, ...).
++    pub touch_fingers: Option<crate::input::touch_gestures::Fingers>,
+     pub pointer_inactivity_timer: Option<RegistrationToken>,
+     /// Whether the pointer inactivity timer got reset this event loop iteration.
+     ///
+@@ -3016,6 +3023,9 @@ impl Niri {
+             outputs_overlapping_pointer: Vec::new(),
+             pointer_contents: PointContents::default(),
+             pointer_visibility: PointerVisibility::Visible,
++            touches: HashMap::new(),
++            touch_edge_swipe: None,
++            touch_fingers: None,
+             pointer_inactivity_timer: None,
+             pointer_inactivity_timer_got_reset: false,
+             notified_activity_this_iteration: false,
+diff --git a/src/ui/hotkey_overlay.rs b/src/ui/hotkey_overlay.rs
+index 03a0d4a2..fc3b3358 100644
+--- a/src/ui/hotkey_overlay.rs
++++ b/src/ui/hotkey_overlay.rs
+@@ -591,6 +591,20 @@ fn key_name(screen_reader: bool, mod_key: ModKey, key: &Key) -> String {
+         Trigger::TabletStylusButton1 => String::from("Tablet Stylus Button 1"),
+         Trigger::TabletStylusButton2 => String::from("Tablet Stylus Button 2"),
+         Trigger::TabletStylusButton3 => String::from("Tablet Stylus Button 3"),
++        Trigger::TouchEdgeSwipeUp => String::from("Swipe Up From Bottom Edge"),
++        Trigger::TouchEdgeSwipeDown => String::from("Swipe Down From Top Edge"),
++        Trigger::TouchEdgeSwipeLeft => String::from("Swipe Left From Right Edge"),
++        Trigger::TouchEdgeSwipeRight => String::from("Swipe Right From Left Edge"),
++        Trigger::TouchSwipe3Up => String::from("Three-Finger Swipe Up"),
++        Trigger::TouchSwipe3Down => String::from("Three-Finger Swipe Down"),
++        Trigger::TouchSwipe3Left => String::from("Three-Finger Swipe Left"),
++        Trigger::TouchSwipe3Right => String::from("Three-Finger Swipe Right"),
++        Trigger::TouchSwipe4Up => String::from("Four-Finger Swipe Up"),
++        Trigger::TouchSwipe4Down => String::from("Four-Finger Swipe Down"),
++        Trigger::TouchSwipe4Left => String::from("Four-Finger Swipe Left"),
++        Trigger::TouchSwipe4Right => String::from("Four-Finger Swipe Right"),
++        Trigger::TouchTap3 => String::from("Three-Finger Tap"),
++        Trigger::TouchTap4 => String::from("Four-Finger Tap"),
+     };
+     name.push_str(&pretty);
+ 

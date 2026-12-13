@@ -50,3 +50,4 @@ pub mod power;
 pub mod weather;
 pub mod account;
 pub mod osk;
+pub mod gestures;

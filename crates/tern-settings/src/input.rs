@@ -452,7 +452,6 @@ pub enum Msg {
     OskKeys(f32),
     OskOpacity(f32),
     OskRoom(bool),
-    OskSwipe(bool),
     /// A shortcut key: what it does, its keys or command (saved on Enter), its icon.
     OskDoes(usize, tern_common::osk::Does),
     OskValue(usize, String),
@@ -561,11 +560,7 @@ impl InputPage {
             Ok(()) => {
                 // a running keyboard takes it now (one that isn't running reads it when it starts)
                 let _ = tern_common::osk::send("reload");
-                // swiping up from the bottom edge: niri's
-                match tern_common::osk::write_touch(self.osk.swipe) {
-                    Ok(()) => Some(Ok("Saved".into())),
-                    Err(e) => Some(Err(e)),
-                }
+                Some(Ok("Saved".into()))
             }
             Err(e) => Some(Err(format!("Couldn't save {}: {e}", tern_common::osk::path().display()))),
         };
@@ -645,11 +640,6 @@ impl InputPage {
             }
             Msg::OskIconText(i, t) => {
                 self.osk.shortcuts[i].icon = t;
-                return;
-            }
-            Msg::OskSwipe(on) => {
-                self.osk.swipe = on;
-                self.save_osk();
                 return;
             }
             Msg::OskRoom(r) => {
@@ -826,11 +816,10 @@ impl InputPage {
                 tern_common::osk::Auto::ALL.iter().map(|a| (a.name(), o.auto == *a, m(Msg::OskAuto(*a)))).collect(),
             ),
             ui::divider(),
-            ui::toggle_row(
+            ui::row_with(
                 "Swipe up to open",
-                "A finger swiping up from the bottom edge of the screen opens it (needs the niri “tern niri” builds)",
-                o.swipe,
-                |on| m(Msg::OskSwipe(on)),
+                "A finger swiping up from the bottom edge of the screen, as set in Touchscreen gestures",
+                ui::action("Touchscreen gestures", Some(Message::Page(crate::Page::Gestures))),
             ),
             ui::divider(),
             ui::choice(

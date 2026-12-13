@@ -41,6 +41,7 @@ mod users;
 mod timeweather;
 mod powerpage;
 mod printers;
+mod gestures;
 mod region;
 mod rules;
 mod themes;
@@ -66,6 +67,7 @@ pub enum Page {
     System,
     Displays,
     Input,
+    Gestures,
     Power,
     Printers,
     Theme,
@@ -91,6 +93,7 @@ impl Page {
             Page::System => "system",
             Page::Displays => "displays",
             Page::Input => "input",
+            Page::Gestures => "gestures",
             Page::Power => "power",
             Page::Printers => "printers",
             Page::Theme => "theme",
@@ -128,6 +131,7 @@ impl Page {
             "system" | "summary" | "computer" => Some(Page::System),
             "displays" | "display" | "monitors" | "screens" => Some(Page::Displays),
             "input" | "keyboard" | "mouse" | "touchpad" | "trackpad" => Some(Page::Input),
+            "gestures" | "gesture" | "touch" | "touchscreen" | "swipe" => Some(Page::Gestures),
             "theme" | "accent" | "colour" | "color" | "icons" | "fonts" | "cursor" => Some(Page::Theme),
             "wallpaper" | "background" | "lock" => Some(Page::Wallpaper),
             "unibar" | "bar" => Some(Page::UniBar),
@@ -160,6 +164,7 @@ pub enum Message {
     Themes(themes::Msg),
     Look(look::Msg),
     Input(input::Msg),
+    Gestures(gestures::Msg),
     Overview(overview::Msg),
     Notifications(notifications::Msg),
     Night(nightlight::Msg),
@@ -198,6 +203,7 @@ struct Settings {
     printers: printers::Printers,
     region: region::Region,
     input: input::InputPage,
+    gestures: gestures::Gestures,
     keys: keys::Keys,
     power: powerpage::PowerPage,
     timeweather: timeweather::TimeWeather,
@@ -240,7 +246,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), region: region::Region::new(), input: input::InputPage::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
@@ -322,6 +328,7 @@ impl Settings {
             }
             Message::Look(m) => self.windows.update(m),
             Message::Input(m) => self.input.update(m),
+            Message::Gestures(m) => self.gestures.update(m),
             Message::Night(m) => {
                 if nightlight::update(&mut self.bar.cfg, m) {
                     self.bar.cfg.save();
@@ -624,6 +631,7 @@ impl Settings {
             on_battery,
             layout: self.input.layout().to_string(),
             touchpad: self.input.has_touchpad(),
+            gestures: self.gestures.summary(),
             accent_hex: format!("#{:02x}{:02x}{:02x}", hex(accent.r), hex(accent.g), hex(accent.b)),
             icons: c.icons.name().to_string(),
             font: if c.font.is_empty() { "Default".into() } else { c.font.clone() },
@@ -663,6 +671,7 @@ impl Settings {
             Page::System => system::view(&self.system),
             Page::Displays => self.displays.view(nightlight::view(&self.bar.cfg)),
             Page::Input => self.input.view(),
+            Page::Gestures => self.gestures.view(),
             Page::Wallpaper => self.wall.view(),
             Page::UniBar => self.bar.view(),
             Page::Windows => self.windows.view(),

@@ -69,6 +69,10 @@ The pieces:
   keyboard button. The lock and login screens have it built in. Up to four shortcut keys sit along its top
   (UniBar search and the overview to start with); each can press keys, run a command or open part of Tern, with
   an icon of your choice.
+- **Touchscreen gestures** (Tern Settings → Touchscreen gestures): a swipe in from each edge of the screen, and
+  three- and four-finger swipes and taps, each set to open the keyboard, the overview or search, switch
+  workspace or column, run a command, and more. Out of the box, swiping up from the bottom opens the keyboard,
+  three fingers move between workspaces and columns, and four fingers swiping up open the overview.
 
 It's all Rust, using [iced](https://iced.rs) for the interface. Tern installs into your home folder (`~/.local`)
 and keeps its settings in `~/.config/tern`.
@@ -203,8 +207,9 @@ can't yet; niri's main branch can. `tern niri` builds niri from `~/Projects/niri
 `tern niri-remove` goes back. Without it the overview shows app icons instead.
 
 It builds niri with two small changes of Tern's, in `niri/patches`: windows glide up and down when the
-on-screen keyboard makes room for itself, and a `TouchEdgeSwipeUp` bind trigger, so a finger swiping up from
-the bottom edge of the screen opens the keyboard. The patches go in for the build and come out after it, so the
+on-screen keyboard makes room for itself, and touchscreen bind triggers for the gestures: `TouchEdgeSwipeUp`
+(and `Down`, `Left`, `Right`) for a finger swiping in from an edge, `TouchSwipe3Up`, `TouchSwipe4Left` and so on,
+and `TouchTap3` and `TouchTap4`. The patches go in for the build and come out after it, so the
 niri checkout stays clean. `tern update` builds niri again when they change.
 
 ## Licence

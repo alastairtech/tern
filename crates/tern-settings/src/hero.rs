@@ -23,6 +23,8 @@ pub struct Data {
     pub on_battery: bool,
     pub layout: String,
     pub touchpad: bool,
+    /// (gesture key, what it does) for the edges and three-finger swipes.
+    pub gestures: Vec<(&'static str, String)>,
     pub accent_hex: String,
     pub icons: String,
     pub font: String,
@@ -187,6 +189,7 @@ impl canvas::Program<Message> for Hero {
         match self.page {
             Page::Displays => displays(&mut p, d),
             Page::Input => input(&mut p, d),
+            Page::Gestures => gestures(&mut p, d),
             Page::Power => power(&mut p, d),
             Page::Printers => printers(&mut p, d),
             Page::Theme => theme(&mut p, d),
@@ -685,6 +688,52 @@ fn privacy(p: &mut Pen, d: &Data) {
 }
 
 /// Key combinations and what they do.
+/// An arrow from `a` to `b`.
+fn arrow(p: &mut Pen, a: Point, b: Point, c: Color) {
+    p.line(a, b, c, 1.5);
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let (ux, uy) = (dx / len * 6.0, dy / len * 6.0);
+    p.line(b, pt(b.x - ux - uy * 0.7, b.y - uy + ux * 0.7), c, 1.5);
+    p.line(b, pt(b.x - ux + uy * 0.7, b.y - uy - ux * 0.7), c, 1.5);
+}
+
+/// A screen with a swipe in from each edge and what it does; three fingers and theirs.
+fn gestures(p: &mut Pen, d: &Data) {
+    let does = |key: &str| d.gestures.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str()).unwrap_or("Nothing");
+    let set = |s: &str| s != "Nothing";
+    let g = p.screen(150.0, 8.0, 300.0, 144.0);
+    let (cx, cy) = (g.x + g.width / 2.0, g.y + g.height / 2.0);
+    // (key, arrow from, arrow to, label at, alignment)
+    let edges = [
+        ("edge-bottom", pt(cx, g.y + g.height - 2.0), pt(cx, g.y + g.height - 30.0), pt(cx, g.y + g.height - 40.0), Alignment::Center),
+        ("edge-top", pt(cx, g.y + 2.0), pt(cx, g.y + 30.0), pt(cx, g.y + 40.0), Alignment::Center),
+        ("edge-left", pt(g.x + 2.0, cy), pt(g.x + 30.0, cy), pt(g.x + 36.0, cy), Alignment::Start),
+        ("edge-right", pt(g.x + g.width - 2.0, cy), pt(g.x + g.width - 30.0, cy), pt(g.x + g.width - 36.0, cy), Alignment::End),
+    ];
+    for (key, a, b, at, align) in edges {
+        let what = does(key);
+        let c = if set(what) { p.accent } else { alpha(ui::dim(), 0.5) };
+        arrow(p, a, b, c);
+        if set(what) {
+            p.text(short(what, 16), at.x, at.y, ui::SIZE - 3.0, ui::text_colour(), align, false);
+        }
+    }
+    // three fingers
+    let (fx, fy) = (560.0, 70.0);
+    for dx in [-18.0, 0.0, 18.0] {
+        p.circle(fx + dx, fy + if dx == 0.0 { -6.0 } else { 0.0 }, 7.0, Some(alpha(p.accent, 0.35)), Some((p.accent, 1.0)));
+    }
+    p.text("THREE FINGERS", fx, 18.0, ui::SIZE - 3.0, ui::dim(), Alignment::Center, true);
+    let ways = [("three-up", "↑"), ("three-down", "↓"), ("three-left", "←"), ("three-right", "→")];
+    for (i, (key, glyph)) in ways.iter().enumerate() {
+        let what = does(key);
+        let y = 98.0 + i as f32 * 15.0;
+        p.text(*glyph, fx - 60.0, y, ui::SIZE - 2.0, if set(what) { p.accent } else { ui::dim() }, Alignment::Center, false);
+        p.text(short(what, 20), fx - 48.0, y, ui::SIZE - 3.0, if set(what) { ui::text_colour() } else { ui::dim() }, Alignment::Start, false);
+    }
+}
+
 fn shortcuts(p: &mut Pen) {
     let rows = [(&["Super", "T"][..], "Terminal"), (&["Super", "Tab"][..], "Overview"), (&["Super", "Shift", "S"][..], "Screenshot")];
     for (i, (keys, what)) in rows.iter().enumerate() {
