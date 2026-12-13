@@ -66,7 +66,7 @@ The pieces:
   PipeWire for sound, BlueZ for Bluetooth and UPower for the battery.
 - **tern-settings**, **tern-lock** and **tern-wallpaper** are the settings app, the lock screen and the background.
 - **tern-osk** is the on-screen keyboard for touchscreens. It opens when you tap a text field, or from UniBar's
-  keyboard button.
+  keyboard button. The lock and login screens have it built in.
 
 It's all Rust, using [iced](https://iced.rs) for the interface. Tern installs into your home folder (`~/.local`)
 and keeps its settings in `~/.config/tern`.
@@ -173,7 +173,7 @@ This leaves your settings in `~/.config/tern`. Delete that folder as well if you
 | `crates/tern-settings` | Tern Settings |
 | `crates/tern-lock` | lock screen (ext-session-lock-v1, PAM) |
 | `crates/tern-wallpaper` | desktop background |
-| `crates/tern-osk` | on-screen keyboard (virtual-keyboard-v1, input-method-v2) |
+| `crates/tern-osk` | on-screen keyboard (virtual-keyboard-v1, input-method-v2); its keyboard is a library the lock and login screens use too |
 | `crates/tern-common` | settings and image code shared by the above |
 | `crates/tern-comp` | an experimental compositor of Tern's own (Smithay), nested only for now |
 | `session/` | the login session: `tern.desktop`, `tern-session`, systemd units, key bindings |

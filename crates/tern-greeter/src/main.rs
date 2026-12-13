@@ -4,7 +4,8 @@
 //! written by `tern greeter install`), which quits when this exits. It looks like Tern's lock
 //! screen: the clock, the person logging in and their password, the others below. Along the
 //! bottom: the computer's details for administrators (behind the Tern logo), and the session,
-//! Wi-Fi, keyboard layout and power.
+//! Wi-Fi, keyboard layout and power. With a touchscreen, the on-screen keyboard (tern-osk's,
+//! built in) opens along the bottom, and a button there shows or hides it.
 //!
 //!   tern-greeter          as greetd runs it ($GREETD_SOCK)
 //!   tern-greeter --demo   in your session, to try it: any password but "wrong" logs in; Esc quits
@@ -160,6 +161,8 @@ enum Message {
     Layouts(Option<(Vec<String>, usize)>),
     NextLayout,
     Escape,
+    Osk(tern_osk::Msg),
+    ToggleOsk,
 }
 
 struct Greeter {
@@ -195,6 +198,18 @@ struct Greeter {
     wifi_busy: bool,
     wifi_error: Option<String>,
     layouts: Option<(Vec<String>, usize)>,
+    /// The on-screen keyboard, whether it's up, and whether to offer it (a touchscreen).
+    osk: tern_osk::Board,
+    osk_up: bool,
+    osk_offered: bool,
+}
+
+/// Which field the on-screen keyboard types into.
+#[derive(Clone, Copy)]
+enum Target {
+    Name,
+    Password,
+    WifiPassword,
 }
 
 impl Greeter {
@@ -207,6 +222,21 @@ impl Greeter {
         let list = sessions::list();
         let session = list.iter().position(|s| s.id == remembered.session).unwrap_or(0);
         let chosen = users.iter().position(|u| u.name == remembered.user).or(if users.is_empty() { None } else { Some(0) });
+        // the greeter account's keyboard settings: the defaults, mostly (open by itself with a
+        // touchscreen)
+        let osk = tern_common::osk::Settings::load();
+        let p = pal();
+        let board_look = tern_osk::Look {
+            panel: p.panel,
+            surface: p.surface,
+            surface2: p.surface2,
+            text: p.text,
+            dim: p.dim,
+            accent,
+            on_accent: p.panel,
+            font: font_named(&look.font, Font::DEFAULT),
+            opacity: osk.opacity.clamp(0, 100) as f32 / 100.0,
+        };
         let mut g = Greeter {
             font: font_named(&look.font, Font::DEFAULT),
             mono: font_named(&look.mono_font, Font::MONOSPACE),
@@ -237,6 +267,9 @@ impl Greeter {
             wifi_busy: false,
             wifi_error: None,
             layouts: None,
+            osk: tern_osk::Board::new(tern_osk::Mode::InApp, board_look, osk.key_height),
+            osk_up: osk.opens_by_itself(),
+            osk_offered: tern_common::osk::has_touchscreen() || osk.auto == tern_common::osk::Auto::Always,
         };
         let start = match g.chosen {
             Some(i) => {
@@ -289,6 +322,40 @@ impl Greeter {
         Task::batch([ask, iced_runtime::widget::operation::focus(PW_ID)])
     }
 
+    /// A key from the on-screen keyboard, into the field in use: the Wi-Fi password while one's
+    /// asked for, else the name or the password. Back in it afterwards (a tap on the keyboard
+    /// takes the cursor out of the field).
+    fn osk_key(&mut self, key: keyboard::Key, typed: Option<String>) -> Task<Message> {
+        use keyboard::key::Named;
+        let target = if self.popup == Popup::Wifi && self.wifi_ask.is_some() {
+            Target::WifiPassword
+        } else if self.typing_name {
+            Target::Name
+        } else if self.chosen.is_some() && !matches!(self.phase, Phase::Checking | Phase::Launching) {
+            Target::Password
+        } else {
+            return Task::none();
+        };
+        let (value, id, set, submit): (&str, &'static str, fn(String) -> Message, Message) = match target {
+            Target::Name => (&self.name, NAME_ID, Message::Name, Message::NameDone),
+            Target::Password => (&self.password, PW_ID, Message::Password, Message::Submit),
+            Target::WifiPassword => (&self.wifi_password, WIFI_PW_ID, Message::WifiPassword, Message::WifiConnect),
+        };
+        let msg = match (&key, typed) {
+            (keyboard::Key::Named(Named::Enter), _) => submit,
+            (keyboard::Key::Named(Named::Backspace), _) => {
+                let mut v = value.to_string();
+                v.pop();
+                set(v)
+            }
+            (keyboard::Key::Named(Named::Escape), _) => Message::Escape,
+            (_, Some(t)) => set(format!("{value}{t}")),
+            _ => return Task::none(),
+        };
+        let done = self.update(msg);
+        Task::batch([done, iced_runtime::widget::operation::focus(id)])
+    }
+
     fn send(&self, f: impl FnOnce(&Greetd) -> Result<Reply, String> + Send + 'static) -> Task<Message> {
         let g = self.greetd.clone();
         let n = self.attempt;
@@ -298,6 +365,26 @@ impl Greeter {
     fn update(&mut self, msg: Message) -> Task<Message> {
         match msg {
             Message::Greetd(n, r) if n == self.attempt => return self.from_greetd(r),
+            Message::ToggleOsk => {
+                self.osk_up = !self.osk_up;
+                self.osk.reset();
+                if self.osk_up {
+                    return self.osk.check_group().map(Message::Osk);
+                }
+            }
+            Message::Osk(m) => {
+                let (task, out) = self.osk.update(m);
+                let task = task.map(Message::Osk);
+                return match out {
+                    tern_osk::Out::Hide => {
+                        self.osk_up = false;
+                        self.osk.reset();
+                        task
+                    }
+                    tern_osk::Out::Key(key, typed) => Task::batch([task, self.osk_key(key, typed)]),
+                    _ => task,
+                };
+            }
             Message::Greetd(..) => {}
             Message::Pick(i) => {
                 self.popup = Popup::None;
@@ -503,6 +590,7 @@ impl Greeter {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
+            if self.osk_offered { self.osk.subscription(self.osk_up).map(Message::Osk) } else { Subscription::none() },
             iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Tick),
             iced::event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(keyboard::key::Named::Escape), .. }) => Some(Message::Escape),
@@ -534,13 +622,20 @@ impl Greeter {
         };
         let layout = self.layouts.as_ref().and_then(|(n, i)| n.get(*i)).map(|s| short_layout(s)).unwrap_or_else(|| "Keyboard".into());
         let many_layouts = self.layouts.as_ref().is_some_and(|(n, _)| n.len() > 1);
-        let bar = row![
+        let mut bar = row![].spacing(8);
+        if self.osk_offered {
+            // the on-screen keyboard, lit while it's up
+            bar = bar.push(button(keyboard_icon(if self.osk_up { p.panel } else { p.text })).padding([11, 14]).on_press(Message::ToggleOsk).style({
+                let (accent, up, open) = (self.accent, self.osk_up, self.open_style(false, true));
+                move |t, st| if up { button::Style { background: Some(accent.into()), border: Border { radius: 9.0.into(), ..Default::default() }, ..Default::default() } } else { open(t, st) }
+            }));
+        }
+        let bar = bar.extend([
             self.bottom_btn(text(format!("{session_name}  ▾")).font(self.font).size(13).into(), Message::Popup(Popup::Session), self.popup == Popup::Session),
             self.bottom_btn(row![wifi_icon(p.text), text(wifi_label).font(self.font).size(13)].spacing(8).align_y(Alignment::Center).into(), Message::Popup(Popup::Wifi), self.popup == Popup::Wifi),
-            button(text(layout).font(self.mono).size(13).color(p.text)).padding([11, 14]).on_press_maybe(many_layouts.then_some(Message::NextLayout)).style(self.open_style(false, true)),
+            button(text(layout).font(self.mono).size(13).color(p.text)).padding([11, 14]).on_press_maybe(many_layouts.then_some(Message::NextLayout)).style(self.open_style(false, true)).into(),
             self.bottom_btn(power_icon(p.text), Message::Popup(Popup::Power), self.popup == Popup::Power),
-        ]
-        .spacing(8);
+        ]);
         let right = container(bar).align_right(Length::Fill).align_bottom(Length::Fill).padding([22, 28]);
 
         let mut layers: Vec<Element<'_, Message>> = vec![background.into(), centre.into(), left.into(), right.into()];
@@ -557,7 +652,12 @@ impl Greeter {
             let placed = container(panel).align_bottom(Length::Fill).padding(Padding { bottom: 76.0, left: 22.0, right: 28.0, top: 20.0 });
             layers.push(if at_left { placed.align_left(Length::Fill).into() } else { placed.align_right(Length::Fill).into() });
         }
-        stack(layers).width(Length::Fill).height(Length::Fill).into()
+        let screen = stack(layers).width(Length::Fill).height(Length::Fill);
+        if self.osk_up {
+            // the keyboard along the bottom, everything else above it
+            return column![screen, self.osk.view().map(Message::Osk)].into();
+        }
+        screen.into()
     }
 
     fn centre(&self, p: &Pal) -> Element<'_, Message> {
@@ -876,6 +976,9 @@ fn wifi_icon<'a>(c: Color) -> Element<'a, Message> {
 }
 fn power_icon<'a>(c: Color) -> Element<'a, Message> {
     svg_icon(r#"<path d="M12 3v9"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/>"#, c)
+}
+fn keyboard_icon<'a>(c: Color) -> Element<'a, Message> {
+    svg_icon(r#"<rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 12h.01M12 12h.01M16 12h.01M7 15h10"/>"#, c)
 }
 fn arrow_icon<'a>(c: Color) -> Element<'a, Message> {
     svg_icon(r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#, c)

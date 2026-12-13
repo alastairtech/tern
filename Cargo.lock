@@ -4470,6 +4470,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tern-common",
+ "tern-osk",
  "tokio",
  "toml",
 ]
@@ -4484,6 +4485,7 @@ dependencies = [
  "iced_sessionlock",
  "serde",
  "tern-common",
+ "tern-osk",
  "tokio",
  "toml",
 ]

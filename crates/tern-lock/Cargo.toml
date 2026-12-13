@@ -11,6 +11,7 @@ iced = { version = "0.14", features = ["image", "tokio"] }
 iced_layershell = "0.19.1"
 iced_sessionlock = "0.19.1"
 tern-common = { path = "../tern-common" }
+tern-osk = { path = "../tern-osk" }
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt", "time", "process", "io-util"] }
 toml = "1.2.3"

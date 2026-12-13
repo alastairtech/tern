@@ -150,7 +150,8 @@ pub struct State {
     seat: wl_seat::WlSeat,
     /// The last keymap sent on, to send the same one only once.
     last_keymap: String,
-    vk_mgr: ZwpVirtualKeyboardManagerV1,
+    /// None when only the keymap is wanted (the lock and login screens).
+    vk_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     vk: Arc<Mutex<Option<ZwpVirtualKeyboardV1>>>,
     /// The keymap's memfd, kept until the request carrying it is sent.
     keymap_file: Option<std::fs::File>,
@@ -194,9 +195,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         // the same keymap for typing, with its terminating NUL, as the protocol has it
         let mut bytes = text.clone().into_bytes();
         bytes.push(0);
-        if let Some(file) = memfd(&bytes) {
+        if let (Some(mgr), Some(file)) = (&state.vk_mgr, memfd(&bytes)) {
             let mut g = state.vk.lock().unwrap();
-            let vk = g.get_or_insert_with(|| state.vk_mgr.create_virtual_keyboard(&state.seat, qh, ()));
+            let vk = g.get_or_insert_with(|| mgr.create_virtual_keyboard(&state.seat, qh, ()));
             vk.keymap(wl_keyboard::KeymapFormat::XkbV1.into(), file.as_fd(), bytes.len() as u32);
             state.keymap_file = Some(file);
         }
@@ -249,14 +250,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-/// The events, for an iced subscription.
-pub fn stream() -> impl iced::futures::Stream<Item = Event> {
-    iced::stream::channel(32, async |mut out| {
+/// The events, for an iced subscription. With `typing`, the virtual keyboard and text fields'
+/// focus too; without, only the keymap (for labels: the lock and login screens).
+pub fn stream(typing: bool) -> impl iced::futures::Stream<Item = Event> {
+    iced::stream::channel(32, async move |mut out| {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
         std::thread::Builder::new()
             .name("tern-osk-wayland".into())
             .spawn(move || {
-                if let Err(e) = run(tx.clone()) {
+                if let Err(e) = run(tx.clone(), typing) {
                     let _ = tx.send(Event::Failed(e));
                 }
             })
@@ -269,11 +271,18 @@ pub fn stream() -> impl iced::futures::Stream<Item = Event> {
     })
 }
 
-fn run(tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
+fn run(tx: tokio::sync::mpsc::UnboundedSender<Event>, typing: bool) -> Result<(), String> {
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).map_err(|_| "no seat".to_string())?;
+    if !typing {
+        let _keyboard = seat.get_keyboard(&qh, ());
+        let mut state = State { seat, last_keymap: String::new(), vk_mgr: None, vk: Arc::new(Mutex::new(None)), keymap_file: None, pending: Focus::default(), tx };
+        loop {
+            queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
+        }
+    }
     let vk_mgr: ZwpVirtualKeyboardManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(|_| "the compositor has no virtual keyboard protocol".to_string())?;
     let im_mgr: Option<ZwpInputMethodManagerV2> = globals.bind(&qh, 1..=1, ()).ok();
     let vk = Arc::new(Mutex::new(None));
@@ -295,7 +304,7 @@ fn run(tx: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
             None
         }
     };
-    let mut state = State { seat, last_keymap: String::new(), vk_mgr, vk, keymap_file: None, pending: Focus::default(), tx };
+    let mut state = State { seat, last_keymap: String::new(), vk_mgr: Some(vk_mgr), vk, keymap_file: None, pending: Focus::default(), tx };
     loop {
         queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
         if state.keymap_file.is_some() {

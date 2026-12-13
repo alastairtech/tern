@@ -6,6 +6,10 @@
 //! run `tern-lock` again (from a TTY: with WAYLAND_DISPLAY set) to unlock it.
 //!
 //! It reads UniBar's settings (~/.config/tern/unibar.toml) for the accent colour, fonts and clock.
+//!
+//! With a touchscreen it has the on-screen keyboard (tern-osk's, built in: while locked, niri
+//! shows only the lock screen, so tern-osk's own can't appear), open from the start if the
+//! keyboard opens by itself (Tern Settings > Keyboard & mouse).
 
 #[allow(dead_code)]
 #[path = "../../tern-shell/src/config.rs"]
@@ -18,7 +22,7 @@ mod pam;
 
 use std::time::Duration;
 
-use iced::widget::{Space, column, container, image, row, stack, text};
+use iced::widget::{Space, button, column, container, image, row, stack, text};
 use tern_common::wallpaper::{self, LockSource, Source, Wallpaper};
 use iced::{Alignment, Border, Color, Element, Event, Font, Length, Subscription, Task, keyboard};
 use iced_sessionlock::application;
@@ -68,6 +72,10 @@ struct Lock {
     drawn: std::collections::HashSet<iced::window::Id>,
     /// The ready file is written (see `tern_common::lock_ready_file`).
     ready: bool,
+    /// The on-screen keyboard, whether it's up, and whether to offer it (a touchscreen).
+    osk: tern_osk::Board,
+    osk_up: bool,
+    osk_offered: bool,
 }
 
 /// What is behind the clock (from ~/.config/tern/wallpaper.toml).
@@ -116,6 +124,8 @@ enum Message {
     Drawn(iced::window::Id),
     /// A moment after every output drew: the compositor has shown it by now.
     Ready,
+    Osk(tern_osk::Msg),
+    ToggleOsk,
 }
 
 /// Ask PAM whether `password` is `user`'s. Uses the `tern-lock` PAM service if it is
@@ -131,6 +141,19 @@ fn authenticate(user: &str, password: String) -> Result<(), String> {
 impl Lock {
     fn new() -> (Self, Task<Message>) {
         let cfg = config::Config::load();
+        let osk = tern_common::osk::Settings::load();
+        let accent = rgb(cfg.accent_rgb());
+        let board_look = tern_osk::Look {
+            panel: PANEL,
+            surface: SURFACE,
+            surface2: rgb(tern_common::palette::DARK.surface2),
+            text: TEXT,
+            dim: DIM,
+            accent,
+            on_accent: PANEL,
+            font: fonts::font(&cfg.font, Font::DEFAULT),
+            opacity: osk.opacity.clamp(0, 100) as f32 / 100.0,
+        };
         let lock = Lock {
             accent: rgb(cfg.accent_rgb()),
             font: fonts::font(&cfg.font, Font::DEFAULT),
@@ -150,6 +173,9 @@ impl Lock {
             opened: Default::default(),
             drawn: Default::default(),
             ready: false,
+            osk: tern_osk::Board::new(tern_osk::Mode::InApp, board_look, osk.key_height),
+            osk_up: osk.opens_by_itself(),
+            osk_offered: tern_common::osk::has_touchscreen() || osk.auto == tern_common::osk::Auto::Always,
         };
         let mut lock = lock;
         if let Some(me) = tern_common::account::me() {
@@ -184,6 +210,7 @@ impl Lock {
         let finger = if self.finger_on { Subscription::run(fingerprint::stream).map(Message::Finger) } else { Subscription::none() };
         Subscription::batch([
             finger,
+            if self.osk_offered { self.osk.subscription(self.osk_up).map(Message::Osk) } else { Subscription::none() },
             iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             // when the lock screen is on every output, so tern-shell can let the computer sleep
             iced::event::listen_raw(|event, _status, id| match event {
@@ -218,6 +245,27 @@ impl Lock {
                     self.ready = true;
                     let _ = std::fs::write(tern_common::lock_ready_file(), b"");
                 }
+            }
+            Message::ToggleOsk => {
+                self.osk_up = !self.osk_up;
+                self.osk.reset();
+                if self.osk_up {
+                    return self.osk.check_group().map(Message::Osk);
+                }
+            }
+            Message::Osk(m) => {
+                let (task, out) = self.osk.update(m);
+                let task = task.map(Message::Osk);
+                return match out {
+                    tern_osk::Out::Hide => {
+                        self.osk_up = false;
+                        self.osk.reset();
+                        task
+                    }
+                    // as if from the keyboard
+                    tern_osk::Out::Key(key, typed) => Task::batch([task, self.update(Message::Key(key, typed, keyboard::Modifiers::default()))]),
+                    _ => task,
+                };
             }
             Message::Prepared(file) => {
                 if let Background::Image(slot, _) = &mut self.background {
@@ -321,6 +369,21 @@ impl Lock {
             };
             text(hint).font(self.font).size(13).color(DIM).into()
         };
+        let osk_button: Element<'_, Message> = if self.osk_offered {
+            let label = if self.osk_up { "Hide keyboard" } else { "Keyboard" };
+            button(text(label).font(self.font).size(13).color(TEXT))
+                .padding([6, 16])
+                .on_press(Message::ToggleOsk)
+                .style(move |_, st| button::Style {
+                    background: Some(if matches!(st, button::Status::Hovered | button::Status::Pressed) { rgb(tern_common::palette::DARK.surface2) } else { SURFACE }.into()),
+                    text_color: TEXT,
+                    border: Border { radius: 16.0.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .into()
+        } else {
+            Space::new().into()
+        };
         let photo: Element<'_, Message> = match &self.avatar {
             Some(h) => image(h.clone()).width(88).height(88).border_radius(44.0).content_fit(iced::ContentFit::Cover).into(),
             // no photo: Tern's logo stands in
@@ -335,6 +398,7 @@ impl Lock {
             text(if self.full_name.is_empty() { self.user.clone() } else { self.full_name.clone() }).font(self.font).size(16).color(TEXT),
             field,
             status,
+            osk_button,
         ]
         .spacing(10)
         .align_x(Alignment::Center);
@@ -357,6 +421,12 @@ impl Lock {
             Background::Image(None, c) => fill(*c).into(),
         };
         let dim = self.dim;
+        // the keyboard along the bottom, the rest above it
+        let content: Element<'_, Message> = if self.osk_up {
+            column![content, self.osk.view().map(Message::Osk)].into()
+        } else {
+            content.into()
+        };
         stack![base, fill(Color { a: dim, ..Color::BLACK }), content].into()
     }
 }

@@ -70,8 +70,7 @@ impl Layout {
         Some(Layout { keymap, group: 0 })
     }
 
-    /// The layout given by names, for tests.
-    #[cfg(test)]
+    /// The layout given by names (a stand-in until the seat's keymap comes, and for tests).
     pub fn from_names(layout: &str, variant: &str) -> Option<Layout> {
         let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let keymap = xkb::Keymap::new_from_names(&ctx, "", "", layout, variant, None, xkb::KEYMAP_COMPILE_NO_FLAGS)?;
@@ -261,6 +260,29 @@ pub fn rows(page: Page) -> Vec<Vec<Key>> {
     }
 }
 
+/// A page's rows for the lock and login screens: a password field has no use for Ctrl, Alt,
+/// Super, arrows or emoji, so the bottom row is the page key, a wide space bar and Hide, and the
+/// emoji key is a second Shift.
+pub fn rows_in(page: Page, in_app: bool) -> Vec<Vec<Key>> {
+    let mut rows = rows(page);
+    if !in_app {
+        return rows;
+    }
+    for row in &mut rows {
+        for k in row.iter_mut() {
+            if k.action == Action::Page(Page::Emoji) {
+                k.action = Action::Shift;
+            }
+        }
+    }
+    if let Some(last) = rows.last_mut() {
+        if last.iter().any(|k| k.action == Action::Ctrl) {
+            *last = vec![last[0], k(Action::Space, 9.5), k(Action::Hide, 1.5)];
+        }
+    }
+    rows
+}
+
 /// The widest row of a page, in key units.
 pub fn width(page: Page) -> f32 {
     rows(page).iter().map(|r| r.iter().map(|k| k.width).sum::<f32>()).fold(0.0, f32::max)
@@ -272,10 +294,15 @@ mod tests {
 
     #[test]
     fn rows_are_even() {
-        for page in [Page::Letters, Page::Symbols, Page::More, Page::Numbers] {
-            let widths: Vec<f32> = rows(page).iter().map(|r| r.iter().map(|k| k.width).sum()).collect();
-            assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.01), "{page:?}: {widths:?}");
+        for in_app in [false, true] {
+            for page in [Page::Letters, Page::Symbols, Page::More, Page::Numbers] {
+                let widths: Vec<f32> = rows_in(page, in_app).iter().map(|r| r.iter().map(|k| k.width).sum()).collect();
+                assert!(widths.iter().all(|w| (w - widths[0]).abs() < 0.01), "{page:?} {in_app}: {widths:?}");
+            }
         }
+        // no keys a password field can't use
+        let all: Vec<Action> = rows_in(Page::Letters, true).concat().iter().map(|k| k.action).collect();
+        assert!(!all.contains(&Action::Ctrl) && !all.contains(&Action::Page(Page::Emoji)) && !all.contains(&Action::UpDown));
     }
 
     // these need the system's xkb data (xkeyboard-config), as the compositor does
