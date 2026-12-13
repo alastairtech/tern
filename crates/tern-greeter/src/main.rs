@@ -4,8 +4,8 @@
 //! written by `tern greeter install`), which quits when this exits. It looks like Tern's lock
 //! screen: the clock, the person logging in and their password, the others below. Along the
 //! bottom: the computer's details for administrators (behind the Tern logo), and the session,
-//! Wi-Fi, keyboard layout and power. With a touchscreen, the on-screen keyboard (tern-osk's,
-//! built in) opens along the bottom, and a button there shows or hides it.
+//! Wi-Fi, keyboard layout and power. With a touchscreen, a button there shows or hides the
+//! on-screen keyboard (tern-osk's, built in) along the bottom; it starts hidden.
 //!
 //!   tern-greeter          as greetd runs it ($GREETD_SOCK)
 //!   tern-greeter --demo   in your session, to try it: any password but "wrong" logs in; Esc quits
@@ -222,8 +222,7 @@ impl Greeter {
         let list = sessions::list();
         let session = list.iter().position(|s| s.id == remembered.session).unwrap_or(0);
         let chosen = users.iter().position(|u| u.name == remembered.user).or(if users.is_empty() { None } else { Some(0) });
-        // the greeter account's keyboard settings: the defaults, mostly (open by itself with a
-        // touchscreen)
+        // the greeter account's keyboard settings (its look); it starts hidden, behind its button
         let osk = tern_common::osk::Settings::load();
         let p = pal();
         let board_look = tern_osk::Look {
@@ -268,7 +267,7 @@ impl Greeter {
             wifi_error: None,
             layouts: None,
             osk: tern_osk::Board::new(tern_osk::Mode::InApp, board_look, osk.key_height),
-            osk_up: osk.opens_by_itself(),
+            osk_up: false,
             osk_offered: tern_common::osk::has_touchscreen() || osk.auto == tern_common::osk::Auto::Always,
         };
         let start = match g.chosen {
