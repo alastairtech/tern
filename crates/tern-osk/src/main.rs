@@ -65,6 +65,8 @@ enum Control {
     Show,
     /// Show, at the emoji picker.
     Emoji,
+    /// Read the settings and the look again (Tern Settings saved them).
+    Reload,
     Hide,
     Toggle,
 }
@@ -220,6 +222,7 @@ fn control() -> impl iced::futures::Stream<Item = Message> {
                 let (cmd, after) = match line.trim() {
                     "show" => (Some(Control::Show), true),
                     "emoji" => (Some(Control::Emoji), true),
+                    "reload" => (Some(Control::Reload), now),
                     "hide" => (Some(Control::Hide), false),
                     "toggle" => (Some(Control::Toggle), !now),
                     "status" => (None, now),
@@ -363,6 +366,28 @@ impl Osk {
         self.slide = Some(Slide { showing: true, start: Instant::now(), from: self.offset(), to: 0.0, length: SLIDE_IN });
         self.up = true;
         VISIBLE.store(true, Ordering::SeqCst);
+        Task::batch(tasks)
+    }
+
+    /// New settings: the look, the opacity and the key height, at once if it's up.
+    fn reload(&mut self) -> Task<Message> {
+        ui::apply(&config::Config::load());
+        self.settings = osk::Settings::load();
+        let h = self.height();
+        let (Some(id), Some(spacer)) = (self.window, self.spacer) else { return Task::none() };
+        if h == self.surface_h {
+            return Task::none();
+        }
+        self.surface_h = h;
+        if !self.up {
+            // parked: just out of sight at its new height
+            self.slide = None;
+            return Task::batch([Task::done(Message::SizeChange { id, size: (0, h) }), Task::done(Message::MarginChange { id, margin: (0, 0, -(h as i32), 0) })]);
+        }
+        let mut tasks = vec![Task::done(Message::SizeChange { id, size: (0, h) })];
+        if self.slide.is_none() {
+            tasks.push(Task::done(Message::ExclusiveZoneChange { id: spacer, zone_size: h as i32 }));
+        }
         Task::batch(tasks)
     }
 
@@ -545,11 +570,13 @@ impl Osk {
                     self.error = Some(e);
                 }
             },
+            Message::Control(Control::Reload) => return self.reload(),
             Message::Control(c) => {
                 let show = match c {
                     Control::Show | Control::Emoji => true,
                     Control::Hide => false,
                     Control::Toggle => !self.shown(),
+                    Control::Reload => unreachable!(),
                 };
                 if show {
                     self.auto_shown = false;
@@ -753,6 +780,7 @@ impl Osk {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        let opacity = self.settings.opacity.clamp(0, 100) as f32 / 100.0;
         if Some(id) == self.spacer {
             return iced::widget::Space::new().into();
         }
@@ -794,7 +822,7 @@ impl Osk {
             .height(Length::Fill)
             .padding(PAD)
             .align_y(Alignment::Center)
-            .style(|_| container::Style { background: Some(ui::panel().into()), ..Default::default() })
+            .style(move |_| container::Style { background: Some(Color { a: opacity, ..ui::panel() }.into()), ..Default::default() })
             .into()
     }
 

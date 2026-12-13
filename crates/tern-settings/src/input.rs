@@ -450,6 +450,7 @@ pub enum Msg {
     /// The on-screen keyboard: when it opens by itself, and its key height (saved on release).
     OskAuto(tern_common::osk::Auto),
     OskKeys(f32),
+    OskOpacity(f32),
     OskSave,
 }
 
@@ -513,7 +514,11 @@ impl InputPage {
     /// tern-osk reads it each time it opens.
     fn save_osk(&mut self) {
         self.status = match self.osk.save() {
-            Ok(()) => Some(Ok("Saved: the on-screen keyboard uses it next time it opens".into())),
+            Ok(()) => {
+                // a running keyboard takes it now (one that isn't running reads it when it starts)
+                let _ = tern_common::osk::send("reload");
+                Some(Ok("Saved".into()))
+            }
             Err(e) => Some(Err(format!("Couldn't save {}: {e}", tern_common::osk::path().display()))),
         };
     }
@@ -569,6 +574,10 @@ impl InputPage {
             }
             Msg::OskKeys(v) => {
                 self.osk.key_height = v.round() as u32;
+                return;
+            }
+            Msg::OskOpacity(v) => {
+                self.osk.opacity = v.round() as u32;
                 return;
             }
             Msg::OskSave => {
@@ -737,6 +746,9 @@ impl InputPage {
             ),
             ui::divider(),
             ui::slider_row("Key height", o.key_height, 40.0..=80.0, " px", |x| m(Msg::OskKeys(x)), m(Msg::OskSave)),
+            ui::divider(),
+            ui::slider_row("Background opacity", o.opacity, 30.0..=100.0, "%", |x| m(Msg::OskOpacity(x)), m(Msg::OskSave)),
+            text("How much shows through behind the keys").size(ui::SIZE - 2.0).color(ui::dim()),
         ];
         body = body.push(ui::section("ON-SCREEN KEYBOARD"));
         if !self.touchscreen {
