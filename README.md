@@ -32,7 +32,8 @@ else. Tern adds the rest of a desktop around it:
   first. Click Allow, or just touch your fingerprint reader. Settings → Privacy lists what each app can use, by
   category, and lets you take it away. If you have a firewall (firewalld or ufw), you can turn it on and choose
   what gets in from the same page.
-- **Search** (`Super+Space`) finds apps, open windows, files and actions. Type `>` then a command to run it.
+- **Search** (`Super+Space`) finds apps, open windows, files and actions, and works out sums as you type
+  (`2^10`, `200 * 15%`, `sqrt(2)`): Enter copies the answer. Type `>` then a command to run it.
 - **Tern Settings** (`Super+,`) covers displays, wallpaper, the bar, window borders and gaps, per-app window rules,
   notifications, power and sleep, time and weather, users and fingerprints, privacy, shortcuts and default apps. You
   shouldn't need to edit a config file.

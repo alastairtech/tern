@@ -8,6 +8,7 @@ use crate::toplevels::Window;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Run,
+    Calc,
     Apps,
     Windows,
     Actions,
@@ -20,6 +21,7 @@ impl Group {
     pub fn label(self) -> &'static str {
         match self {
             Group::Run => "RUN",
+            Group::Calc => "CALCULATOR",
             Group::Apps => "APPS",
             Group::Windows => "RUNNING",
             Group::Actions => "ACTIONS",
@@ -37,6 +39,8 @@ pub enum Action {
     Focus(u32),
     Open(PathBuf),
     Spawn(Vec<String>),
+    /// Put text on the clipboard (the calculator's answer).
+    Copy(String),
 }
 
 #[derive(Debug, Clone)]
@@ -361,6 +365,20 @@ pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
         let rec = src.recent.iter().take(4).enumerate().map(|(i, p)| file_item(p, Group::RecentFiles, -(i as i32), &home)).collect();
         push(&mut out, rec, 4, i32::MIN);
         return out;
+    }
+
+    if let Some(v) = crate::calc::eval(trimmed) {
+        out.push(Item {
+            group: Group::Calc,
+            name: format!("= {}", crate::calc::display(v)),
+            sub: "Enter copies it".into(),
+            icon: None,
+            glyph: "=",
+            action: Action::Copy(crate::calc::plain(v)),
+            focused: false,
+            app_id: None,
+            score: 0,
+        });
     }
 
     let apps = src

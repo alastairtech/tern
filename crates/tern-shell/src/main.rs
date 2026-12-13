@@ -27,6 +27,7 @@ mod niri;
 mod power;
 mod ipc;
 mod pane;
+mod calc;
 mod search;
 mod status;
 mod sysmon;
@@ -3797,6 +3798,11 @@ impl Shell {
             }
             Action::Open(p) => spawn(&["xdg-open", &p.to_string_lossy()]),
             Action::Spawn(argv) => spawn(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+            Action::Copy(t) => {
+                if let Some(c) = &self.clipboard {
+                    c.set(&clipboard::Content::Text(t.clone()));
+                }
+            }
         }
     }
 
