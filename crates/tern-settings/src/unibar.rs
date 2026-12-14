@@ -4,7 +4,7 @@
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, Mode, SearchPosition, WeekStart};
+use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, Mode, SearchMonitors, SearchPosition, WeekStart};
 use crate::ui::{self, El};
 use crate::{Message, icons};
 
@@ -20,6 +20,7 @@ pub enum Msg {
     Icons(IconSet),
     SearchBox(bool),
     SearchPosition(SearchPosition),
+    SearchMonitors(SearchMonitors),
     BarPosition(BarPosition),
     BarWidth(BarWidth),
     Monitors(BarMonitors),
@@ -122,6 +123,7 @@ impl UniBar {
             }
             Msg::SearchBox(b) => c.search_box = b,
             Msg::SearchPosition(p) => c.search_position = p,
+            Msg::SearchMonitors(v) => c.search_monitors = v,
             Msg::BarPosition(p) => c.bar_position = p,
             Msg::BarWidth(w) => c.bar_width = w,
             Msg::Monitors(v) => c.bar_monitors = v,
@@ -241,15 +243,30 @@ impl UniBar {
         self.sections().1
     }
 
+    /// The main monitor's short name, if there is one.
+    fn main_label(&self) -> Option<String> {
+        let screens: Vec<(String, f32)> = self.monitors.iter().map(|(n, _, a)| (n.clone(), *a)).collect();
+        let main = config::main_monitor(&self.cfg.main_monitor, &screens)?;
+        Some(self.monitors.iter().find(|m| m.0 == main).map_or(main.clone(), |m| m.1.clone()))
+    }
+
+    /// With more than one monitor, which is main: the biggest unless one is picked.
+    fn main_monitor_pick(&self, hint: &str) -> El {
+        let c = &self.cfg;
+        let picked = self.monitors.iter().any(|m| m.0 == c.main_monitor);
+        let mut options = vec![("Biggest".to_string(), !picked, m(Msg::MainMonitor(String::new())))];
+        options.extend(self.monitors.iter().map(|(n, l, _)| (l.clone(), picked && c.main_monitor == *n, m(Msg::MainMonitor(n.clone())))));
+        let options = options.iter().map(|(l, on, msg)| (l.as_str(), *on, msg.clone())).collect();
+        ui::choice("Main monitor", hint, options)
+    }
+
     /// On every monitor or the main one, and with more than one, which is main.
     fn monitors_choice(&self) -> El {
         let c = &self.cfg;
-        let screens: Vec<(String, f32)> = self.monitors.iter().map(|(n, _, a)| (n.clone(), *a)).collect();
-        let main = config::main_monitor(&c.main_monitor, &screens);
-        let label = |n: &str| self.monitors.iter().find(|m| m.0 == n).map_or(n.to_string(), |m| m.1.clone());
+        let main = self.main_label();
         let hint = match (c.bar_monitors, &main) {
             (BarMonitors::All, _) => "Every monitor has its own bar".to_string(),
-            (BarMonitors::Main, Some(n)) => format!("Just on the main monitor, now the {}", label(n)),
+            (BarMonitors::Main, Some(n)) => format!("Just on the main monitor, now the {n}"),
             (BarMonitors::Main, None) => "Just on the main monitor".to_string(),
         };
         let mut col = column![ui::choice(
@@ -262,12 +279,33 @@ impl UniBar {
         )]
         .spacing(12);
         if c.bar_monitors == BarMonitors::Main && self.monitors.len() > 1 {
-            // the biggest unless one is picked (and connected)
-            let picked = self.monitors.iter().any(|m| m.0 == c.main_monitor);
-            let mut options = vec![("Biggest".to_string(), !picked, m(Msg::MainMonitor(String::new())))];
-            options.extend(self.monitors.iter().map(|(n, l, _)| (l.clone(), picked && c.main_monitor == *n, m(Msg::MainMonitor(n.clone())))));
-            let options = options.iter().map(|(l, on, msg)| (l.as_str(), *on, msg.clone())).collect();
-            col = col.push(ui::choice("Main monitor", "The bar moves when it's plugged in or out", options));
+            col = col.push(self.main_monitor_pick("The bar moves when it's plugged in or out"));
+        }
+        col.into()
+    }
+
+    /// Which monitors the search opens on; with the main one, which is main (unless the bar
+    /// already asks).
+    fn search_monitors_choice(&self) -> El {
+        let c = &self.cfg;
+        let hint = match (c.search_monitors, self.main_label()) {
+            (SearchMonitors::All, _) => "On every monitor at once; type on the one you're using".to_string(),
+            (SearchMonitors::Main, Some(n)) => format!("Always on the main monitor, now the {n}"),
+            (SearchMonitors::Main, None) => "Always on the main monitor".to_string(),
+            (SearchMonitors::Active, _) => "On the monitor you're using".to_string(),
+        };
+        let mut col = column![ui::choice(
+            "Show on",
+            &hint,
+            vec![
+                ("All monitors", c.search_monitors == SearchMonitors::All, m(Msg::SearchMonitors(SearchMonitors::All))),
+                ("Main monitor", c.search_monitors == SearchMonitors::Main, m(Msg::SearchMonitors(SearchMonitors::Main))),
+                ("Active monitor", c.search_monitors == SearchMonitors::Active, m(Msg::SearchMonitors(SearchMonitors::Active))),
+            ],
+        )]
+        .spacing(12);
+        if c.search_monitors == SearchMonitors::Main && c.bar_monitors != BarMonitors::Main && self.monitors.len() > 1 {
+            col = col.push(self.main_monitor_pick("The same main monitor the bar uses when it's on just one"));
         }
         col.into()
     }
@@ -496,6 +534,8 @@ impl UniBar {
                     ("Middle", c.search_position == SearchPosition::Middle, m(Msg::SearchPosition(SearchPosition::Middle))),
                 ]
             ),
+            ui::divider(),
+            self.search_monitors_choice(),
             ui::divider(),
             ui::toggle_row("Rounded box", "An accent-bordered box instead of a flat strip", c.search_box, |b| m(Msg::SearchBox(b))),
             ui::divider(),

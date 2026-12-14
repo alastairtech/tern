@@ -271,6 +271,9 @@ struct Shell {
     /// wlsunset, run as the Displays page's night light says.
     night: nightlight::NightLight,
     overlay: Option<window::Id>,
+    /// The search on the other monitors when it opens on all of them (pointer only: the keys
+    /// stay with `overlay`).
+    search_extra: Vec<window::Id>,
     /// How much of the bottom the on-screen keyboard covers (tern-osk says): the search keeps
     /// above it, to be typed in with it.
     osk_height: u32,
@@ -2144,26 +2147,36 @@ impl Shell {
                 if self.overlay.is_some() {
                     return Task::batch([refresh, iced_runtime::widget::operation::focus(INPUT_ID)]);
                 }
-                let (id, open) = Message::layershell_open(NewLayerShellSettings {
+                let (on, others) = self.search_outputs();
+                let surface = |output_option, keys| NewLayerShellSettings {
                     size: Some((0, 0)),
                     layer: Layer::Overlay,
                     anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
                     exclusive_zone: Some(-1),
                     margin: Some((0, 0, self.osk_height as i32, 0)),
-                    keyboard_interactivity: KeyboardInteractivity::Exclusive,
-                    output_option: OutputOption::Active,
+                    keyboard_interactivity: keys,
+                    output_option,
                     events_transparent: false,
                     namespace: Some("tern-search".into()),
-                });
+                };
+                let (id, open) = Message::layershell_open(surface(on.map_or(OutputOption::Active, OutputOption::OutputName), KeyboardInteractivity::Exclusive));
                 self.overlay = Some(id);
-                return Task::batch([open.chain(iced_runtime::widget::operation::focus(INPUT_ID)), refresh]);
+                let mut tasks = vec![open.chain(iced_runtime::widget::operation::focus(INPUT_ID)), refresh];
+                for name in others {
+                    let (id, open) = Message::layershell_open(surface(OutputOption::OutputName(name), KeyboardInteractivity::None));
+                    self.search_extra.push(id);
+                    tasks.push(open);
+                }
+                return Task::batch(tasks);
             }
             Message::CloseSearch => {
                 self.search_power = false;
+                let extra = std::mem::take(&mut self.search_extra).into_iter().map(|id| Task::done(Message::RemoveWindow(id)));
                 if let Some(id) = self.overlay.take() {
                     self.query.clear();
-                    return Task::done(Message::RemoveWindow(id));
+                    return Task::batch(extra.chain([Task::done(Message::RemoveWindow(id))]));
                 }
+                return Task::batch(extra);
             }
             Message::WindowOpened(id) => {
                 let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
@@ -2180,7 +2193,7 @@ impl Shell {
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
                     return Task::none();
                 }
-                let extra = self.sw_extra.iter().any(|(e, _)| *e == id) || self.hot_corners.contains(&id);
+                let extra = self.sw_extra.iter().any(|(e, _)| *e == id) || self.hot_corners.contains(&id) || self.search_extra.contains(&id);
                 if self.overlay != Some(id) && self.switcher != Some(id) && !extra && !menu && !self.bars.contains(&id) {
                     self.bars.push(id);
                 }
@@ -2232,7 +2245,9 @@ impl Shell {
                 if self.osd_window == Some(id) {
                     self.osd_window = None;
                 }
-                if self.overlay == Some(id) {
+                self.search_extra.retain(|e| *e != id);
+                let search_closed = self.overlay == Some(id);
+                if search_closed {
                     self.overlay = None;
                 }
                 if self.switcher == Some(id) {
@@ -2278,6 +2293,10 @@ impl Shell {
                 }
                 self.bars.retain(|b| *b != id);
                 self.sw_extra.retain(|(e, _)| *e != id);
+                if search_closed {
+                    // the search on the other monitors goes with it
+                    return Task::batch(std::mem::take(&mut self.search_extra).into_iter().map(|e| Task::done(Message::RemoveWindow(e))));
+                }
             }
             Message::Query(q) => {
                 // typing goes back to the results
@@ -3809,7 +3828,7 @@ impl Shell {
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         if let Some(v) = self.toast_view(id) {
             v
-        } else if Some(id) == self.overlay {
+        } else if Some(id) == self.overlay || self.search_extra.contains(&id) {
             self.view_search()
         } else if Some(id) == self.switcher {
             self.view_switcher(None)
@@ -4041,6 +4060,21 @@ impl Shell {
             events_transparent: false,
             namespace: Some(namespace.into()),
         })
+    }
+
+    /// Where the search opens: the monitor for its keys (`None`: the one in use), and the
+    /// others it shows on too.
+    fn search_outputs(&self) -> (Option<String>, Vec<String>) {
+        match self.config.search_monitors {
+            config::SearchMonitors::Active => (None, Vec::new()),
+            config::SearchMonitors::Main => (config::main_monitor(&self.config.main_monitor, &niri::screens_now()), Vec::new()),
+            config::SearchMonitors::All => {
+                // without knowing which is in use, just that one
+                let Some(now) = niri::focused_output_now() else { return (None, Vec::new()) };
+                let others = screen_names().into_iter().filter(|n| *n != now).collect();
+                (Some(now), others)
+            }
+        }
     }
 
     fn search_anim_len(&self) -> Duration {

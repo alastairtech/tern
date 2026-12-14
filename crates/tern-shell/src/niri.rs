@@ -178,21 +178,32 @@ async fn send(req: &str) -> Option<serde_json::Value> {
 /// The monitors that are on (connector and area), asked without waiting long: for where UniBar
 /// goes, at start and once a second after.
 pub fn screens_now() -> Vec<(String, f32)> {
-    use std::io::{BufRead, Write};
     let ask = || -> Option<Vec<(String, f32)>> {
-        let path = std::env::var_os("NIRI_SOCKET")?;
-        let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
-        sock.set_read_timeout(Some(std::time::Duration::from_millis(200))).ok()?;
-        sock.write_all(b"\"Outputs\"\n").ok()?;
-        let mut line = String::new();
-        std::io::BufReader::new(sock).read_line(&mut line).ok()?;
-        let mut v: serde_json::Value = serde_json::from_str(&line).ok()?;
-        let outs: std::collections::HashMap<String, Output> = serde_json::from_value(v.get_mut("Ok")?.get_mut("Outputs")?.take()).ok()?;
+        let outs: std::collections::HashMap<String, Output> = serde_json::from_value(request_now("Outputs")?).ok()?;
         let mut list: Vec<Screen> = outs.values().filter(|o| o.logical.is_some()).map(Screen::new).collect();
         list.sort_by(order);
         Some(list.into_iter().map(|s| (s.name, s.size.0 * s.size.1)).collect())
     };
     ask().unwrap_or_default()
+}
+
+/// The monitor in use (its connector), asked without waiting long.
+pub fn focused_output_now() -> Option<String> {
+    let o: Output = serde_json::from_value(request_now("FocusedOutput")?).ok()?;
+    Some(o.name)
+}
+
+/// One request by name, without waiting more than a moment, and its answer under that name.
+fn request_now(name: &str) -> Option<serde_json::Value> {
+    use std::io::{BufRead, Write};
+    let path = std::env::var_os("NIRI_SOCKET")?;
+    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
+    sock.set_read_timeout(Some(std::time::Duration::from_millis(200))).ok()?;
+    sock.write_all(format!("\"{name}\"\n").as_bytes()).ok()?;
+    let mut line = String::new();
+    std::io::BufReader::new(sock).read_line(&mut line).ok()?;
+    let mut v: serde_json::Value = serde_json::from_str(&line).ok()?;
+    Some(v.get_mut("Ok")?.get_mut(name)?.take())
 }
 
 /// One request by name (such as "Windows"), and its answer under that name.

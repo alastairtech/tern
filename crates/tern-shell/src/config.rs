@@ -141,6 +141,19 @@ pub enum SearchPosition {
     Middle,
 }
 
+/// Which monitors the search opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchMonitors {
+    /// Every monitor; you type on the one you're using.
+    All,
+    /// The main monitor (see `main_monitor`).
+    Main,
+    /// The monitor you're using.
+    #[default]
+    Active,
+}
+
 /// Whether the bar spans the screen or only its content's width, centred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -443,6 +456,8 @@ pub struct Config {
     pub search_anim_ms: u32,
     /// Where the search opens.
     pub search_position: SearchPosition,
+    /// Which monitors the search opens on.
+    pub search_monitors: SearchMonitors,
     /// The bar's items in order, with whether each is shown and has its text.
     /// Empty means the default order (see `items`).
     pub bar_items: Vec<BarItemCfg>,
@@ -564,6 +579,7 @@ impl Default for Config {
             search_box: true,
             search_anim_ms: 220,
             search_position: SearchPosition::Bar,
+            search_monitors: SearchMonitors::Active,
             bar_items: Vec::new(),
             show_workspaces: true,
             show_volume: true,

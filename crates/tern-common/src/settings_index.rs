@@ -152,6 +152,7 @@ pub const SETTINGS: &[Setting] = &[
     s("unibar", "Clock", "Week numbers", "calendar iso"),
     s("unibar", "Sizes", "Bar text and icon size", "scale with bar"),
     s("unibar", "Search", "Search position", "launcher middle"),
+    s("unibar", "Search", "Search on which monitor", "launcher multiple monitors displays screens all main active show on"),
     s("unibar", "Search", "Search files", "home folder fd"),
     s("unibar", "Search", "Search Tern Settings", "settings launcher"),
     s("unibar", "Search", "Running apps listed", "windows"),
