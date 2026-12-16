@@ -202,13 +202,18 @@ pub struct Bars {
 impl Bars {
     /// One frame on, toward `target` (empty: fall to rest).
     pub fn step(&mut self, target: &[f32]) {
+        self.step_by(target, 0.65, 0.03);
+    }
+
+    /// The same, rising `rise` of the way to a louder level each frame and falling `fall`.
+    pub fn step_by(&mut self, target: &[f32], rise: f32, fall: f32) {
         self.level.resize(BARS, 0.0);
         self.cap.resize(BARS, 0.0);
         self.hold.resize(BARS, 0);
         for i in 0..BARS {
             let t = target.get(i).copied().unwrap_or(0.0);
             let l = &mut self.level[i];
-            *l = if t > *l { *l + (t - *l) * 0.65 } else { (*l - 0.03).max(t) };
+            *l = if t > *l { *l + (t - *l) * rise } else { (*l - fall).max(t) };
             if *l >= self.cap[i] {
                 self.cap[i] = *l;
                 self.hold[i] = 14;

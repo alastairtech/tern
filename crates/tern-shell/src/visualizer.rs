@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke};
+use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, gradient};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse};
 use tern_common::spectrum::{BARS, Bars, Capture};
 
@@ -81,6 +81,18 @@ pub struct Visualizer {
     /// The low end and everything, smoothed, 0 to 1.
     bass: f32,
     level: f32,
+    /// Auto gain: the loudest band lately, so quiet music fills the screen too.
+    norm: f32,
+    /// The same for the waveform.
+    wave_norm: f32,
+    beat: Beat,
+    /// A beat's kick, 1 when it lands and dying away fast: shakes and zooms.
+    pub punch: f32,
+    /// Which way the camera jolts on this beat.
+    jolt: (f32, f32),
+    /// Round the colour wheel: drifting all the way round, and jumping on beats (eased).
+    hue: f32,
+    hue_to: f32,
     last: Option<Instant>,
     /// When the style last changed (its name shows for a moment).
     pub changed: Instant,
@@ -103,6 +115,13 @@ impl Visualizer {
             turn: 0.0,
             bass: 0.0,
             level: 0.0,
+            norm: 0.3,
+            wave_norm: 0.2,
+            beat: Beat::default(),
+            punch: 0.0,
+            jolt: (0.0, 0.0),
+            hue: 0.0,
+            hue_to: 0.0,
             last: None,
             changed: Instant::now(),
             opened: Instant::now(),
@@ -143,26 +162,46 @@ impl Visualizer {
         let dt = self.last.map_or(1.0 / 60.0, |l| (now - l).as_secs_f32()).min(0.05);
         self.last = Some(now);
         self.t += dt;
+
+        // auto gain: against the loudest band lately (falling back over a few seconds), and
+        // stretched so the quiet parts drop away and the loud ones hit the top
         let bands = self.capture.bands();
-        self.bars.step(&bands);
+        let top = bands.iter().copied().fold(0.0, f32::max);
+        self.norm = top.max(self.norm * (1.0 - dt * 0.25)).max(0.25);
+        let scaled: Vec<f32> = bands.iter().map(|b| ((b / self.norm - 0.12) / 0.88).clamp(0.0, 1.0).powf(1.4)).collect();
+        // snap up, drop fast: spikes, not drifting
+        self.bars.step_by(&scaled, 0.9, 0.07);
         let lv = &self.bars.level;
         let bass_now = lv.iter().take(7).sum::<f32>() / 7.0;
         let level_now = lv.iter().sum::<f32>() / lv.len().max(1) as f32;
-        // quick to rise, slower to settle, so the beat kicks
-        let ease = |v: &mut f32, to: f32| *v += (to - *v) * if to > *v { 0.5 } else { 0.08 };
+        let ease = |v: &mut f32, to: f32| *v += (to - *v) * if to > *v { 0.8 } else { 0.15 };
         ease(&mut self.bass, bass_now);
         ease(&mut self.level, level_now);
 
-        // the scope's shape, thinned to 256 points
+        // a beat: a kick, a jolt, and the colours leap round the wheel
+        self.punch *= (-dt * 6.0).exp();
+        if self.beat.hit(bass_now, dt) {
+            self.punch = 1.0;
+            let a = self.rand() * TAU;
+            self.jolt = (a.cos(), a.sin());
+            self.hue_to += 0.1 + self.rand() * 0.22;
+        }
+        // and drift all the way round every 40 s or so, faster when it's loud
+        self.hue_to += dt * (0.025 + self.level * 0.04);
+        self.hue += (self.hue_to - self.hue) * (dt * 5.0).min(1.0);
+
+        // the scope's shape, thinned to 256 points, scaled up to fill the height
         let wave = self.capture.wave();
-        let thin: Vec<f32> = if wave.is_empty() { vec![0.0; 256] } else { (0..256).map(|i| wave[i * wave.len() / 256]).collect() };
+        let peak = wave.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        self.wave_norm = peak.max(self.wave_norm * (1.0 - dt * 0.5)).max(0.05);
+        let thin: Vec<f32> = if wave.is_empty() { vec![0.0; 256] } else { (0..256).map(|i| (wave[i * wave.len() / 256] / self.wave_norm).clamp(-1.2, 1.2)).collect() };
         self.trails.push_back(thin);
         while self.trails.len() > ECHOES {
             self.trails.pop_front();
         }
 
-        // stars rush in faster the louder it is, and leap on the beat
-        let speed = 0.10 + self.level * 1.2 + self.bass * 1.4;
+        // stars rush in faster the louder it is, and surge on the beat
+        let speed = 0.12 + self.level * 2.0 + self.bass * 2.5 + self.punch * 6.0;
         for i in 0..self.stars.len() {
             self.stars[i][2] -= dt * speed;
             if self.stars[i][2] <= 0.03 {
@@ -170,23 +209,48 @@ impl Visualizer {
             }
         }
 
-        // the crystal turns, faster with the music, and remembers where it was
-        let kick = 0.25 + self.level * 1.5 + self.bass * 2.0;
+        // the crystal turns, faster with the music, wrenched round on the beat
+        let kick = 0.25 + self.level * 2.5 + self.bass * 3.5 + self.punch * 9.0;
         self.spin[0] += dt * 0.31 * kick;
         self.spin[1] += dt * 0.47 * kick;
         self.spin[2] += dt * 0.13 * kick;
-        self.echoes.push_back((self.spin, self.bass));
+        self.echoes.push_back((self.spin, self.bass + self.punch * 0.6));
         while self.echoes.len() > ECHOES {
             self.echoes.pop_front();
         }
 
-        self.travel += dt * (0.6 + self.level * 2.5 + self.bass * 2.0);
-        self.turn += dt * (0.12 + self.bass * 0.9);
+        self.travel += dt * (0.6 + self.level * 4.0 + self.bass * 4.0 + self.punch * 10.0);
+        self.turn += dt * (0.12 + self.bass * 1.6 + self.punch * 5.0);
     }
 
     /// What to draw, in colours spun round `accent`.
     pub fn scene(&self, accent: Color) -> Scene<'_> {
         Scene { v: self, hue: hue_of(accent) }
+    }
+}
+
+/// Finds beats: the bass jumping well above its own recent average.
+#[derive(Debug, Default)]
+struct Beat {
+    avg: f32,
+    prev: f32,
+    since: f32,
+}
+
+impl Beat {
+    /// The bass now (0 to 1), `dt` seconds after the last; true on a beat: climbing sharply,
+    /// to well above where it has been.
+    fn hit(&mut self, bass: f32, dt: f32) -> bool {
+        self.since += dt;
+        let rising = bass - self.prev > 0.05;
+        self.prev = bass;
+        let hit = rising && bass > self.avg * 1.3 + 0.1 && self.since > 0.16;
+        // the average follows over about half a second
+        self.avg += (bass - self.avg) * (dt * 2.0).min(1.0);
+        if hit {
+            self.since = 0.0;
+        }
+        hit
     }
 }
 
@@ -284,9 +348,20 @@ impl canvas::Program<Message> for Scene<'_> {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let mut f = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        // near black, with the beat flashing through faintly
-        f.fill_rectangle(Point::ORIGIN, bounds.size(), Color::from_rgb(0.015, 0.015, 0.03));
-        f.fill_rectangle(Point::ORIGIN, bounds.size(), hsv(self.hue, 0.8, 0.6, self.v.bass * 0.07));
+        let v = self.v;
+        // a dark backdrop in the colours of the moment, brightening with the bass
+        let h0 = self.hue + v.hue;
+        let back = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(w * 0.3, h))
+            .add_stop(0.0, hsv(h0, 0.85, 0.07 + v.bass * 0.10, 1.0))
+            .add_stop(1.0, hsv(h0 + 0.35, 0.85, 0.03 + v.level * 0.05, 1.0));
+        f.fill(&Path::rectangle(Point::ORIGIN, bounds.size()), back);
+        // the beat: shake the camera and push in
+        let shake = v.punch * v.punch * 22.0;
+        let wobble = (v.t * 61.0).sin() * 0.5;
+        let zoom = 1.0 + v.punch * 0.07;
+        f.translate(iced::Vector::new(w / 2.0 + v.jolt.0 * shake + wobble * shake, h / 2.0 + v.jolt.1 * shake));
+        f.scale(zoom);
+        f.translate(iced::Vector::new(-w / 2.0, -h / 2.0));
         match self.v.mode {
             Mode::Spectrum => self.spectrum(&mut f, w, h),
             Mode::Scope => self.scope(&mut f, w, h),
@@ -296,6 +371,7 @@ impl canvas::Program<Message> for Scene<'_> {
             Mode::Crystal => self.crystal(&mut f, w, h),
             Mode::Pixels => self.pixels(&mut f, w, h),
         }
+
         vec![f.into_geometry()]
     }
 }
@@ -303,7 +379,8 @@ impl canvas::Program<Message> for Scene<'_> {
 impl Scene<'_> {
     /// The palette: round from the accent by `t` (0 to 1 covers a third of the wheel), drifting.
     fn col(&self, t: f32, v: f32, a: f32) -> Color {
-        hsv(self.hue + t * 0.33 + self.v.t * 0.01, 0.75, v, a)
+        let spread = 0.3 + self.v.level * 0.5;
+        hsv(self.hue + self.v.hue + t * spread, 0.7 + 0.3 * self.v.punch, v, a)
     }
 
     fn line(f: &mut Frame, a: Point, b: Point, c: Color, w: f32) {
@@ -316,7 +393,7 @@ impl Scene<'_> {
         let slot = (w - 2.0 * pad) / BARS as f32;
         let bw = slot * 0.7;
         let mid = h * 0.56;
-        let room = h * 0.4;
+        let room = h * 0.4 * (1.0 + self.v.punch * 0.3);
         for i in 0..BARS {
             let l = self.v.bars.level.get(i).copied().unwrap_or(0.0);
             let cap = self.v.bars.cap.get(i).copied().unwrap_or(0.0);
@@ -350,7 +427,7 @@ impl Scene<'_> {
             let age = (n - 1 - age_rev) as f32;
             let grow = 1.0 + age * 0.12;
             let a = (1.0 - age / ECHOES as f32).powi(2);
-            let amp = h * 0.38 * grow;
+            let amp = h * 0.3 * grow * (1.0 + self.v.punch * 0.9);
             let path = Path::new(|p| {
                 for (i, s) in wave.iter().enumerate() {
                     let x = w / 2.0 + (i as f32 / (wave.len() - 1) as f32 - 0.5) * w * 0.92 * (1.0 + age * 0.04);
@@ -372,7 +449,7 @@ impl Scene<'_> {
     fn radial(&self, f: &mut Frame, w: f32, h: f32) {
         let (cx, cy) = (w / 2.0, h / 2.0);
         let m = w.min(h);
-        let r0 = radial_radius(m) * (1.0 + 0.18 * self.v.bass);
+        let r0 = radial_radius(m) * (1.0 + 0.3 * self.v.bass + 0.45 * self.v.punch);
         let bw = (TAU * r0 / (2.0 * BARS as f32)) * 0.6;
         for i in 0..BARS {
             let l = self.v.bars.level.get(i).copied().unwrap_or(0.0);
@@ -380,7 +457,7 @@ impl Scene<'_> {
             for side in [-1.0, 1.0] {
                 let a = self.v.turn - PI / 2.0 + side * (i as f32 + 0.5) / BARS as f32 * PI;
                 let (s, c) = a.sin_cos();
-                let (r1, r2) = (r0 + 6.0, r0 + 6.0 + 4.0 + l * m * 0.3);
+                let (r1, r2) = (r0 + 6.0, r0 + 6.0 + 4.0 + l * m * 0.4 * (1.0 + self.v.punch * 0.5));
                 let (p1, p2) = (Point::new(cx + c * r1, cy + s * r1), Point::new(cx + c * r2, cy + s * r2));
                 Self::line(f, p1, p2, self.col(t, 1.0, 0.2), bw + 6.0);
                 Self::line(f, p1, p2, self.col(t, 1.0, 1.0), bw);
@@ -394,7 +471,7 @@ impl Scene<'_> {
     fn warp(&self, f: &mut Frame, w: f32, h: f32) {
         let (cx, cy) = (w / 2.0, h / 2.0);
         let scale = w.max(h) * 0.5;
-        let streak = 0.02 + self.v.level * 0.06 + self.v.bass * 0.08;
+        let streak = 0.02 + self.v.level * 0.1 + self.v.bass * 0.15 + self.v.punch * 0.35;
         for (i, s) in self.v.stars.iter().enumerate() {
             let near = (1.0 - s[2]).clamp(0.0, 1.0);
             let at = Point::new(cx + s[0] / s[2] * scale * 0.5, cy + s[1] / s[2] * scale * 0.5);
@@ -422,7 +499,7 @@ impl Scene<'_> {
             let twist = id as f32 * 0.18 + self.v.t * 0.3;
             // the tunnel sways, further ahead more
             let sway = [(self.v.t * 0.7 + z * 0.35).sin() * z * 0.12, (self.v.t * 0.5 + z * 0.25).cos() * z * 0.08];
-            let r = 1.0 + l * 0.45;
+            let r = 1.0 + l * 0.9 + self.v.punch * 0.35;
             let pts: Vec<Point> = (0..sides)
                 .filter_map(|j| {
                     let a = twist + j as f32 / sides as f32 * TAU;
@@ -467,7 +544,7 @@ impl Scene<'_> {
                 .enumerate()
                 .map(|(i, p)| {
                     let l = self.v.bars.level.get(i * BARS / verts.len()).copied().unwrap_or(0.0);
-                    let k = 1.0 + l * 0.7 + bass * 0.2;
+                    let k = 1.0 + l * 1.2 + bass * 0.35;
                     rotate([p[0] * k, p[1] * k, p[2] * k], *spin)
                 })
                 .collect();
@@ -501,7 +578,7 @@ impl Scene<'_> {
         let spin = self.v.spin;
         for (i, p) in verts.iter().enumerate() {
             let l = self.v.bars.level.get(i * BARS / verts.len()).copied().unwrap_or(0.0);
-            let k = 1.0 + l * 0.7 + self.v.bass * 0.2;
+            let k = 1.0 + l * 1.2 + self.v.bass * 0.35 + self.v.punch * 0.6;
             if let Some((q, near)) = project(rotate([p[0] * k, p[1] * k, p[2] * k], spin), cx, cy, scale, 5.0) {
                 f.fill(&Path::circle(q, 2.0 + near * 3.0 + l * 6.0), self.col(i as f32 / 12.0, 1.0, 1.0));
             }
@@ -514,7 +591,7 @@ impl Scene<'_> {
         let cell = w / cols as f32;
         let rows = (h / cell).ceil() as usize;
         let t = self.v.t;
-        let boil = 1.0 + self.v.bass * 2.5;
+        let boil = 1.0 + self.v.bass * 4.0 + self.v.punch * 6.0;
         let (mx, my) = (cols as f32 / 2.0, rows as f32 / 2.0);
         // the spectrum's height in each column, in cells
         let tops: Vec<usize> = (0..cols)
@@ -537,7 +614,7 @@ impl Scene<'_> {
                 } else {
                     // posterised, like an old console's palette
                     let q = ((v * 0.5 + 0.5) * 6.0).floor() / 6.0;
-                    self.col(q * 0.9, 0.18 + 0.32 * q + self.v.level * 0.3, 1.0)
+                    self.col(q * 0.9, 0.18 + 0.32 * q + self.v.level * 0.3 + self.v.punch * 0.35, 1.0)
                 };
                 f.fill_rectangle(Point::new(x * cell, y * cell), Size::new(cell - 1.0, cell - 1.0), colour);
             }
@@ -561,6 +638,28 @@ mod tests {
         assert_eq!(Mode::Pixels.step(1), Mode::Spectrum);
         assert_eq!(Mode::from_index(Mode::Crystal.index() as u32), Mode::Crystal);
         assert_eq!(Mode::from_index(99), Mode::ALL[99 % 7]);
+    }
+
+    #[test]
+    fn beats_are_jumps_in_the_bass() {
+        let mut b = Beat::default();
+        let dt = 1.0 / 60.0;
+        // a steady hum settles without beating
+        let steady = (0..120).filter(|_| b.hit(0.3, dt)).count();
+        assert!(steady <= 1, "{steady}");
+        // a kick lands
+        assert!(b.hit(0.9, dt));
+        // not again straight away
+        assert!(!b.hit(0.95, dt));
+        // kicks four to the bar at 120 bpm: each one found
+        let mut hits = 0;
+        for i in 0..240 {
+            let bass = if (i + 15) % 30 < 3 { 0.9 } else { 0.2 };
+            if b.hit(bass, dt) {
+                hits += 1;
+            }
+        }
+        assert_eq!(hits, 8);
     }
 
     #[test]
