@@ -26,8 +26,13 @@ const STALE: std::time::Duration = std::time::Duration::from_millis(150);
 pub struct Capture {
     device: String,
     bands: Arc<Mutex<(Vec<f32>, Option<Instant>)>>,
+    /// The last stretch of the sound itself, for an oscilloscope.
+    wave: Arc<Mutex<Vec<f32>>>,
     stop: Option<Arc<AtomicBool>>,
 }
+
+/// Samples kept for the waveform (about 43 ms).
+pub const WAVE: usize = 1024;
 
 impl Capture {
     /// Listen to `device` (a monitor source, like `<sink>.monitor` or `@DEFAULT_MONITOR@`),
@@ -48,7 +53,7 @@ impl Capture {
             .spawn();
         let Ok(mut child) = child else { return };
         let stop = Arc::new(AtomicBool::new(false));
-        let (bands, quit) = (self.bands.clone(), stop.clone());
+        let (bands, wave, quit) = (self.bands.clone(), self.wave.clone(), stop.clone());
         std::thread::spawn(move || {
             let Some(mut out) = child.stdout.take() else { return };
             let mut ring = vec![0f32; N];
@@ -77,6 +82,9 @@ impl Capture {
                     if let Ok(mut out) = bands.lock() {
                         *out = (b, Some(Instant::now()));
                     }
+                    if let Ok(mut w) = wave.lock() {
+                        *w = ring[N - WAVE..].to_vec();
+                    }
                 }
             }
             let _ = child.kill();
@@ -96,6 +104,12 @@ impl Capture {
 
     pub fn running(&self) -> bool {
         self.stop.is_some()
+    }
+
+    /// The latest stretch of sound, -1 to 1; empty before the first and once the sound stops.
+    pub fn wave(&self) -> Vec<f32> {
+        let fresh = self.bands.lock().is_ok_and(|b| b.1.is_some_and(|t| t.elapsed() < STALE));
+        if fresh { self.wave.lock().map(|w| w.clone()).unwrap_or_default() } else { Vec::new() }
     }
 
     /// The latest bands, 0 to 1 each; empty before the first and once the sound stops.

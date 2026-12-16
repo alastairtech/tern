@@ -206,6 +206,8 @@ impl UniBar {
                     eq_preset: old.eq_preset.clone(),
                     eq_gains: old.eq_gains.clone(),
                     panel_spectrum: old.panel_spectrum,
+                    visualizer_style: old.visualizer_style,
+                    visualizer_info: old.visualizer_info,
                     ..config::Config::default()
                 };
                 self.custom_hex = c.custom_accent.clone();

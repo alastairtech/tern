@@ -603,6 +603,9 @@ pub struct Config {
     /// A soft spectrum of what's playing, in the accent, behind the side panel's Now playing
     /// card (Overview page, the card's cog).
     pub panel_spectrum: bool,
+    /// The fullscreen visualizer: the style last shown, and whether what's playing shows (T).
+    pub visualizer_style: u32,
+    pub visualizer_info: bool,
 }
 
 impl Default for Config {
@@ -690,6 +693,8 @@ impl Default for Config {
             eq_preset: "flat".into(),
             eq_gains: Vec::new(),
             panel_spectrum: true,
+            visualizer_style: 0,
+            visualizer_info: false,
         }
     }
 }

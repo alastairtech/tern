@@ -9,6 +9,7 @@
 mod config;
 mod nightlight;
 mod equalizer;
+mod visualizer;
 mod audio;
 mod bluetooth;
 mod capture;
@@ -274,6 +275,9 @@ struct Shell {
     /// The spectrum behind the side panel's Now playing card: what's playing, and its bars.
     panel_vis: tern_common::spectrum::Capture,
     panel_bars: tern_common::spectrum::Bars,
+    /// The fullscreen visualizer: its surface, and its state while it's up.
+    vis_win: Option<window::Id>,
+    vis: Option<visualizer::Visualizer>,
     eq: equalizer::Equalizer,
     overlay: Option<window::Id>,
     /// The search on the other monitors when it opens on all of them (pointer only: the keys
@@ -849,6 +853,9 @@ pub enum SwitcherBg {
     Colour(Color),
     Gradient(iced::Gradient),
 }
+
+/// Lucide's "audio-lines", for the Now playing card's visualizer button.
+const VIS_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>"#;
 
 /// The spectrum behind the Now playing card: soft bars in the accent rising from its foot,
 /// clearest at their tops and fading down into the card.
@@ -1435,6 +1442,13 @@ enum Message {
     AudioSettled,
     /// A frame of the spectrum behind the Now playing card.
     PanelVisFrame,
+    /// The fullscreen visualizer: open (from the Now playing card), close, a frame, a style
+    /// that many on, and what's playing shown or hidden.
+    VisOpen,
+    VisClose,
+    VisFrame,
+    VisStyle(i32),
+    VisInfo,
     Noop,
 }
 
@@ -1493,7 +1507,12 @@ impl Shell {
             Subscription::run(access::stream).map(Message::Access),
             Subscription::run(clipboard::stream).map(Message::Clipboard),
             Subscription::run(drives::stream).map(Message::Drives),
-            if self.switcher.is_some() && self.pane.media.is_some() {
+            if self.vis_win.is_some() {
+                iced::time::every(Duration::from_millis(16)).map(|_| Message::VisFrame)
+            } else {
+                Subscription::none()
+            },
+            if (self.switcher.is_some() || self.vis_win.is_some()) && self.pane.media.is_some() {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::MediaTick)
             } else {
                 Subscription::none()
@@ -2353,6 +2372,14 @@ impl Shell {
                     ]);
                 }
             }
+            Message::TypeAhead(id, t) if Some(id) == self.vis_win => {
+                // the visualizer's keys: Space for the next style, T for what's playing
+                match t.as_str() {
+                    " " => return self.update(Message::VisStyle(1)),
+                    "t" | "T" => return self.update(Message::VisInfo),
+                    _ => {}
+                }
+            }
             Message::TypeAhead(id, t) => {
                 // typing in the overview: it closes and the search opens with what was typed
                 // (keys that reach the overview while it closes join the query)
@@ -2380,6 +2407,10 @@ impl Shell {
             }
             Message::WindowClosed(id) => {
                 self.hot_corners.retain(|h| *h != id);
+                if self.vis_win == Some(id) {
+                    self.vis_win = None;
+                    self.vis = None;
+                }
                 if self.toast_window == Some(id) {
                     self.toast_window = None;
                 }
@@ -2483,6 +2514,14 @@ impl Shell {
             }
             Message::Key(id, named, shift) => {
                 use keyboard::key::Named;
+                if Some(id) == self.vis_win {
+                    return match named {
+                        Named::Escape => self.update(Message::VisClose),
+                        Named::ArrowRight | Named::Space => self.update(Message::VisStyle(1)),
+                        Named::ArrowLeft => self.update(Message::VisStyle(-1)),
+                        _ => Task::none(),
+                    };
+                }
                 if Some(id) == self.power_menu && named == Named::Escape {
                     return self.update(Message::ClosePower);
                 }
@@ -2823,6 +2862,52 @@ impl Shell {
                     let close = self.sw_finish_close();
                     return Task::batch([Task::future(niri::focus_workspace(id)).discard(), close]);
                 }
+            }
+            Message::VisOpen => {
+                if self.vis_win.is_some() {
+                    return Task::none();
+                }
+                let close = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                let (id, open) = Message::layershell_open(NewLayerShellSettings {
+                    size: Some((0, 0)),
+                    layer: Layer::Overlay,
+                    anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                    // over UniBar too
+                    exclusive_zone: Some(-1),
+                    margin: None,
+                    keyboard_interactivity: KeyboardInteractivity::Exclusive,
+                    output_option: OutputOption::Active,
+                    events_transparent: false,
+                    namespace: Some("tern-visualizer".into()),
+                });
+                self.vis_win = Some(id);
+                self.vis = Some(visualizer::Visualizer::new(visualizer::Mode::from_index(self.config.visualizer_style)));
+                return Task::batch([close, open, Task::perform(pane::read(), Message::Pane)]);
+            }
+            Message::VisClose => {
+                self.vis = None;
+                if let Some(id) = self.vis_win.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
+            Message::VisFrame => {
+                if let Some(v) = &mut self.vis {
+                    v.step();
+                }
+            }
+            Message::VisStyle(n) => {
+                if let Some(v) = &mut self.vis {
+                    let m = v.mode.step(n);
+                    v.set_mode(m);
+                    self.config.visualizer_style = m.index() as u32;
+                    self.config.save();
+                    self.config_modified = config_modified();
+                }
+            }
+            Message::VisInfo => {
+                self.config.visualizer_info = !self.config.visualizer_info;
+                self.config.save();
+                self.config_modified = config_modified();
             }
             Message::PanelVisFrame => {
                 let b = self.panel_vis.bands();
@@ -3491,12 +3576,23 @@ impl Shell {
         );
         let content: Element<'_, Message> = container(row![art, body].spacing(14).align_y(Alignment::Center)).padding(16).width(Length::Fill).into();
         // the spectrum, soft, under the card's content (sized by it)
-        let content: Element<'_, Message> = if self.config.panel_spectrum && self.panel_bars.moving() {
-            let canvas = iced::widget::canvas(SoftSpectrum { bars: self.panel_bars.level.clone() }).width(Length::Fill).height(Length::Fill);
-            iced::widget::Stack::with_children([content]).push_under(canvas).into()
-        } else {
-            content
-        };
+        let mut layers = iced::widget::Stack::with_children([content]);
+        if self.config.panel_spectrum && self.panel_bars.moving() {
+            layers = layers.push_under(iced::widget::canvas(SoftSpectrum { bars: self.panel_bars.level.clone() }).width(Length::Fill).height(Length::Fill));
+        }
+        // top right: the fullscreen visualizer
+        let open = button(svg(svg::Handle::from_memory(VIS_SVG)).width(15).height(15).style(|_, st| svg::Style {
+            color: Some(if matches!(st, svg::Status::Hovered) { theme::text() } else { theme::dim() }),
+        }))
+        .padding(5)
+        .on_press(Message::VisOpen)
+        .style(|_, st| button::Style {
+            background: matches!(st, button::Status::Hovered | button::Status::Pressed).then(|| theme::surface2().into()),
+            border: Border { radius: 7.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        let layers = layers.push(container(tooltip(open, container(text("Visualizer").size(theme::SIZE - 2.0)).padding([3, 8]).style(|_| container::Style { background: Some(theme::panel().into()), border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() }, ..Default::default() }), tooltip::Position::Left)).align_top(Length::Fill).align_right(Length::Fill).padding(6));
+        let content: Element<'_, Message> = layers.into();
         container(content)
             .width(Length::Fill)
             .clip(true)
@@ -4048,6 +4144,8 @@ impl Shell {
             self.view_search()
         } else if Some(id) == self.switcher {
             self.view_switcher(None)
+        } else if Some(id) == self.vis_win {
+            self.view_visualizer()
         } else if self.hot_corners.contains(&id) {
             // invisible; the pointer arriving is all it's for
             mouse_area(Space::new().width(Length::Fill).height(Length::Fill)).on_enter(Message::HotCorner).into()
@@ -5274,6 +5372,92 @@ impl Shell {
             col = col.push(row![Space::new().width(Length::Fill), pane_btn("Bluetooth settings", Some(Message::BtSettings))]);
         }
         col.into()
+    }
+
+    /// The fullscreen visualizer: the style drawn on a canvas, with its name for a moment, a
+    /// close button, the keys at first, and (T) what's playing.
+    fn view_visualizer(&self) -> Element<'_, Message> {
+        let Some(v) = &self.vis else { return Space::new().into() };
+        let scene = iced::widget::canvas(v.scene(theme::accent())).width(Length::Fill).height(Length::Fill);
+        let white = |a: f32| Color { a, ..Color::WHITE };
+        let pill = |body: Element<'static, Message>, a: f32| {
+            container(body).padding([5, 12]).style(move |_| container::Style {
+                background: Some(Color { a: 0.45 * a, ..Color::BLACK }.into()),
+                border: Border { color: white(0.18 * a), width: 1.0, radius: 999.0.into() },
+                ..Default::default()
+            })
+        };
+        // the style's name, clear for a moment after it changes
+        let since = v.changed.elapsed().as_secs_f32();
+        let name_a = if since < 2.0 { 1.0 } else { (1.0 - (since - 2.0)).max(0.35) };
+        let n = visualizer::Mode::ALL.len();
+        let name = pill(
+            row![
+                text(v.mode.name().to_uppercase()).font(theme::mono()).size(theme::SIZE).color(white(name_a)),
+                text(format!("{}/{n}", v.mode.index() + 1)).font(theme::mono()).size(theme::SIZE - 2.0).color(white(0.6 * name_a)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+            name_a,
+        );
+        let x = svg(svg::Handle::from_memory(CLOSE_SVG)).width(14).height(14).style(|_, st| svg::Style { color: Some(if matches!(st, svg::Status::Hovered) { Color::WHITE } else { Color { a: 0.7, ..Color::WHITE } }) });
+        let close = button(container(x).center(Length::Fixed(30.0))).padding(0).on_press(Message::VisClose).style(|_, st| button::Style {
+            background: Some(Color { a: if matches!(st, button::Status::Hovered) { 0.7 } else { 0.45 }, ..Color::BLACK }.into()),
+            border: Border { color: Color { a: 0.18, ..Color::WHITE }, width: 1.0, radius: 999.0.into() },
+            ..Default::default()
+        });
+        let top = container(row![name, close].spacing(10).align_y(Alignment::Center)).align_top(Length::Fill).align_right(Length::Fill).padding(24);
+        let mut layers = stack![scene, top];
+        // the album art in the middle of the radial ring
+        if v.mode == visualizer::Mode::Radial
+            && let (Some((_, h)), Some(_)) = (&self.art, &self.pane.media)
+        {
+            let art = responsive(move |size| {
+                let d = visualizer::radial_radius(size.width.min(size.height)) * 1.7;
+                container(image(h.clone()).width(d).height(d).border_radius(d / 2.0).content_fit(iced::ContentFit::Cover)).center(Length::Fill).into()
+            });
+            layers = layers.push(art);
+        }
+        // the keys, for the first few seconds
+        let open_for = v.opened.elapsed().as_secs_f32();
+        if open_for < 6.0 {
+            let a = (6.0 - open_for).min(1.0);
+            let hint = pill(text("Space next style  ·  ← → step  ·  T now playing  ·  Esc close").font(theme::mono()).size(theme::SIZE - 1.0).color(white(0.85 * a)).into(), a);
+            layers = layers.push(container(hint).align_bottom(Length::Fill).center_x(Length::Fill).padding(28));
+        }
+        // what's playing, big, bottom left
+        if self.config.visualizer_info {
+            let info: Element<'_, Message> = match &self.pane.media {
+                Some(m) => {
+                    let art: Element<'_, Message> = match &self.art {
+                        Some((url, h)) if *url == m.art_url => image(h.clone()).width(96).height(96).border_radius(10.0).content_fit(iced::ContentFit::Cover).into(),
+                        _ => Space::new().into(),
+                    };
+                    let artist = if m.artist.is_empty() { "Unknown artist".to_string() } else { m.artist.clone() };
+                    row![
+                        art,
+                        column![
+                            text(truncate(&m.title, 60)).size(theme::SIZE + 14.0).font(iced::Font { weight: iced::font::Weight::Bold, ..theme::font() }).color(Color::WHITE),
+                            text(truncate(&artist, 60)).size(theme::SIZE + 4.0).color(white(0.8)),
+                            text(m.source().to_uppercase()).font(theme::mono()).size(theme::SIZE - 2.0).color(white(0.5)),
+                        ]
+                        .spacing(4),
+                    ]
+                    .spacing(18)
+                    .align_y(Alignment::Center)
+                    .into()
+                }
+                None => text("Nothing playing").size(theme::SIZE + 8.0).color(white(0.7)).into(),
+            };
+            let info = container(info).padding([14, 18]).style(|_| container::Style {
+                background: Some(Color { a: 0.4, ..Color::BLACK }.into()),
+                border: Border { radius: 14.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+            layers = layers.push(container(info).align_bottom(Length::Fill).align_left(Length::Fill).padding(32));
+        }
+        mouse_area(layers).on_press(Message::VisStyle(1)).into()
     }
 
     /// The side panel's share of the overview's width, in percent.
