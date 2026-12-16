@@ -1,6 +1,6 @@
 //! Tern Settings: wallpaper and lock screen, UniBar, windows, shortcuts, default apps, and credits.
 //!
-//! `tern-settings [home|system|displays|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about]` opens on that page.
+//! `tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about]` opens on that page.
 //! `tern-settings --apply-niri` rewrites the Tern session's niri files from the saved choices.
 //! `tern-settings --privacy-prompts on|off` picks Tern's (or GTK's) prompt for apps' permission questions.
 
@@ -23,6 +23,8 @@ mod keys;
 mod look;
 mod niri;
 mod overview;
+mod sound;
+mod spectrum;
 mod firewall;
 mod enroll;
 mod finger_dialog;
@@ -66,6 +68,7 @@ pub enum Page {
     Home,
     System,
     Displays,
+    Sound,
     Input,
     Gestures,
     Power,
@@ -92,6 +95,7 @@ impl Page {
             Page::Home => "home",
             Page::System => "system",
             Page::Displays => "displays",
+            Page::Sound => "sound",
             Page::Input => "input",
             Page::Gestures => "gestures",
             Page::Power => "power",
@@ -130,6 +134,7 @@ impl Page {
             "home" | "search" => Some(Page::Home),
             "system" | "summary" | "computer" => Some(Page::System),
             "displays" | "display" | "monitors" | "screens" => Some(Page::Displays),
+            "sound" | "audio" | "volume" | "speakers" | "microphone" | "mic" => Some(Page::Sound),
             "input" | "keyboard" | "mouse" | "touchpad" | "trackpad" => Some(Page::Input),
             "gestures" | "gesture" | "touch" | "touchscreen" | "swipe" => Some(Page::Gestures),
             "theme" | "accent" | "colour" | "color" | "icons" | "fonts" | "cursor" => Some(Page::Theme),
@@ -166,6 +171,7 @@ pub enum Message {
     Input(input::Msg),
     Gestures(gestures::Msg),
     Overview(overview::Msg),
+    Sound(sound::Msg),
     Notifications(notifications::Msg),
     Night(nightlight::Msg),
     Power(powerpage::Msg),
@@ -216,6 +222,7 @@ struct Settings {
     overview_status: Option<Result<String, String>>,
     /// The Overview page's side panel list: the card being dragged, and the one whose settings are open.
     overview: overview::State,
+    sound: sound::Sound,
     show_crates: bool,
     bar_modified: Option<std::time::SystemTime>,
 }
@@ -246,7 +253,7 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), sound: sound::Sound::new(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
@@ -254,6 +261,7 @@ impl Settings {
         let first = match page {
             Page::Printers => s.printers.opened(),
             Page::Region => s.region.opened(),
+            Page::Sound => s.sound.opened(),
             _ => Task::none(),
         };
         (s, Task::batch([wall_task, tw_task, users_task, displays_task, load_apps(), load_system(), rule, privacy, focus, first]))
@@ -268,6 +276,10 @@ impl Settings {
         if p != Page::Shortcuts {
             self.keys.update(keys::Msg::Cancel);
         }
+        if p != Page::Sound {
+            // stop listening to the microphone
+            self.sound.close();
+        }
         match p {
             // memory, battery and uptime move on: read them again
             Page::System | Page::Home => load_system(),
@@ -275,6 +287,7 @@ impl Settings {
             Page::Privacy => self.privacy.refresh(),
             Page::Printers => self.printers.opened(),
             Page::Region => self.region.opened(),
+            Page::Sound => self.sound.opened(),
             _ => Task::none(),
         }
     }
@@ -356,6 +369,18 @@ impl Settings {
                     }
                 }
             }
+            Message::Sound(m) => {
+                let (task, save) = self.sound.update(&mut self.bar.cfg, m);
+                if save {
+                    self.bar.cfg.save();
+                    self.bar_modified = bar_modified();
+                    // the volume keys follow (and a new sound theme brings its own click)
+                    if let Err(e) = overview::rebind() {
+                        eprintln!("tern-settings: writing the volume keys: {e}");
+                    }
+                }
+                return task;
+            }
             Message::Keys(m) => self.keys.update(m),
             Message::Wall(m) => return self.wall.update(m),
             Message::Bar(m) => {
@@ -435,6 +460,10 @@ impl Settings {
                 if self.page == Page::Printers {
                     return Task::batch([slide, self.printers.refresh()]);
                 }
+                // devices plugged in, apps starting and stopping sound
+                if self.page == Page::Sound {
+                    return Task::batch([slide, self.sound.refresh()]);
+                }
                 return slide;
             }
             Message::Noop => {}
@@ -448,6 +477,12 @@ impl Settings {
             iced::time::every(std::time::Duration::from_secs(2)).map(|_| Message::Tick),
             iced::time::every(std::time::Duration::from_millis(300)).map(|_| Message::CheckRequest),
         ]);
+        // the microphone's level meter
+        let tick = if self.sound.metering() {
+            Subscription::batch([tick, iced::time::every(std::time::Duration::from_millis(33)).map(|_| Message::Sound(sound::Msg::Meter))])
+        } else {
+            tick
+        };
         // the Displays page's "keep these settings?" countdown
         let tick = if self.displays.confirming() {
             Subscription::batch([tick, iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Displays(displays::Msg::Tick))])
@@ -599,6 +634,8 @@ impl Settings {
     fn hero(&self) -> El {
         let drawing: El = if self.page == Page::System {
             iced::widget::canvas(laptop::Laptop { spec: laptop::Spec::of(&self.system) }).width(Length::Fill).height(laptop::HEIGHT).into()
+        } else if self.page == Page::Sound {
+            self.sound.spectrum(&self.bar.cfg, hero::HEIGHT)
         } else {
             iced::widget::canvas(hero::Hero { page: self.page, data: self.hero_data() }).width(Length::Fill).height(hero::HEIGHT).into()
         };
@@ -670,6 +707,7 @@ impl Settings {
             Page::Theme => column![self.themes.view(&themes::Theme::current("", &self.bar.cfg, &self.windows.look)), self.bar.view_theme(), self.windows.view_cursor()].spacing(12).into(),
             Page::System => system::view(&self.system),
             Page::Displays => self.displays.view(nightlight::view(&self.bar.cfg)),
+            Page::Sound => self.sound.view(&self.bar.cfg),
             Page::Input => self.input.view(),
             Page::Gestures => self.gestures.view(),
             Page::Wallpaper => self.wall.view(),
@@ -758,7 +796,7 @@ fn focus_running() -> bool {
 fn main() -> iced::Result {
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
-        println!("usage: tern-settings [home|system|displays|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
+        println!("usage: tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
         return Ok(());
     }
     if arg.as_deref() == Some("--privacy-prompts") {

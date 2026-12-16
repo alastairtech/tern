@@ -205,7 +205,8 @@ impl canvas::Program<Message> for Hero {
             Page::TimeWeather => time(&mut p, d),
             Page::Region => region(&mut p, d),
             Page::About => about(&mut p),
-            Page::Home | Page::System => {}
+            // their own drawings: the laptop, and the spectrum
+            Page::Home | Page::System | Page::Sound => {}
         }
         vec![f.into_geometry()]
     }

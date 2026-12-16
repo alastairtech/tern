@@ -233,7 +233,42 @@ pub fn binds_kdl(o: &Overrides) -> String {
     if cfg.switcher_super_q {
         out = with_overview_close(&out);
     }
+    out = with_volume(&out, &cfg);
     if cfg.overview_on_super && niri::release_binds() { with_super_tap(&out) } else { out }
+}
+
+/// The volume keys as the Sound page sets them: the step, how loud they go, and a click from
+/// the sound theme after each press.
+fn with_volume(binds: &str, cfg: &crate::config::Config) -> String {
+    let step = cfg.volume_step.clamp(1, 10);
+    let limit = format!("{:.2}", cfg.volume_max.clamp(100, 150) as f32 / 100.0);
+    let click = cfg.volume_feedback.then(|| crate::sound::theme_sound("audio-volume-change")).flatten();
+    let mut out = String::new();
+    for line in binds.lines() {
+        let t = line.trim_start();
+        let action = line.find("{ spawn \"wpctl\" \"set-volume\"").filter(|_| !t.starts_with("//") && line.contains("@DEFAULT_AUDIO_SINK@"));
+        let dir = if line.contains("%+\"") { Some('+') } else if line.contains("%-\"") { Some('-') } else { None };
+        match (action, dir, line.rfind('}')) {
+            (Some(at), Some(dir), Some(end)) if end > at => {
+                let wpctl = format!("wpctl set-volume -l {limit} @DEFAULT_AUDIO_SINK@ {step}%{dir}");
+                let new = match &click {
+                    Some(f) => format!("{{ spawn-sh {}; }}", niri::quote(&format!("{wpctl} && pw-play {}", sh_quote(f)))),
+                    None => format!("{{ spawn {}; }}", wpctl.split(' ').map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ")),
+                };
+                out += &line[..at];
+                out += &new;
+                out += &line[end + 1..];
+            }
+            _ => out += line,
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A path quoted for sh.
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// The close-window binding (Super+Q unless moved), sent to tern-shell so that with the
@@ -726,6 +761,20 @@ mod tests {
     use super::*;
 
     const SRC: &str = "binds {\n    // === Apps ===\n    Mod+T hotkey-overlay-title=\"Open Terminal\" { spawn \"foot\"; }\n    //Mod+X { quit; }\n    Mod+Q repeat=false { close-window; }\n\n    // === Workspaces ===\n    Mod+1 { focus-workspace 1; }\n    XF86AudioMute allow-when-locked=true { spawn \"wpctl\"; }\n}\n";
+
+    #[test]
+    fn volume_keys_follow_the_sound_page() {
+        let src = "binds {\n    XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.5\" \"@DEFAULT_AUDIO_SINK@\" \"3%+\"; }\n    XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"3%-\"; }\n    // XF86AudioRaiseVolume { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"3%+\"; }\n    Ctrl+XF86AudioRaiseVolume { spawn \"playerctl\" \"volume\" \"0.03+\"; }\n}\n";
+        let cfg = crate::config::Config { volume_max: 100, volume_step: 5, volume_feedback: false, ..Default::default() };
+        let out = with_volume(src, &cfg);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[1], "    XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.00\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }");
+        assert_eq!(lines[2], "    XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.00\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }");
+        // turned off lines and the player's volume stay as they were
+        assert!(lines[3].contains("3%+") && lines[4].contains("playerctl"));
+        // still parses as the same keys
+        assert_eq!(parse_defaults(&out).len(), parse_defaults(src).len());
+    }
 
     #[test]
     fn reads_defaults() {

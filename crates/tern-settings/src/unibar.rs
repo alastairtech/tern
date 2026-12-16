@@ -174,6 +174,12 @@ impl UniBar {
                     switcher_wallpaper: old.switcher_wallpaper,
                     switcher_panel_opacity: old.switcher_panel_opacity,
                     switcher_card_opacity: old.switcher_card_opacity,
+                    switcher_card_colour: old.switcher_card_colour,
+                    switcher_card_custom: old.switcher_card_custom.clone(),
+                    switcher_select_colour: old.switcher_select_colour,
+                    switcher_select_custom: old.switcher_select_custom.clone(),
+                    switcher_select_opacity: old.switcher_select_opacity,
+                    switcher_style: old.switcher_style,
                     switcher_panel_width: old.switcher_panel_width,
                     switcher_anim_ms: old.switcher_anim_ms,
                     switcher_hidden_apps: old.switcher_hidden_apps.clone(),
@@ -193,6 +199,13 @@ impl UniBar {
                     osd: old.osd,
                     osd_position: old.osd_position,
                     search_pins: old.search_pins,
+                    volume_max: old.volume_max,
+                    volume_step: old.volume_step,
+                    volume_feedback: old.volume_feedback,
+                    eq_on: old.eq_on,
+                    eq_preset: old.eq_preset.clone(),
+                    eq_gains: old.eq_gains.clone(),
+                    panel_spectrum: old.panel_spectrum,
                     ..config::Config::default()
                 };
                 self.custom_hex = c.custom_accent.clone();

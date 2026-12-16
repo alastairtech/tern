@@ -8,6 +8,7 @@
 #[allow(dead_code)]
 mod config;
 mod nightlight;
+mod equalizer;
 mod audio;
 mod bluetooth;
 mod capture;
@@ -270,6 +271,10 @@ fn restart_in_place() {
 struct Shell {
     /// wlsunset, run as the Displays page's night light says.
     night: nightlight::NightLight,
+    /// The spectrum behind the side panel's Now playing card: what's playing, and its bars.
+    panel_vis: tern_common::spectrum::Capture,
+    panel_bars: tern_common::spectrum::Bars,
+    eq: equalizer::Equalizer,
     overlay: Option<window::Id>,
     /// The search on the other monitors when it opens on all of them (pointer only: the keys
     /// stay with `overlay`).
@@ -308,6 +313,12 @@ struct Shell {
     sw_cycled: bool,
     /// A Super tap opens the sticky overview, so Super+Tab is a plain switcher.
     sw_super_tap: bool,
+    /// How this opening shows the windows: the grid, or (opened by Super+Tab so set) the
+    /// carousel ring or the deck of 3D cards.
+    sw_style: config::SwitcherStyle,
+    /// Where the ring or deck is turned to (a place in the list, eased toward the selected one).
+    sw_car_pos: f32,
+    sw_car_at: Option<Instant>,
     /// The wallpaper behind the overview, when it shows one.
     sw_bg: Option<SwitcherBg>,
     /// CPU and memory use over the last five minutes, for the side panel.
@@ -839,6 +850,40 @@ pub enum SwitcherBg {
     Gradient(iced::Gradient),
 }
 
+/// The spectrum behind the Now playing card: soft bars in the accent rising from its foot,
+/// clearest at their tops and fading down into the card.
+struct SoftSpectrum {
+    bars: Vec<f32>,
+}
+
+impl iced::widget::canvas::Program<Message> for SoftSpectrum {
+    type State = ();
+
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &iced::Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, gradient};
+        let mut f = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let n = self.bars.len().max(1);
+        // clear of the rounded corners at the sides
+        let pad = 10.0;
+        let slot = (w - 2.0 * pad) / n as f32;
+        let bw = (slot * 0.6).max(1.5);
+        let accent = theme::accent();
+        for (i, l) in self.bars.iter().enumerate() {
+            if *l < 0.01 {
+                continue;
+            }
+            let bh = l * h * 0.9;
+            let (x, y) = (pad + i as f32 * slot + (slot - bw) / 2.0, h - bh);
+            let fill = gradient::Linear::new(iced::Point::new(0.0, y), iced::Point::new(0.0, h))
+                .add_stop(0.0, Color { a: 0.10 + 0.22 * l, ..accent })
+                .add_stop(1.0, Color { a: 0.02, ..accent });
+            f.fill(&Path::rounded_rectangle(iced::Point::new(x, y), iced::Size::new(bw, bh), (bw / 2.0).min(3.0).into()), fill);
+        }
+        vec![f.into_geometry()]
+    }
+}
+
 /// An app's icon at `px`, or a plain box when it has none.
 fn app_icon<'a>(apps: &[App], app_id: &str, px: f32) -> Element<'a, Message> {
     match search::window_icon(apps, app_id) {
@@ -1091,6 +1136,78 @@ fn switcher_picture<'a>(handle: &image::Handle, (iw, ih): (u32, u32), fit: tern_
 /// Lucide's "x", drawn in the close button's colour.
 const CLOSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#;
 
+/// The Overview setting's colour: the accent, or the custom one when it's a colour.
+fn overview_colour(choice: config::OverviewColour, custom: &str) -> Color {
+    match (choice, config::parse_hex(custom)) {
+        (config::OverviewColour::Custom, Some(v)) => Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8),
+        _ => theme::accent(),
+    }
+}
+
+/// Where a card is drawn in a 3D style, as seen from the front: its picture's middle (from the
+/// area's middle), its size against the front card's, how much of its width shows as it turns
+/// (1 face on), how opaque it is, and its depth (drawn nearest last).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Card3 {
+    x: f32,
+    y: f32,
+    scale: f32,
+    squash: f32,
+    alpha: f32,
+    z: f32,
+}
+
+/// The carousel's ring: `n` cards evenly round a circle of radius `r` (at least five places,
+/// so a few windows don't sit back to back), card `d` places round from the front, seen a
+/// little from above. `ph`: the front picture's height, for the tilt.
+fn ring_place(d: f32, n: usize, r: f32, ph: f32) -> Card3 {
+    let step = std::f32::consts::TAU / n.max(5) as f32;
+    let a = d * step;
+    let (sin, cos) = a.sin_cos();
+    // the viewer stands `f` in front of the ring's front
+    let f = 2.5 * r;
+    let scale = f / (f + r * (1.0 - cos));
+    Card3 {
+        x: r * sin * scale,
+        // the far side rises a little, as seen from above
+        y: -(1.0 - cos) / 2.0 * ph * 0.5 * scale,
+        scale,
+        // facing out from the middle: edge on at the sides, back on behind
+        squash: cos.abs().max(0.06),
+        alpha: 0.3 + 0.7 * (1.0 + cos) / 2.0,
+        z: cos,
+    }
+}
+
+/// The deck of 3D cards: the front card `d` = 0, the ones to come stacked behind it (smaller,
+/// higher, fading), and the ones gone by flipping away to the left as `d` goes from 0 to -1.
+/// `pw`, `ph`: the front picture's size.
+fn deck_place(d: f32, pw: f32, ph: f32) -> Card3 {
+    if d < 0.0 {
+        let t = (-d).min(1.0);
+        let turn = t * std::f32::consts::FRAC_PI_2;
+        return Card3 {
+            x: -t * pw * 0.6,
+            y: t * ph * 0.04,
+            // toward the viewer as it turns away
+            scale: 1.0 + 0.1 * t,
+            squash: turn.cos().max(0.0),
+            alpha: 1.0 - t,
+            z: 1.0 + t,
+        };
+    }
+    let scale = 0.88f32.powf(d);
+    Card3 {
+        x: d * pw * 0.05,
+        y: -d * ph * 0.11,
+        scale,
+        squash: 1.0,
+        // four behind can be seen; the fifth fades in
+        alpha: (1.0 - d * 0.15).max(0.0) * (5.0 - d).clamp(0.0, 1.0),
+        z: -d,
+    }
+}
+
 fn switcher_layout(n: usize, w: f32, h: f32, aspect: f32) -> (usize, f32, f32) {
     let n = n.max(1);
     let mut best = (1, 0.0_f32, 0.0_f32);
@@ -1316,6 +1433,8 @@ enum Message {
     Audio(audio::Cmd, bool),
     AudioDone(bool),
     AudioSettled,
+    /// A frame of the spectrum behind the Now playing card.
+    PanelVisFrame,
     Noop,
 }
 
@@ -1330,8 +1449,11 @@ impl Shell {
         let config = config::Config::load();
         let mut night = nightlight::NightLight::default();
         night.apply(&config);
+        let mut eq = equalizer::Equalizer::default();
+        eq.apply(&config);
         let shell = Shell {
             night,
+            eq,
             config,
             config_modified: config_modified(),
             power_cfg: tern_common::power::Power::load(),
@@ -1384,6 +1506,11 @@ impl Shell {
             iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
             iced::time::every(Duration::from_secs(1)).map(|_| Message::ConfigCheck),
             iced::time::every(sysmon::EVERY).map(|_| Message::SysSample),
+            if self.panel_vis.running() || self.panel_bars.moving() {
+                iced::time::every(Duration::from_millis(33)).map(|_| Message::PanelVisFrame)
+            } else {
+                Subscription::none()
+            },
             if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() {
                 iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimFrame)
             } else {
@@ -1529,6 +1656,20 @@ impl Shell {
                 if !self.sw_sliding() {
                     // still: the next slide starts its clock afresh
                     self.sw_slide_at = None;
+                }
+                // the carousel glides to the selected window
+                if self.sw_car_moving() {
+                    let dt = self.sw_car_at.map_or(0.016, |t| (now - t).as_secs_f32()).min(0.05);
+                    self.sw_car_at = Some(now);
+                    let diff = self.sw_car_diff();
+                    let k = (dt * 14.0).min(1.0);
+                    self.sw_car_pos = if diff.abs() < 0.002 { self.sw_sel as f32 } else { self.sw_car_pos + diff * k };
+                    if self.sw_style == config::SwitcherStyle::Carousel {
+                        // round the ring: the place stays in 0..n
+                        self.sw_car_pos = self.sw_car_pos.rem_euclid(self.sw_list.len().max(1) as f32);
+                    }
+                } else {
+                    self.sw_car_at = None;
                 }
             }
             Message::Tick => {
@@ -2405,7 +2546,8 @@ impl Shell {
                     return Task::none();
                 }
                 if Some(id) == self.switcher {
-                    let cols = self.sw_cols.get().max(1) as i32;
+                    // the carousel is one row: up and down move along it too
+                    let cols = if self.sw_flow() { 1 } else { self.sw_cols.get().max(1) as i32 };
                     return match named {
                         Named::Escape => self.update(Message::SwitcherClose),
                         Named::Enter => self.update(Message::SwitcherCommit),
@@ -2472,7 +2614,7 @@ impl Shell {
             Message::SwitcherCloseWindow(i) => {
                 if i < self.sw_list.len() {
                     // where the cards are now (part way through a slide, if one is going)
-                    let before = self.sw_card_rects_now();
+                    let before = if self.sw_flow() { None } else { self.sw_card_rects_now() };
                     let w = self.sw_list.remove(i);
                     if let Some(before) = before.filter(|_| self.sw_anim_on() && self.sw_leaving.is_none()) {
                         let now = Instant::now();
@@ -2525,7 +2667,7 @@ impl Shell {
                 if let Some(w) = self.sw_list.get(self.sw_sel) {
                     self.sw_picked = Some(w.id);
                     let in_view = self.sw_place.get(&w.id).is_some_and(|p| p.pos.is_some());
-                    if self.sw_anim_on() && in_view {
+                    if self.sw_anim_on() && in_view && !self.sw_flow() {
                         // it zooms back to where it is now: bring it forward once it's there, so
                         // niri doesn't move it from under the zoom
                         self.sw_leave_activate = Some(w.id);
@@ -2682,9 +2824,14 @@ impl Shell {
                     return Task::batch([Task::future(niri::focus_workspace(id)).discard(), close]);
                 }
             }
+            Message::PanelVisFrame => {
+                let b = self.panel_vis.bands();
+                self.panel_bars.step(&b);
+            }
             Message::Pane(p) => {
                 self.pane = p;
                 self.media_at = Some(Instant::now());
+                self.sync_panel_vis();
                 let url = self.pane.media.as_ref().map(|m| m.art_url.clone()).unwrap_or_default();
                 if url.is_empty() {
                     self.art = None;
@@ -2700,6 +2847,7 @@ impl Shell {
             }
             Message::MediaTick => {
                 self.media_ticks = self.media_ticks.wrapping_add(1);
+                self.sync_panel_vis();
                 // the track may have changed: ask again every few seconds (the bar moves between)
                 if self.media_ticks % 3 == 0 && self.media_seek.is_none() {
                     return Task::perform(pane::read(), Message::Pane);
@@ -3103,6 +3251,7 @@ impl Shell {
                 if m == self.config_modified {
                     // the place for sunset may have changed, or wlsunset stopped
                     self.night.apply(&self.config);
+                    self.eq.apply(&self.config);
                     return Task::none();
                 }
                 self.config_modified = m;
@@ -3110,6 +3259,7 @@ impl Shell {
                 self.config = config::Config::load();
                 theme::apply(&self.config);
                 self.night.apply(&self.config);
+                self.eq.apply(&self.config);
                 let mut tasks = vec![self.sync_hot_corners(None)];
                 if self.config.bar_position != before.1 {
                     let anchor = self.config.bar_anchor();
@@ -3339,9 +3489,17 @@ impl Shell {
             .spacing(6)
             .align_y(Alignment::Center),
         );
-        container(row![art, body].spacing(14).align_y(Alignment::Center))
-            .padding(16)
+        let content: Element<'_, Message> = container(row![art, body].spacing(14).align_y(Alignment::Center)).padding(16).width(Length::Fill).into();
+        // the spectrum, soft, under the card's content (sized by it)
+        let content: Element<'_, Message> = if self.config.panel_spectrum && self.panel_bars.moving() {
+            let canvas = iced::widget::canvas(SoftSpectrum { bars: self.panel_bars.level.clone() }).width(Length::Fill).height(Length::Fill);
+            iced::widget::Stack::with_children([content]).push_under(canvas).into()
+        } else {
+            content
+        };
+        container(content)
             .width(Length::Fill)
+            .clip(true)
             .style(|_| container::Style { background: Some(theme::card().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 14.0.into() }, ..Default::default() })
             .into()
     }
@@ -3486,8 +3644,17 @@ impl Shell {
             // (Super may have been let go and pressed again without the overview seeing it)
             self.sw_super_down = true;
             self.sw_hold_start.get_or_insert_with(Instant::now);
+            return self.switcher_open_or_step(d);
         }
-        self.switcher_open_or_step(d)
+        let style = self.config.switcher_style;
+        let t = self.switcher_open_or_step(d);
+        if style != config::SwitcherStyle::Grid && self.switcher.is_some() {
+            self.sw_style = style;
+            self.sw_car_pos = self.sw_sel as f32;
+            // nothing zooms from the windows' places: start as soon as the surface is up
+            self.sw_placed = true;
+        }
+        t
     }
 
     /// Super+Tab: open the grid on the previous window, or move the selection if it is open.
@@ -3504,6 +3671,8 @@ impl Shell {
             let _ = self.update(Message::CloseSearch);
         }
         self.sw_sticky = false;
+        self.sw_style = config::SwitcherStyle::Grid;
+        self.sw_car_at = None;
         self.sw_super_down = true;
         self.sw_hold_start = Some(Instant::now());
         self.sw_cycled = false;
@@ -3578,6 +3747,45 @@ impl Shell {
         Task::batch([leave, open, placed, bg, Task::perform(pane::read(), Message::Pane), Task::perform(status::read(), Message::Status), Task::perform(bluetooth::read(), Message::BtRead), Task::perform(power::read(), Message::PowerRead)])
     }
 
+    /// Opened in one of the 3D styles rather than the grid.
+    fn sw_flow(&self) -> bool {
+        self.sw_style != config::SwitcherStyle::Grid
+    }
+
+    /// How far the ring or deck has to turn to the selected window: round the ring the
+    /// shorter way.
+    fn sw_car_diff(&self) -> f32 {
+        let diff = self.sw_sel as f32 - self.sw_car_pos;
+        let n = self.sw_list.len().max(1) as f32;
+        if self.sw_style == config::SwitcherStyle::Carousel { (diff + n / 2.0).rem_euclid(n) - n / 2.0 } else { diff }
+    }
+
+    /// The ring or deck is still turning to the selected window.
+    fn sw_car_moving(&self) -> bool {
+        self.sw_flow() && self.sw_car_diff().abs() > 0.001
+    }
+
+    /// The selected card's colour, and the others', from the Overview settings.
+    fn sw_select_colour(&self) -> Color {
+        overview_colour(self.config.switcher_select_colour, &self.config.switcher_select_custom)
+    }
+
+    fn sw_card_colour(&self) -> Color {
+        overview_colour(self.config.switcher_card_colour, &self.config.switcher_card_custom)
+    }
+
+    /// Listen to what's playing while the side panel shows it playing in the Now playing card,
+    /// with its spectrum turned on; stop otherwise.
+    fn sync_panel_vis(&mut self) {
+        let shown = self.config.panel_spectrum && self.config.cards().iter().any(|c| c.card == config::PanelCard::NowPlaying && c.show);
+        let playing = self.pane.media.as_ref().is_some_and(|m| m.playing);
+        if self.switcher.is_some() && self.sw_leaving.is_none() && shown && playing {
+            self.panel_vis.start("@DEFAULT_MONITOR@", "Tern overview spectrum");
+        } else {
+            self.panel_vis.end();
+        }
+    }
+
     fn sw_anim_on(&self) -> bool {
         self.config.switcher_anim_ms > 0
     }
@@ -3589,7 +3797,13 @@ impl Shell {
     /// The overview is opening or closing (or waiting to open), so frames are needed.
     fn sw_animating(&self) -> bool {
         self.switcher.is_some()
-            && (self.sw_anim_at.is_some() || self.sw_leaving.is_some() || (self.sw_opened && self.sw_open_at.is_some()) || self.sw_sliding() || self.sw_reflow.is_some() || !self.sw_fading.is_empty())
+            && (self.sw_anim_at.is_some()
+                || self.sw_leaving.is_some()
+                || (self.sw_opened && self.sw_open_at.is_some())
+                || self.sw_sliding()
+                || self.sw_reflow.is_some()
+                || !self.sw_fading.is_empty()
+                || self.sw_car_moving())
     }
 
     /// The cards' shape: the windows' own when there are pictures of them, else a typical one.
@@ -3707,6 +3921,8 @@ impl Shell {
             c.stop();
         }
         self.sw_closed_at = Some(Instant::now());
+        // the side panel is going: stop listening
+        self.panel_vis.end();
         let extra = std::mem::take(&mut self.sw_extra).into_iter().map(|(id, _)| Task::done(Message::RemoveWindow(id)));
         let main = self.switcher.take().map(|id| Task::done(Message::RemoveWindow(id)));
         Task::batch(main.into_iter().chain(extra))
@@ -3765,7 +3981,7 @@ impl Shell {
 
     /// Each monitor shows its own windows (set, and more than one monitor).
     fn sw_per_monitor(&self) -> bool {
-        self.config.overview_monitors == config::OverviewMonitors::Each && self.sw_screens.len() > 1
+        self.config.overview_monitors == config::OverviewMonitors::Each && self.sw_screens.len() > 1 && !self.sw_flow()
     }
 
     /// The output a window is on, as niri last said.
@@ -4293,7 +4509,11 @@ impl Shell {
         // Left: the windows, as big as the space allows; the side panel has the rest
         let key = on.clone().unwrap_or_default();
         let ids = shown.clone();
-        let grid = responsive(move |size| self.switcher_grid(size, &ids, &key, main));
+        let grid = if self.sw_flow() {
+            responsive(move |size| self.flow_view(size, p, &key))
+        } else {
+            responsive(move |size| self.switcher_grid(size, &ids, &key, main))
+        };
         let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
         let windows = match shown.len() {
             0 => "No Open Windows".to_string(),
@@ -4813,16 +5033,127 @@ impl Shell {
         .spacing(6);
         // the whole card shaded in the accent (as strongly as the Overview settings say); the
         // selected one more, and the window you came from a little more than the rest
-        let base = self.config.switcher_card_opacity.min(100) as f32 / 100.0;
-        let shade = (base + if selected { 0.15 } else if focused { 0.06 } else { 0.0 }).min(1.0);
-        let box_colour = Color { a: shade * p, ..theme::accent() };
+        let (box_colour, line) = self.sw_card_style(selected, focused, p);
         mouse_area(container(card).padding(SW_CARD_PAD).width(pw + SW_CARD_X).style(move |_| container::Style {
             background: Some(box_colour.into()),
-            border: Border { color: if selected { fade(theme::accent()) } else { Color::TRANSPARENT }, width: 1.5, radius: 10.0.into() },
+            border: Border { color: line, width: 1.5, radius: 10.0.into() },
             ..Default::default()
         }))
         .on_press(Message::SwDragStart(i))
         .on_enter(Message::SwitcherHover(i))
+        .into()
+    }
+
+    /// A card's shading and outline, as the Overview settings say: the selected one in its
+    /// colour, the rest in theirs (the window you came from a little stronger), faded by `p`.
+    fn sw_card_style(&self, selected: bool, focused: bool, p: f32) -> (Color, Color) {
+        let pc = |v: u32| v.min(100) as f32 / 100.0;
+        if selected {
+            let c = self.sw_select_colour();
+            (Color { a: pc(self.config.switcher_select_opacity) * p, ..c }, Color { a: p, ..c })
+        } else {
+            let shade = (pc(self.config.switcher_card_opacity) + if focused { 0.06 } else { 0.0 }).min(1.0);
+            (Color { a: shade * p, ..self.sw_card_colour() }, Color::TRANSPARENT)
+        }
+    }
+
+    /// Super+Tab in a 3D style, in the overview's window area: the carousel's ring turning to
+    /// the selected window, or the deck flipping through them one by one.
+    fn flow_view(&self, size: iced::Size, p: f32, key: &str) -> Element<'_, Message> {
+        // the workspace previews line up with the top of the area
+        let area_top = SW_TOP + (theme::SIZE - 1.0) * 1.3 + 2.0 * (SW_PILL_Y + 1.0) + SW_HEAD_GAP;
+        self.sw_grid_top.borrow_mut().insert(key.to_string(), area_top);
+        let n = self.sw_list.len();
+        if n == 0 {
+            return Space::new().width(Length::Fill).height(Length::Fill).into();
+        }
+        let aspect = self.sw_aspect();
+        let ring = self.sw_style == config::SwitcherStyle::Carousel;
+        // the front picture's size, and the ring's radius
+        let (mut pw, mut ph, mut r) = if ring {
+            let ph = (size.height * 0.4).clamp(100.0, 360.0).min(size.width * 0.38 / aspect);
+            (ph * aspect, ph, 0.0)
+        } else {
+            // room above for the cards behind, and to the left for the one flipping away
+            let ph = (size.height * 0.58).min(size.width * 0.5 / aspect);
+            (ph * aspect, ph, 0.0)
+        };
+        if ring {
+            // as wide as fits (the sides are seen at 1/1.4 of their size), then cards small
+            // enough that neighbours at the front don't cover each other much
+            let fit = |pw: f32| ((size.width / 2.0 - pw * 0.35) * 1.4).max(pw * 0.6);
+            r = fit(pw);
+            let step = std::f32::consts::TAU / n.max(5) as f32;
+            let most = r * step / 0.85;
+            if pw > most {
+                pw = most.max(60.0);
+                ph = pw / aspect;
+                r = fit(pw);
+            }
+        }
+        if let Some(c) = &self.capture {
+            c.fit(pw * 1.5, ph * 1.5);
+        }
+        // opening and closing: everything fades in and grows a little
+        let grow = 0.92 + 0.08 * p;
+        let (cx, cy) = (size.width / 2.0, size.height / 2.0 + if ring { ph * 0.15 } else { ph * 0.18 });
+        let mut cards: Vec<(usize, Card3)> = (0..n)
+            .map(|i| {
+                let d = i as f32 - self.sw_car_pos;
+                (i, if ring { ring_place(d, n, r, ph) } else { deck_place(d, pw, ph) })
+            })
+            .filter(|(_, c)| c.alpha > 0.01 && c.squash > 0.01)
+            .collect();
+        cards.sort_by(|a, b| a.1.z.total_cmp(&b.1.z));
+        let mut layers = iced::widget::Stack::new().width(Length::Fill).height(Length::Fill);
+        for (i, c) in cards {
+            let k = c.scale * grow;
+            let (w, h) = (pw * k * c.squash, ph * k);
+            let pad = SW_CARD_PAD * k;
+            let x = cx + c.x * grow - w / 2.0 - pad;
+            let y = cy + c.y * grow - h / 2.0 - pad;
+            let card = self.flow_card(i, &self.sw_list[i], w, h, pad, c.squash > 0.55 && c.z > -0.5, c.alpha * p);
+            layers = layers.push(iced::widget::pin(card).x(x).y(y));
+        }
+        container(layers).clip(true).width(Length::Fill).height(Length::Fill).into()
+    }
+
+    /// One window in a 3D style: its picture (squashed as the card turns) and, while it faces
+    /// you, its name and title; shaded as the Overview settings say. A click picks it.
+    #[allow(clippy::too_many_arguments)]
+    fn flow_card(&self, i: usize, w: &Window, pw: f32, ph: f32, pad: f32, words: bool, a: f32) -> Element<'_, Message> {
+        let selected = i == self.sw_sel;
+        let focused = Some(w.id) == self.sw_from && self.sw_list.len() > 1;
+        let fade = move |c: Color| Color { a: c.a * a, ..c };
+        let icon = (pw.min(ph) * 0.4).clamp(16.0, 96.0);
+        let preview: Element<'_, Message> = match self.thumbs.get(&w.id) {
+            // filling the card, so it narrows with it as it turns
+            Some(t) => image(t.handle.clone()).content_fit(iced::ContentFit::Fill).opacity(a).width(Length::Fill).height(Length::Fill).into(),
+            None => container(app_icon(&self.apps, &w.app_id, icon)).center(Length::Fill).into(),
+        };
+        let preview = container(preview).width(pw).height(ph).clip(true).style(move |_| container::Style {
+            background: Some(fade(theme::surface()).into()),
+            border: Border { color: fade(theme::line()), width: 1.0, radius: 6.0.into() },
+            ..Default::default()
+        });
+        let mut card = column![preview].spacing(6).align_x(Alignment::Center);
+        if words {
+            let name = if w.app_id.is_empty() { w.title.clone() } else { search::app_name(&self.apps, &w.app_id) };
+            let chars = ((pw / 7.5) as usize).max(8);
+            card = card
+                .push(text(truncate(&name, chars)).size(theme::SIZE + 1.0).color(fade(if theme::mode().is_light() { theme::text() } else { Color::WHITE })))
+                .push(text(truncate(&w.title, chars + chars / 3)).font(theme::mono()).size(theme::SIZE - 2.0).color(fade(theme::text())));
+        }
+        let (bg, line) = self.sw_card_style(selected, focused, 1.0);
+        let (bg, line) = (fade(bg), fade(line));
+        mouse_area(container(card).padding(pad).width(pw + 2.0 * pad).style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border { color: line, width: 2.0, radius: 12.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.4 * a, ..Color::BLACK }, offset: iced::Vector::new(0.0, 6.0), blur_radius: 22.0 },
+            ..Default::default()
+        }))
+        .interaction(iced::mouse::Interaction::Pointer)
+        .on_press(Message::SwitcherPick(i))
         .into()
     }
 
@@ -5814,9 +6145,11 @@ impl Shell {
         let small = theme::SIZE - 2.0;
         let label = |s: &'static str| text(s).font(theme::mono()).size(small).color(theme::dim());
         let glyphs = icons::of(self.config.icons);
-        let vol_slider = |v: u8, muted: bool, f: Box<dyn Fn(u8) -> audio::Cmd>| -> Element<'static, Message> {
+        // as loud as the Sound page allows
+        let top = self.config.volume_max.clamp(100, 150) as f32;
+        let vol_slider = move |v: u8, muted: bool, f: Box<dyn Fn(u8) -> audio::Cmd>| -> Element<'static, Message> {
             row![
-                slider(0.0..=100.0, v as f32, move |x| Message::Audio(f(x.round() as u8), false))
+                slider(0.0..=top, v as f32, move |x| Message::Audio(f(x.round() as u8), false))
                     .step(1.0_f32)
                     .on_release(Message::AudioSettled)
                     .width(Length::Fill)
@@ -6931,6 +7264,51 @@ mod switcher_tests {
         // the only window of its app, though its title changed
         assert_eq!(m[&3].pos, Some((30.0, 0.0)));
         assert!(!m.contains_key(&4));
+    }
+
+    #[test]
+    fn the_ring_turns_smoothly_with_the_front_card_biggest() {
+        let (r, ph) = (500.0, 200.0);
+        let front = ring_place(0.0, 8, r, ph);
+        assert_eq!((front.x, front.y, front.scale, front.squash, front.alpha), (0.0, 0.0, 1.0, 1.0, 1.0));
+        // either side mirror each other; the back is smaller, higher and fainter
+        let (left, right) = (ring_place(-1.0, 8, r, ph), ring_place(1.0, 8, r, ph));
+        assert!((left.x + right.x).abs() < 1e-3 && right.x > 0.0);
+        let back = ring_place(4.0, 8, r, ph);
+        assert!(back.scale < right.scale && back.y < right.y && back.alpha < right.alpha && back.z < right.z);
+        // all the way round is where it started
+        assert!((ring_place(8.0, 8, r, ph).x - front.x).abs() < 1e-2);
+        // no jumps as it turns
+        let mut last = ring_place(-1.0, 8, r, ph);
+        for i in 1..=200 {
+            let c = ring_place(-1.0 + i as f32 * 0.01, 8, r, ph);
+            assert!((c.x - last.x).abs() < 10.0 && (c.scale - last.scale).abs() < 0.01, "jump at {i}");
+            last = c;
+        }
+    }
+
+    #[test]
+    fn the_deck_flips_the_front_card_away() {
+        let (pw, ph) = (400.0, 250.0);
+        let front = deck_place(0.0, pw, ph);
+        assert_eq!((front.scale, front.squash, front.alpha), (1.0, 1.0, 1.0));
+        // the next one waits behind, smaller and higher
+        let next = deck_place(1.0, pw, ph);
+        assert!(next.scale < 1.0 && next.y < 0.0 && next.z < front.z);
+        // half way through flipping: narrower, to the left, fading, over the rest
+        let half = deck_place(-0.5, pw, ph);
+        assert!(half.squash < 0.8 && half.x < 0.0 && half.alpha < 1.0 && half.z > front.z);
+        // gone once it has turned edge on; far down the deck can't be seen
+        assert!(deck_place(-1.0, pw, ph).alpha < 1e-6);
+        assert!(deck_place(6.0, pw, ph).alpha < 1e-6);
+    }
+
+    #[test]
+    fn overview_colours_fall_back_to_the_accent() {
+        use config::OverviewColour::*;
+        assert_eq!(overview_colour(Custom, "#ff0000"), Color::from_rgb8(255, 0, 0));
+        assert_eq!(overview_colour(Custom, "#ff00"), theme::accent());
+        assert_eq!(overview_colour(Accent, "#ff0000"), theme::accent());
     }
 
     #[test]

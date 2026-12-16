@@ -86,7 +86,8 @@ pub async fn read() -> Audio {
     let (sinks, sources, streams, default_sink, default_source) =
         tokio::join!(list("sinks"), list("sources"), list("sink-inputs"), output(&["get-default-sink"]), output(&["get-default-source"]));
     Audio {
-        sinks: sinks.iter().filter_map(device).collect(),
+        // the equalizer passes sound on to the output; it isn't one to pick
+        sinks: sinks.iter().filter_map(device).filter(|d| d.name != tern_common::equalizer::NODE).collect(),
         // monitors are the outputs heard back as inputs; not something to pick as a microphone
         sources: sources.iter().filter(|s| s["properties"]["device.class"].as_str() != Some("monitor")).filter_map(device).collect(),
         default_sink: default_sink.unwrap_or_default().trim().to_string(),

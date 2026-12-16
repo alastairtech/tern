@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::{Config, HotCorner, OverviewMonitors, PanelCard};
+use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, PanelCard, SwitcherStyle};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -48,6 +48,16 @@ pub enum Msg {
     PanelOpacity(f32),
     /// The window card shading slider moved; saved on release.
     CardOpacity(f32),
+    /// The other windows' cards: accent or custom, and the custom colour as typed.
+    CardColour(OverviewColour),
+    CardHex(String),
+    /// The selected window's card: accent or custom, the colour as typed, and its shading
+    /// (saved on release).
+    SelectColour(OverviewColour),
+    SelectHex(String),
+    SelectOpacity(f32),
+    /// Super+Tab as the grid or a carousel.
+    Style(SwitcherStyle),
     PanelWidth(u32),
     /// The animation slider moved; saved on release.
     Anim(f32),
@@ -61,6 +71,8 @@ pub enum Msg {
     /// The System card's GPU and network interface ("" for the usual one, "none" for none).
     PanelGpu(String),
     PanelNet(String),
+    /// The Now playing card's spectrum behind it.
+    PanelSpectrum(bool),
     Save,
     Reset,
 }
@@ -88,6 +100,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         }
         Msg::PanelGpu(v) => c.panel_gpu = v,
         Msg::PanelNet(v) => c.panel_net = v,
+        Msg::PanelSpectrum(b) => c.panel_spectrum = b,
         Msg::CardShow(card, b) => {
             let mut v = c.cards();
             v.iter_mut().filter(|x| x.card == card).for_each(|x| x.show = b);
@@ -137,6 +150,15 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_card_opacity = v.round().clamp(0.0, 100.0) as u32;
             return false;
         }
+        Msg::CardColour(v) => c.switcher_card_colour = v,
+        Msg::CardHex(t) => c.switcher_card_custom = t.trim().to_string(),
+        Msg::SelectColour(v) => c.switcher_select_colour = v,
+        Msg::SelectHex(t) => c.switcher_select_custom = t.trim().to_string(),
+        Msg::SelectOpacity(v) => {
+            c.switcher_select_opacity = v.round().clamp(0.0, 100.0) as u32;
+            return false;
+        }
+        Msg::Style(v) => c.switcher_style = v,
         Msg::Save => {}
         Msg::Reset => {
             let d = Config::default();
@@ -149,11 +171,18 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_wallpaper = d.switcher_wallpaper;
             c.switcher_panel_opacity = d.switcher_panel_opacity;
             c.switcher_card_opacity = d.switcher_card_opacity;
+            c.switcher_card_colour = d.switcher_card_colour;
+            c.switcher_card_custom = d.switcher_card_custom;
+            c.switcher_select_colour = d.switcher_select_colour;
+            c.switcher_select_custom = d.switcher_select_custom;
+            c.switcher_select_opacity = d.switcher_select_opacity;
+            c.switcher_style = d.switcher_style;
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_anim_ms = d.switcher_anim_ms;
             c.panel_cards = d.panel_cards;
             c.panel_gpu = d.panel_gpu;
             c.panel_net = d.panel_net;
+            c.panel_spectrum = d.panel_spectrum;
         }
     }
     true
@@ -192,7 +221,7 @@ fn cards(c: &Config, st: &State) -> El {
         .spacing(8)
         .align_y(Alignment::Center)
         .padding([8, 8]);
-        if card == PanelCard::System {
+        if matches!(card, PanelCard::System | PanelCard::NowPlaying) {
             let open = st.open == Some(card);
             let cog = svg(svg::Handle::from_memory(crate::icons::of(c.icons).settings))
                 .width(16)
@@ -224,6 +253,18 @@ fn cards(c: &Config, st: &State) -> El {
         );
         if card == PanelCard::System && st.open == Some(card) {
             rows = rows.push(system_settings(c, st));
+        }
+        if card == PanelCard::NowPlaying && st.open == Some(card) {
+            rows = rows.push(
+                container(ui::toggle_row(
+                    "Spectrum behind it",
+                    "A soft, see-through spectrum of what's playing, in your accent colour, moving behind the card",
+                    c.panel_spectrum,
+                    |b| m(Msg::PanelSpectrum(b)),
+                ))
+                .padding(iced::Padding { top: 0.0, right: 12.0, bottom: 4.0, left: 34.0 })
+                .width(Length::Fill),
+            );
         }
     }
     ui::card(rows)
@@ -263,6 +304,54 @@ fn system_settings(c: &Config, st: &State) -> El {
         .padding(iced::Padding { top: 0.0, right: 12.0, bottom: 4.0, left: 34.0 })
         .width(Length::Fill)
         .into()
+}
+
+/// Accent or Custom for a card colour, with the hex field under it when it's Custom.
+fn colour_choice(title: &str, hint: &str, chosen: OverviewColour, hex: &str, pick: fn(OverviewColour) -> Msg, typed: fn(String) -> Msg) -> El {
+    let mut col = column![ui::choice(
+        title,
+        hint,
+        [("Accent", OverviewColour::Accent), ("Custom", OverviewColour::Custom)].into_iter().map(|(n, v)| (n, chosen == v, m(pick(v)))).collect(),
+    )];
+    if chosen == OverviewColour::Custom {
+        col = col.push(ui::hex_row("Colour", "Hex, like #7fc8ff or #f80", hex, move |t| m(typed(t))));
+    }
+    col.into()
+}
+
+/// The window cards: the selected one's colour and shading, and the others'.
+fn cards_look(c: &Config) -> El {
+    ui::card(column![
+        colour_choice(
+            "Selected window",
+            "The colour of the selected window's card and its outline",
+            c.switcher_select_colour,
+            &c.switcher_select_custom,
+            Msg::SelectColour,
+            Msg::SelectHex,
+        ),
+        ui::slider_row("Selected window shading", c.switcher_select_opacity, 0.0..=100.0, " %", |x| m(Msg::SelectOpacity(x)), m(Msg::Save)),
+        text("How strongly the selected card is shaded behind its picture, name and title; its outline is always solid").size(ui::SIZE - 2.0).color(ui::dim()),
+        ui::divider(),
+        colour_choice("Other windows", "The colour of every other window's card", c.switcher_card_colour, &c.switcher_card_custom, Msg::CardColour, Msg::CardHex),
+        ui::slider_row("Other windows shading", c.switcher_card_opacity, 0.0..=100.0, " %", |x| m(Msg::CardOpacity(x)), m(Msg::Save)),
+        text("Higher reads better over a busy background; 0 leaves just the picture and its name. The window you came from is a little stronger")
+            .size(ui::SIZE - 2.0)
+            .color(ui::dim()),
+    ])
+}
+
+/// Super+Tab as the overview's grid or a carousel.
+fn style_choice(c: &Config) -> El {
+    ui::choice(
+        "Super+Tab style",
+        match c.switcher_style {
+            SwitcherStyle::Grid => "Every window in a grid beside the side panel",
+            SwitcherStyle::Carousel => "The windows round a ring in perspective, turning to bring the selected one to the front as you press Tab. The side panel stays; a Super tap or the hot corner still opens the grid",
+            SwitcherStyle::Cards => "The windows as a deck of 3D cards: each Tab flips the front one away to show the next. The side panel stays; a Super tap or the hot corner still opens the grid",
+        },
+        [("Grid", SwitcherStyle::Grid), ("Carousel", SwitcherStyle::Carousel), ("3D cards", SwitcherStyle::Cards)].into_iter().map(|(n, v)| (n, c.switcher_style == v, m(Msg::Style(v)))).collect(),
+    )
 }
 
 pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> El {
@@ -316,11 +405,6 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
             .size(ui::SIZE - 2.0)
             .color(ui::dim()),
         ui::divider(),
-        ui::slider_row("Window card shading", c.switcher_card_opacity, 0.0..=100.0, " %", |x| m(Msg::CardOpacity(x)), m(Msg::Save)),
-        text("How strongly each window's card is shaded in your accent colour, behind its name and title. Higher reads better over a busy background; the selected card is a little stronger")
-            .size(ui::SIZE - 2.0)
-            .color(ui::dim()),
-        ui::divider(),
         ui::slider_row("Open and close animation", c.switcher_anim_ms, 0.0..=600.0, " ms", |x| m(Msg::Anim(x)), m(Msg::Save)),
         text("Windows zoom from where they are on the screen into the grid, and back to their place when it closes; the side panel slides in from the right. 0 turns it off")
             .size(ui::SIZE - 2.0)
@@ -338,7 +422,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         c.overview_type_to_search,
         |b| m(Msg::TypeToSearch(b)),
     )]);
-    let mut card = column![ui::toggle_row(
+    let mut card = column![style_choice(c), ui::divider(), ui::toggle_row(
         "Stay open",
         "A quick press of Super+Tab leaves the overview open: pick a window with a click, the arrows or Enter, or close it with Esc",
         c.switcher_sticky,
@@ -348,11 +432,15 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         let mut col = column![
             ui::section("SUPER"),
             tap,
+            ui::section("SUPER+TAB"),
+            ui::card(style_choice(c)),
             text("Super+Tab: a plain switcher. Hold Super, press Tab to move through windows, and let go to switch.").size(ui::SIZE - 1.0).color(ui::dim()),
             ui::section("MOUSE"),
             corner,
             ui::section("BACKGROUND"),
             look,
+            ui::section("WINDOW CARDS"),
+            cards_look(c),
             ui::section("MONITORS"),
             monitors,
             ui::section("SIDE PANEL"),
@@ -401,6 +489,8 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         corner,
         ui::section("BACKGROUND"),
         look,
+        ui::section("WINDOW CARDS"),
+        cards_look(c),
         ui::section("MONITORS"),
         monitors,
         ui::section("SIDE PANEL"),

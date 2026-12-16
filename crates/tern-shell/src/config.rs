@@ -124,6 +124,26 @@ pub enum OverviewMonitors {
     Active,
 }
 
+/// A colour in the overview: the accent, or one of your own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewColour {
+    #[default]
+    Accent,
+    Custom,
+}
+
+/// How Super+Tab shows the windows beside the side panel: the overview's grid, a carousel
+/// (a ring of them turning in perspective), or a deck of 3D cards flipped through one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SwitcherStyle {
+    #[default]
+    Grid,
+    Carousel,
+    Cards,
+}
+
 /// Which screen edge the bar sits on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -512,6 +532,17 @@ pub struct Config {
     /// How strongly the overview's window cards are shaded in the accent colour, in percent
     /// (the selected card a little more).
     pub switcher_card_opacity: u32,
+    /// The colour of the other windows' cards (accent, or `switcher_card_custom` as `#rrggbb`).
+    pub switcher_card_colour: OverviewColour,
+    pub switcher_card_custom: String,
+    /// The selected window's card: its colour (accent, or `switcher_select_custom`) and how
+    /// strongly it's shaded, in percent.
+    pub switcher_select_colour: OverviewColour,
+    pub switcher_select_custom: String,
+    pub switcher_select_opacity: u32,
+    /// Super+Tab's windows as the overview's grid, a carousel ring or a deck of 3D cards (the
+    /// side panel and workspaces show with each).
+    pub switcher_style: SwitcherStyle,
     /// The overview's side panel's share of the screen width, in percent (20 to 50).
     pub switcher_panel_width: u32,
     /// How long the overview takes to open and close (ms): windows zoom between their place on
@@ -558,6 +589,20 @@ pub struct Config {
     /// Apps pinned to the top of the search (desktop ids, in order). Right-click an app there to
     /// pin or unpin it.
     pub search_pins: Vec<String>,
+    /// Sound (Settings → Sound): how loud the volume keys and sliders go (100, or up to 150 for
+    /// quiet speakers), how much each volume key press changes it, and a click from the sound
+    /// theme when a key changes it.
+    pub volume_max: u32,
+    pub volume_step: u32,
+    pub volume_feedback: bool,
+    /// The equalizer (Settings → Sound): on or off, the preset chosen ("custom" once a band is
+    /// moved), and the ten bands' gains in dB (see tern_common::equalizer).
+    pub eq_on: bool,
+    pub eq_preset: String,
+    pub eq_gains: Vec<f32>,
+    /// A soft spectrum of what's playing, in the accent, behind the side panel's Now playing
+    /// card (Overview page, the card's cog).
+    pub panel_spectrum: bool,
 }
 
 impl Default for Config {
@@ -607,6 +652,12 @@ impl Default for Config {
             main_monitor: String::new(),
             switcher_panel_opacity: 95,
             switcher_card_opacity: 20,
+            switcher_card_colour: OverviewColour::Accent,
+            switcher_card_custom: "#000000".into(),
+            switcher_select_colour: OverviewColour::Accent,
+            switcher_select_custom: "#ffffff".into(),
+            switcher_select_opacity: 35,
+            switcher_style: SwitcherStyle::Grid,
             switcher_panel_width: 40,
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),
@@ -632,6 +683,13 @@ impl Default for Config {
             night_light_to: "07:00".into(),
             night_light_warmth: 4000,
             search_pins: Vec::new(),
+            volume_max: 150,
+            volume_step: 3,
+            volume_feedback: false,
+            eq_on: false,
+            eq_preset: "flat".into(),
+            eq_gains: Vec::new(),
+            panel_spectrum: true,
         }
     }
 }
