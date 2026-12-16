@@ -1449,6 +1449,12 @@ enum Message {
     VisFrame,
     VisStyle(i32),
     VisInfo,
+    /// Auto (C): on to the next style every minute, crossfading.
+    VisCycle,
+    /// The next style (Space, a click): the one after, or a random one.
+    VisNext,
+    /// Random (R) on or off.
+    VisRandom,
     Noop,
 }
 
@@ -2375,8 +2381,10 @@ impl Shell {
             Message::TypeAhead(id, t) if Some(id) == self.vis_win => {
                 // the visualizer's keys: Space for the next style, T for what's playing
                 match t.as_str() {
-                    " " => return self.update(Message::VisStyle(1)),
+                    " " => return self.update(Message::VisNext),
                     "t" | "T" => return self.update(Message::VisInfo),
+                    "c" | "C" => return self.update(Message::VisCycle),
+                    "r" | "R" => return self.update(Message::VisRandom),
                     _ => {}
                 }
             }
@@ -2517,7 +2525,8 @@ impl Shell {
                 if Some(id) == self.vis_win {
                     return match named {
                         Named::Escape => self.update(Message::VisClose),
-                        Named::ArrowRight | Named::Space => self.update(Message::VisStyle(1)),
+                        Named::Space => self.update(Message::VisNext),
+                        Named::ArrowRight => self.update(Message::VisStyle(1)),
                         Named::ArrowLeft => self.update(Message::VisStyle(-1)),
                         _ => Task::none(),
                     };
@@ -2881,7 +2890,9 @@ impl Shell {
                     namespace: Some("tern-visualizer".into()),
                 });
                 self.vis_win = Some(id);
-                self.vis = Some(visualizer::Visualizer::new(visualizer::Mode::from_index(self.config.visualizer_style)));
+                let mut vis = visualizer::Visualizer::new(visualizer::Mode::from_index(self.config.visualizer_style), self.config.visualizer_cycle);
+                vis.random = self.config.visualizer_random;
+                self.vis = Some(vis);
                 return Task::batch([close, open, Task::perform(pane::read(), Message::Pane)]);
             }
             Message::VisClose => {
@@ -2903,6 +2914,34 @@ impl Shell {
                     self.config.save();
                     self.config_modified = config_modified();
                 }
+            }
+            Message::VisNext => {
+                if let Some(v) = &mut self.vis {
+                    let m = v.next();
+                    v.set_mode(m);
+                    self.config.visualizer_style = m.index() as u32;
+                    self.config.save();
+                    self.config_modified = config_modified();
+                }
+            }
+            Message::VisRandom => {
+                self.config.visualizer_random = !self.config.visualizer_random;
+                if let Some(v) = &mut self.vis {
+                    v.random = self.config.visualizer_random;
+                    v.changed = std::time::Instant::now();
+                }
+                self.config.save();
+                self.config_modified = config_modified();
+            }
+            Message::VisCycle => {
+                self.config.visualizer_cycle = !self.config.visualizer_cycle;
+                if let Some(v) = &mut self.vis {
+                    v.set_cycle(self.config.visualizer_cycle);
+                    // the tag shows, as when the style changes
+                    v.changed = std::time::Instant::now();
+                }
+                self.config.save();
+                self.config_modified = config_modified();
             }
             Message::VisInfo => {
                 self.config.visualizer_info = !self.config.visualizer_info;
@@ -5395,6 +5434,8 @@ impl Shell {
             row![
                 text(v.mode.name().to_uppercase()).font(theme::mono()).size(theme::SIZE).color(white(name_a)),
                 text(format!("{}/{n}", v.mode.index() + 1)).font(theme::mono()).size(theme::SIZE - 2.0).color(white(0.6 * name_a)),
+                text(if v.cycle { "AUTO" } else { "" }).font(theme::mono()).size(theme::SIZE - 3.0).color(Color { a: name_a, ..theme::accent() }),
+                text(if v.random { "RANDOM" } else { "" }).font(theme::mono()).size(theme::SIZE - 3.0).color(Color { a: name_a, ..theme::accent() }),
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -5423,7 +5464,7 @@ impl Shell {
         let open_for = v.opened.elapsed().as_secs_f32();
         if open_for < 6.0 {
             let a = (6.0 - open_for).min(1.0);
-            let hint = pill(text("Space next style  ·  ← → step  ·  T now playing  ·  Esc close").font(theme::mono()).size(theme::SIZE - 1.0).color(white(0.85 * a)).into(), a);
+            let hint = pill(text("Space next style  ·  ← → step  ·  C auto  ·  R random  ·  T now playing  ·  Esc close").font(theme::mono()).size(theme::SIZE - 1.0).color(white(0.85 * a)).into(), a);
             layers = layers.push(container(hint).align_bottom(Length::Fill).center_x(Length::Fill).padding(28));
         }
         // what's playing, big, bottom left
@@ -5435,6 +5476,35 @@ impl Shell {
                         _ => Space::new().into(),
                     };
                     let artist = if m.artist.is_empty() { "Unknown artist".to_string() } else { m.artist.clone() };
+                    // previous, play/pause and next, white on the dark
+                    let round = |icon: &'static str, size: f32, main: bool, cmd: &'static str| {
+                        button(
+                            container(svg(svg::Handle::from_memory(icon.as_bytes())).width(size * 0.42).height(size * 0.42).style(move |_, _| svg::Style {
+                                color: Some(if main { Color::BLACK } else { Color::WHITE }),
+                            }))
+                            .center_x(size)
+                            .center_y(size),
+                        )
+                        .padding(0)
+                        .on_press(Message::MediaCmd(cmd))
+                        .style(move |_, st| {
+                            let hover = matches!(st, button::Status::Hovered | button::Status::Pressed);
+                            let bg = match (main, hover) {
+                                (true, false) => Color { a: 0.9, ..Color::WHITE },
+                                (true, true) => Color::WHITE,
+                                (false, false) => Color { a: 0.1, ..Color::WHITE },
+                                (false, true) => Color { a: 0.22, ..Color::WHITE },
+                            };
+                            button::Style { background: Some(bg.into()), border: Border { radius: (size / 2.0).into(), ..Default::default() }, ..Default::default() }
+                        })
+                    };
+                    let transport = row![
+                        round(MEDIA_PREV, 36.0, false, "previous"),
+                        round(if m.playing { MEDIA_PAUSE } else { MEDIA_PLAY }, 44.0, true, "play-pause"),
+                        round(MEDIA_NEXT, 36.0, false, "next"),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center);
                     row![
                         art,
                         column![
@@ -5443,6 +5513,7 @@ impl Shell {
                             text(m.source().to_uppercase()).font(theme::mono()).size(theme::SIZE - 2.0).color(white(0.5)),
                         ]
                         .spacing(4),
+                        container(transport).padding(iced::Padding { left: 14.0, ..iced::Padding::ZERO }),
                     ]
                     .spacing(18)
                     .align_y(Alignment::Center)
@@ -5457,7 +5528,7 @@ impl Shell {
             });
             layers = layers.push(container(info).align_bottom(Length::Fill).align_left(Length::Fill).padding(32));
         }
-        mouse_area(layers).on_press(Message::VisStyle(1)).into()
+        mouse_area(layers).on_press(Message::VisNext).into()
     }
 
     /// The side panel's share of the overview's width, in percent.

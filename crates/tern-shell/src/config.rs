@@ -606,6 +606,10 @@ pub struct Config {
     /// The fullscreen visualizer: the style last shown, and whether what's playing shows (T).
     pub visualizer_style: u32,
     pub visualizer_info: bool,
+    /// Moving on to the next style every minute, crossfading (C).
+    pub visualizer_cycle: bool,
+    /// The next style picked at random (R).
+    pub visualizer_random: bool,
 }
 
 impl Default for Config {
@@ -695,6 +699,8 @@ impl Default for Config {
             panel_spectrum: true,
             visualizer_style: 0,
             visualizer_info: false,
+            visualizer_cycle: false,
+            visualizer_random: false,
         }
     }
 }
