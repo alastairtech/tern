@@ -169,6 +169,7 @@ impl UniBar {
                     switcher_hold_ms: old.switcher_hold_ms,
                     switcher_cycle_switches: old.switcher_cycle_switches,
                     overview_on_super: old.overview_on_super,
+                    overview_super_double: old.overview_super_double,
                     switcher_super_q: old.switcher_super_q,
                     overview_type_to_search: old.overview_type_to_search,
                     switcher_wallpaper: old.switcher_wallpaper,

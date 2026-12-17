@@ -34,7 +34,8 @@ impl std::fmt::Display for Opt {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    SuperTap(bool),
+    /// Super by itself: off, one tap or a double tap opens the overview.
+    SuperTap(SuperTap),
     Sticky(bool),
     /// The hold slider moved; saved on release.
     Hold(f32),
@@ -75,6 +76,24 @@ pub enum Msg {
     PanelSpectrum(bool),
     Save,
     Reset,
+}
+
+/// What tapping Super by itself does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SuperTap {
+    Off,
+    Once,
+    Twice,
+}
+
+impl SuperTap {
+    fn of(c: &Config) -> SuperTap {
+        match (c.overview_on_super, c.overview_super_double) {
+            (false, _) => SuperTap::Off,
+            (true, false) => SuperTap::Once,
+            (true, true) => SuperTap::Twice,
+        }
+    }
 }
 
 fn m(msg: Msg) -> Message {
@@ -125,7 +144,12 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             *drag = None;
             return false;
         }
-        Msg::SuperTap(b) => c.overview_on_super = b,
+        Msg::SuperTap(t) => {
+            c.overview_on_super = t != SuperTap::Off;
+            if t != SuperTap::Off {
+                c.overview_super_double = t == SuperTap::Twice;
+            }
+        }
         Msg::Sticky(b) => c.switcher_sticky = b,
         Msg::Hold(v) => {
             c.switcher_hold_ms = ((v / 100.0).round() * 100.0) as u32;
@@ -166,6 +190,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_hold_ms = d.switcher_hold_ms;
             c.switcher_cycle_switches = d.switcher_cycle_switches;
             c.overview_on_super = d.overview_on_super;
+            c.overview_super_double = d.overview_super_double;
             c.switcher_super_q = d.switcher_super_q;
             c.overview_type_to_search = d.overview_type_to_search;
             c.switcher_wallpaper = d.switcher_wallpaper;
@@ -356,12 +381,21 @@ fn style_choice(c: &Config) -> El {
 
 pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> El {
     let supported = crate::niri::release_binds();
-    let tap_hint = if supported {
-        "Press and let go of Super by itself to open the overview; it stays open until you pick a window. Super+Tab is then a plain switcher"
-    } else {
+    let tap_now = SuperTap::of(c);
+    let tap_hint = if !supported {
         "Needs a newer niri than this one (release bindings). Until then the Super+Tab settings below decide; this turns on by itself once niri can do it"
+    } else {
+        match tap_now {
+            SuperTap::Off => "Off: Super by itself does nothing, and Super+Tab opens the overview",
+            SuperTap::Once => "Press and let go of Super by itself to open the overview; it stays open until you pick a window. Super+Tab is then a plain switcher",
+            SuperTap::Twice => "Tap Super twice quickly to open the overview, so a single tap does nothing; it stays open until you pick a window. Super+Tab is then a plain switcher",
+        }
     };
-    let tap = ui::card(ui::toggle_row("Tap Super for the overview", tap_hint, c.overview_on_super, |b| m(Msg::SuperTap(b))));
+    let tap = ui::card(ui::choice(
+        "Tap Super for the overview",
+        tap_hint,
+        [("Once", SuperTap::Once), ("Twice", SuperTap::Twice), ("Off", SuperTap::Off)].into_iter().map(|(n, v)| (n, tap_now == v, m(Msg::SuperTap(v)))).collect(),
+    ));
     let tap_active = supported && c.overview_on_super;
     let corner = ui::card(ui::choice(
         "Hot corner",

@@ -481,6 +481,8 @@ struct Shell {
     hot_corner_made: (config::HotCorner, Vec<String>),
     /// When the overview last closed: a corner the pointer is still in doesn't open it again.
     sw_closed_at: Option<Instant>,
+    /// The last Super tap that didn't open the overview, waiting for a second (double tap).
+    super_tap_at: Option<Instant>,
     /// The tray: the connection to its items, the items (in the order they came), and the menu
     /// open for one (its key, menu path and entries, `None` while loading) with its open submenus.
     tray: Option<tray::Tray>,
@@ -899,6 +901,9 @@ fn app_icon<'a>(apps: &[App], app_id: &str, px: f32) -> Element<'a, Message> {
         None => text("▣").size(px * 0.75).color(theme::ACCENT2).into(),
     }
 }
+
+/// How soon after one Super tap a second makes a double tap (letting go to letting go).
+const SUPER_DOUBLE_TAP: Duration = Duration::from_millis(400);
 
 /// How long a closed window's card fades and the rest slide into its space.
 const SW_REFLOW: Duration = Duration::from_millis(260);
@@ -2640,6 +2645,14 @@ impl Shell {
                 let t = self.switcher_open_or_step(1);
                 self.sw_sticky = true;
                 return t;
+            }
+            Message::Ipc(ipc::Command::SwitcherSuperTap) => {
+                // two taps in a row; a third starts again
+                let now = Instant::now();
+                if self.super_tap_at.take().is_some_and(|t| now - t <= SUPER_DOUBLE_TAP) {
+                    return self.update(Message::Ipc(ipc::Command::SwitcherShow));
+                }
+                self.super_tap_at = Some(now);
             }
             Message::Ipc(ipc::Command::SwitcherNext) => return self.switcher_press(1),
             Message::Ipc(ipc::Command::SwitcherPrev) => return self.switcher_press(-1),

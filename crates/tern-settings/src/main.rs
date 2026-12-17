@@ -359,12 +359,12 @@ impl Settings {
             Message::Users(m) => return self.users.update(m),
             Message::Privacy(m) => return self.privacy.update(m),
             Message::Overview(m) => {
-                let binds = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
+                let binds = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q, self.bar.cfg.overview_super_double);
                 if overview::update(&mut self.bar.cfg, &mut self.overview, m) {
                     self.bar.cfg.save();
                     self.bar_modified = bar_modified();
-                    let now = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q);
-                    if now.1 != binds.1 || (now.0 != binds.0 && niri::release_binds()) {
+                    let now = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q, self.bar.cfg.overview_super_double);
+                    if now.1 != binds.1 || ((now.0, now.2) != (binds.0, binds.2) && niri::release_binds()) {
                         self.overview_status = Some(overview::rebind().map(|_| String::new()));
                     }
                 }

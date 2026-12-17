@@ -234,7 +234,7 @@ pub fn binds_kdl(o: &Overrides) -> String {
         out = with_overview_close(&out);
     }
     out = with_volume(&out, &cfg);
-    if cfg.overview_on_super && niri::release_binds() { with_super_tap(&out) } else { out }
+    if cfg.overview_on_super && niri::release_binds() { with_super_tap(&out, cfg.overview_super_double) } else { out }
 }
 
 /// The volume keys as the Sound page sets them: the step, how loud they go, and a click from
@@ -289,10 +289,14 @@ fn with_overview_close(binds: &str) -> String {
     out
 }
 
-fn with_super_tap(binds: &str) -> String {
+/// Super by itself opens the overview: tern-shell opens it at once, or for a double tap at the
+/// second tap that comes soon enough after the first.
+fn with_super_tap(binds: &str, double: bool) -> String {
     let mut lines: Vec<&str> = binds.lines().collect();
     let close = lines.iter().rposition(|l| l.trim() == "}").unwrap_or(lines.len());
-    let bind = format!("    Mod {{ release {{ spawn \"tern-shell\" \"msg\" \"switcher\" \"show\"; }} }} {}", crate::config::SUPER_TAP_MARK);
+    let how = if double { "super-tap" } else { "show" };
+    // on lines of their own: niri's KDL wants a newline (or `;`) before a block's closing brace
+    let bind = format!("    Mod {{ {}\n        release {{ spawn \"tern-shell\" \"msg\" \"switcher\" \"{how}\"; }}\n    }}", crate::config::SUPER_TAP_MARK);
     lines.insert(close, &bind);
     lines.join("\n") + "\n"
 }
@@ -825,10 +829,13 @@ mod tests {
 
     #[test]
     fn super_tap_goes_inside_binds() {
-        let out = with_super_tap("binds {\n    Mod+T { spawn \"foot\"; }\n}\n");
+        let out = with_super_tap("binds {\n    Mod+T { spawn \"foot\"; }\n}\n", false);
         let tree = niri::parse(&out);
         assert_eq!(tree.len(), 1);
         assert_eq!(tree[0].children[1].name, "Mod");
         assert!(out.contains(crate::config::SUPER_TAP_MARK));
+        assert!(out.contains(r#""switcher" "show""#));
+        let out = with_super_tap("binds {\n}\n", true);
+        assert!(out.contains(r#""switcher" "super-tap""#) && out.contains(crate::config::SUPER_TAP_MARK));
     }
 }

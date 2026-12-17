@@ -513,6 +513,8 @@ pub struct Config {
     /// Tapping Super alone opens the overview (kept open), when niri can bind it; Super+Tab
     /// is then a plain switcher.
     pub overview_on_super: bool,
+    /// With `overview_on_super`: it takes two taps of Super in quick succession, not one.
+    pub overview_super_double: bool,
     /// Super+Q closes the window selected in the overview (not the one behind it).
     pub switcher_super_q: bool,
     /// Typing in the overview closes it and opens the search with what was typed.
@@ -650,6 +652,7 @@ impl Default for Config {
             switcher_hold_ms: 2000,
             switcher_cycle_switches: true,
             overview_on_super: true,
+            overview_super_double: false,
             switcher_super_q: true,
             overview_type_to_search: true,
             switcher_wallpaper: false,

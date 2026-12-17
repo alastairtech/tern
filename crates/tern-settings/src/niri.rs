@@ -76,7 +76,7 @@ pub fn release_binds() -> bool {
     static ONCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ONCE.get_or_init(|| {
         let p = std::env::temp_dir().join(format!("tern-release-bind-{}.kdl", std::process::id()));
-        if std::fs::write(&p, "binds {\n    Mod { release { spawn \"true\"; } }\n}\n").is_err() {
+        if std::fs::write(&p, "binds {\n    Mod {\n        release { spawn \"true\"; }\n    }\n}\n").is_err() {
             return false;
         }
         let ok = std::process::Command::new(tern_common::session_niri()).arg("validate").arg("-c").arg(&p).output().is_ok_and(|o| o.status.success());

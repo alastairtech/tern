@@ -190,7 +190,7 @@ pub const SETTINGS: &[Setting] = &[
     s("windows", "Animations", "Animations", "motion slide fade speed"),
     s("windows", "App rules", "App rules", "window rules opacity size float"),
     // Overview
-    s("overview", "Super", "Tap Super for the overview", "meta windows key"),
+    s("overview", "Super", "Tap Super for the overview", "meta windows key double tap twice"),
     s("overview", "Super+Tab", "Hold to switch", "alt tab switcher"),
     s("overview", "Super+Tab", "Carousel switcher", "alt tab switcher style ring circle perspective 3d cards deck flip cover flow"),
     s("overview", "Window cards", "Selected window colour", "highlight selection accent custom colour color opacity shading cards"),

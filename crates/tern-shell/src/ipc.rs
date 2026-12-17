@@ -21,6 +21,9 @@ pub enum Command {
     SettingsOpen,
     /// Open and stay open (no Alt release needed).
     SwitcherShow,
+    /// Super tapped by itself, with the overview set to open on a double tap: opens it when
+    /// the tap before was a moment ago.
+    SwitcherSuperTap,
     /// Close the window selected in the overview, or the focused one when it isn't open.
     WindowClose,
     PowerToggle,
@@ -62,6 +65,7 @@ fn parse(line: &str) -> Option<Command> {
         ("switcher", "close") => Some(Command::SwitcherClose),
         ("settings", "open") => Some(Command::SettingsOpen),
         ("switcher", "show") => Some(Command::SwitcherShow),
+        ("switcher", "super-tap") => Some(Command::SwitcherSuperTap),
         ("window", "close") => Some(Command::WindowClose),
         ("power", "toggle") => Some(Command::PowerToggle),
         ("power", "open") => Some(Command::PowerOpen),
