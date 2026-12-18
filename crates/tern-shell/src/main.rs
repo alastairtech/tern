@@ -546,6 +546,8 @@ struct Shell {
     /// The screen recording under way, and whether one is starting.
     recording: Option<record::Recording>,
     record_starting: bool,
+    /// The screenshot menu is on Record.
+    record_mode: bool,
     shot_menu: Option<window::Id>,
     /// Removable drives plugged in now, and the bar's menu of them.
     drives: Vec<drives::Volume>,
@@ -1374,6 +1376,7 @@ enum Message {
     RecordSound(bool),
     RecordsFolder,
     RecordTick,
+    ShotMode(bool),
     ShotsRead(Vec<screenshot::Shot>),
     ShotOpen(std::path::PathBuf),
     ShotsFolder,
@@ -2312,6 +2315,7 @@ impl Shell {
                 return Task::batch([close_overview, self.close_menus()]);
             }
             Message::RecordTick => {}
+            Message::ShotMode(record) => self.record_mode = record,
             Message::ShotOpen(path) => {
                 spawn(&["xdg-open", &path.to_string_lossy()]);
                 let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
@@ -6650,10 +6654,21 @@ impl Shell {
 
     /// A menu card next to the bar's right end (its status icons), over a transparent layer
     /// that closes it when clicked.
-    /// Screen, Window and Area buttons, then the latest screenshots (click one to open it).
+    /// Screenshot or Record, then Screen, Window and Area buttons that take one or start one; under
+    /// them the latest screenshots (click one to open it), or the recording's sound. While a
+    /// recording is going: how long, and Stop.
     fn shot_panel(&self, compact: bool) -> Element<'_, Message> {
         let glyphs = icons::of(self.config.icons);
-        let kind_btn = |k: screenshot::Kind, video: bool| -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let video = self.record_mode || self.recording.is_some();
+        let link = |label: &'static str, msg: Message| {
+            button(text(label).size(small).color(theme::accent())).padding([2, 6]).on_press(msg).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            })
+        };
+        let kind_btn = |k: screenshot::Kind| -> Element<'_, Message> {
             let label = text(k.label()).size(theme::SIZE).color(theme::text());
             let glyph: Element<'_, Message> =
                 if video { recording_ring() } else { svg(svg::Handle::from_memory(glyphs.camera)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }).into() };
@@ -6673,8 +6688,46 @@ impl Shell {
                 })
                 .into()
         };
-        let kinds = row![kind_btn(screenshot::Kind::Screen, false), kind_btn(screenshot::Kind::Window, false), kind_btn(screenshot::Kind::Area, false)].spacing(8);
-        let mut body = column![kinds].spacing(10);
+        let mode = segmented(vec![("Screenshot", !video, Message::ShotMode(false)), ("Record", video, Message::ShotMode(true))]);
+        let mut body = column![mode].spacing(10);
+        match &self.recording {
+            Some(r) => {
+                body = body.push(
+                    row![
+                        recording_dot(),
+                        text(format!("Recording  {}", record::elapsed(r.started))).font(theme::mono()).size(theme::SIZE).color(theme::text()).width(Length::Fill),
+                        button(text("Stop").size(theme::SIZE).color(theme::panel())).padding([6, 16]).on_press(Message::RecordStop).style(|_, st| button::Style {
+                            background: Some(if matches!(st, button::Status::Hovered) { theme::error().scale_alpha(0.85) } else { theme::error() }.into()),
+                            border: Border { radius: 8.0.into(), ..Default::default() },
+                            ..Default::default()
+                        }),
+                    ]
+                    .spacing(10)
+                    .padding([if compact { 4 } else { 10 }, 4])
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => body = body.push(row![kind_btn(screenshot::Kind::Screen), kind_btn(screenshot::Kind::Window), kind_btn(screenshot::Kind::Area)].spacing(8)),
+        }
+        if video {
+            body = body.push(
+                row![
+                    checkbox(self.config.record_sound).label("Record sound").on_toggle(Message::RecordSound).size(16).text_size(small).style(|_, st| {
+                        let on = matches!(st, checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true });
+                        checkbox::Style {
+                            background: if on { theme::accent() } else { theme::surface() }.into(),
+                            icon_color: theme::panel(),
+                            border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 4.0.into() },
+                            text_color: Some(theme::dim()),
+                        }
+                    }),
+                    Space::new().width(Length::Fill),
+                    link("Open folder", Message::RecordsFolder),
+                ]
+                .align_y(Alignment::Center),
+            );
+            return body.into();
+        }
         if !self.shots.is_empty() {
             let mut thumbs = row![].spacing(8);
             for shot in &self.shots {
@@ -6701,60 +6754,8 @@ impl Shell {
         }
         body = body.push(
             row![
-                text(if self.shots.is_empty() { "Screenshots are saved and copied" } else { "Saved and copied" }).size(theme::SIZE - 2.0).color(theme::dim()).width(Length::Fill),
-                button(text("Open folder").size(theme::SIZE - 2.0).color(theme::accent())).padding([2, 6]).on_press(Message::ShotsFolder).style(|_, st| button::Style {
-                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
-                    border: Border { radius: 6.0.into(), ..Default::default() },
-                    ..Default::default()
-                }),
-            ]
-            .align_y(Alignment::Center),
-        );
-        // screen recording: Screen, Window and Area, or the one going and Stop
-        let small = theme::SIZE - 2.0;
-        let link = |label: &'static str, msg: Message| {
-            button(text(label).size(small).color(theme::accent())).padding([2, 6]).on_press(msg).style(|_, st| button::Style {
-                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
-                border: Border { radius: 6.0.into(), ..Default::default() },
-                ..Default::default()
-            })
-        };
-        body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())));
-        body = body.push(text("RECORD").font(theme::mono()).size(small).color(theme::dim()));
-        match &self.recording {
-            Some(r) => {
-                body = body.push(
-                    row![
-                        recording_dot(),
-                        text(format!("Recording  {}", record::elapsed(r.started))).font(theme::mono()).size(theme::SIZE).color(theme::text()).width(Length::Fill),
-                        button(text("Stop").size(theme::SIZE).color(theme::panel())).padding([6, 16]).on_press(Message::RecordStop).style(|_, st| button::Style {
-                            background: Some(if matches!(st, button::Status::Hovered) { theme::error().scale_alpha(0.85) } else { theme::error() }.into()),
-                            border: Border { radius: 8.0.into(), ..Default::default() },
-                            ..Default::default()
-                        }),
-                    ]
-                    .spacing(10)
-                    .align_y(Alignment::Center),
-                );
-            }
-            None => {
-                body = body.push(row![kind_btn(screenshot::Kind::Screen, true), kind_btn(screenshot::Kind::Window, true), kind_btn(screenshot::Kind::Area, true)].spacing(8));
-            }
-        }
-        let sound = self.config.record_sound;
-        body = body.push(
-            row![
-                checkbox(sound).label("Record sound").on_toggle(Message::RecordSound).size(16).text_size(small).style(|_, st| {
-                    let on = matches!(st, checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true });
-                    checkbox::Style {
-                        background: if on { theme::accent() } else { theme::surface() }.into(),
-                        icon_color: theme::panel(),
-                        border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 4.0.into() },
-                        text_color: Some(theme::dim()),
-                    }
-                }),
-                Space::new().width(Length::Fill),
-                link("Open folder", Message::RecordsFolder),
+                text(if self.shots.is_empty() { "Screenshots are saved and copied" } else { "Saved and copied" }).size(small).color(theme::dim()).width(Length::Fill),
+                link("Open folder", Message::ShotsFolder),
             ]
             .align_y(Alignment::Center),
         );
@@ -6921,8 +6922,7 @@ impl Shell {
     }
 
     fn view_shot_menu(&self) -> Element<'_, Message> {
-        let body = column![text("SCREENSHOT").font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()), self.shot_panel(false)].spacing(10);
-        self.popup(body.into(), 340.0, Message::CloseShotMenu)
+        self.popup(self.shot_panel(false), 340.0, Message::CloseShotMenu)
     }
 
     /// Show the first waiting polkit request and start checking for it (the dialog opens if it
