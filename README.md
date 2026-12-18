@@ -154,7 +154,8 @@ You can change any of these in Tern Settings → Shortcuts.
 tern pull
 ```
 
-`tern pull` gets the latest code from GitHub, then builds and installs it. `tern update` only rebuilds the code you
+Software Update shows when there's a newer Tern, with the changes since the one you have, and updates it the same
+way. `tern pull` gets the latest code from GitHub, then builds and installs it. `tern update` only rebuilds the code you
 already have. Some changes (system files, new packages) need the installer: `tern pull` says when the installer has
 changed, and running the install command again does both.
 

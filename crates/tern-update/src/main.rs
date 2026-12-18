@@ -1,7 +1,8 @@
-//! tern-update: Tern's software updates, for pacman and Flatpak.
+//! tern-update: Tern's software updates, for pacman, Flatpak and Tern itself.
 //!
 //!   tern-update          the app: what can be updated, and updating it
 //!   tern-update settings the app, at its settings: how often to check, and notifications
+//!   tern-update changes  the app, at what's new in Tern
 //!   tern-update daemon   check every few hours and notify about new updates (tern-update.service)
 //!   tern-update check    check now and print what's found
 
@@ -29,6 +30,7 @@ use updates::{Found, Settings};
 enum Step {
     Pacman,
     Flatpak,
+    Tern,
 }
 
 impl Step {
@@ -36,6 +38,7 @@ impl Step {
         match self {
             Step::Pacman => "Updating system packages",
             Step::Flatpak => "Updating apps",
+            Step::Tern => "Updating Tern",
         }
     }
 }
@@ -45,6 +48,8 @@ impl Step {
 enum View {
     Updates,
     Settings,
+    /// What's new in Tern: the commits, and what each changed.
+    Changes,
 }
 
 /// How often the notifier checks, in hours (0: never, only when you check).
@@ -60,6 +65,10 @@ enum Message {
     Log(String),
     StepDone(Step, Result<(), String>),
     ShowAll(bool),
+    ShowChanges(bool),
+    Open(String),
+    /// Show a change to Tern, by its hash.
+    Change(String),
     Notify(bool),
     Every(u32),
     Terminal(Step),
@@ -86,15 +95,26 @@ struct App {
     restart: Vec<String>,
     done: Option<String>,
     show_all: bool,
+    /// Every change to Tern since the installed one, with their full messages.
+    show_changes: bool,
+    /// On the Changes page: the change shown (None: the newest).
+    change: Option<String>,
     settings: Settings,
 }
+
+/// Changes to Tern listed before "Show all".
+const CHANGES: usize = 5;
 
 const LIST: usize = 12;
 
 impl App {
     fn new() -> (App, Task<Message>) {
         let app = App {
-            view: if std::env::args().nth(1).as_deref() == Some("settings") { View::Settings } else { View::Updates },
+            view: match std::env::args().nth(1).as_deref() {
+                Some("settings") => View::Settings,
+                Some("changes") => View::Changes,
+                _ => View::Updates,
+            },
             found: Found::load(),
             checking: false,
             running: None,
@@ -105,6 +125,8 @@ impl App {
             restart: vec![],
             done: None,
             show_all: false,
+            show_changes: false,
+            change: None,
             settings: Settings::load(),
         };
         (app, Task::done(Message::Check))
@@ -158,15 +180,7 @@ impl App {
                         if !self.queue.is_empty() {
                             return self.next_step();
                         }
-                        let (sys, apps) = (self.finished.contains(&Step::Pacman), self.finished.contains(&Step::Flatpak));
-                        self.done = Some(
-                            match (sys, apps) {
-                                (true, true) => "System packages and apps are updated",
-                                (true, false) => "System packages are updated",
-                                _ => "Apps are updated",
-                            }
-                            .into(),
-                        );
+                        self.done = Some(done_message(&self.finished));
                     }
                     Err(e) => {
                         self.queue.clear();
@@ -175,8 +189,18 @@ impl App {
                 }
                 return Task::done(Message::Check);
             }
-            Message::Show(v) => self.view = v,
+            Message::Show(v) => {
+                self.view = v;
+                if v == View::Changes {
+                    self.change = None;
+                }
+            }
+            Message::Change(hash) => self.change = Some(hash),
             Message::ShowAll(b) => self.show_all = b,
+            Message::ShowChanges(b) => self.show_changes = b,
+            Message::Open(url) => {
+                let _ = std::process::Command::new("xdg-open").arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            }
             Message::Notify(b) => {
                 self.settings.notify = b;
                 self.settings.save();
@@ -187,8 +211,9 @@ impl App {
             }
             Message::Terminal(step) => {
                 let cmd = match step {
-                    Step::Pacman => "sudo pacman -Syu",
-                    Step::Flatpak => "flatpak update",
+                    Step::Pacman => "sudo pacman -Syu".to_string(),
+                    Step::Flatpak => "flatpak update".to_string(),
+                    Step::Tern => self.found.tern.as_ref().map(|t| shell_quote_command(&t.command())).unwrap_or_else(|| "tern pull".into()),
                 };
                 let script = format!("{cmd}; printf '\\nPress Enter to close. '; read x");
                 let term = tern_common::home().join(".local/bin/tern-terminal");
@@ -213,13 +238,27 @@ impl App {
         if step == Step::Pacman && std::path::Path::new("/var/lib/pacman/db.lck").exists() {
             return Task::done(Message::StepDone(step, Err("Another program is using pacman (or one stopped halfway and left /var/lib/pacman/db.lck behind)".into())));
         }
-        Task::run(run_step(step), |m| m)
+        let script = match step {
+            // --noconfirm takes pacman's default answers; if it needs a real one, it stops and
+            // the app offers a terminal
+            Step::Pacman => "exec pkexec pacman -Syu --noconfirm 2>&1".to_string(),
+            Step::Flatpak => "exec flatpak update -y --noninteractive 2>&1".to_string(),
+            // builds from source (some minutes), installs, and restarts the bar
+            Step::Tern => match &self.found.tern {
+                Some(t) => format!("exec {} 2>&1", shell_quote_command(&t.command())),
+                None => return Task::done(Message::StepDone(step, Err("Tern's checkout wasn't found".into()))),
+            },
+        };
+        Task::run(run_step(step, script), |m| m)
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let bg = |_: &iced::Theme| container::Style { background: Some(ui::panel().into()), ..Default::default() };
         let page = match self.view {
             View::Updates => self.updates_page(),
             View::Settings => self.settings_page(),
+            // two panes that scroll on their own
+            View::Changes => return container(self.changes_page()).padding([24, 28]).style(bg).width(Length::Fill).height(Length::Fill).into(),
         };
         let body = container(page.padding([24, 28]).max_width(820)).center_x(Length::Fill);
         container(scrollable(body)).style(|_| container::Style { background: Some(ui::panel().into()), ..Default::default() }).width(Length::Fill).height(Length::Fill).into()
@@ -280,6 +319,10 @@ impl App {
         if !f.flatpaks.is_empty() {
             steps.push(Step::Flatpak);
         }
+        // last: it builds with the toolchain the packages may have just updated
+        if f.tern_update().is_some_and(|t| t.blocked.is_none()) {
+            steps.push(Step::Tern);
+        }
         let can_update = !self.busy() && !steps.is_empty();
         let update_all: El = if can_update { ui::chip("Update all", true, Message::Update(steps.clone())) } else { ui::action("Update all", None) };
         let header = ui::card(
@@ -318,6 +361,11 @@ impl App {
                 .height(220)
                 .width(Length::Fill);
             page = page.push(ui::section("DETAILS")).push(ui::card(log));
+        }
+
+        // Tern itself
+        if f.tern.is_some() || f.tern_error.is_some() {
+            page = page.push(ui::section("TERN")).push(self.tern_card());
         }
 
         // system packages
@@ -377,6 +425,99 @@ impl App {
         page
     }
 
+    /// Tern: the installed version against the latest, and what changed between them.
+    fn tern_card(&self) -> El {
+        let f = &self.found;
+        let Some(t) = &f.tern else {
+            return ui::card(column![ui::row_with("Tern", f.tern_error.as_deref().unwrap_or_default(), ui::action("Update", None))]);
+        };
+        let n = t.commits.len();
+        let hint = if let Some(e) = &f.tern_error {
+            e.clone()
+        } else if n == 0 {
+            format!("Up to date: {}", t.installed)
+        } else if let Some(b) = &t.blocked {
+            format!("{} since the installed one ({} → {}). {b}", count(n, "change", "changes"), t.installed, t.latest)
+        } else {
+            format!("{} since the installed one ({} → {}). Builds from source, which takes a few minutes, then restarts the bar", count(n, "change", "changes"), t.installed, t.latest)
+        };
+        let can = !self.busy() && n > 0 && t.blocked.is_none();
+        let mut list = column![ui::row_with("Tern", &hint, ui::action("Update", can.then_some(Message::Update(vec![Step::Tern]))))];
+        if t.installer_changed {
+            list = list.push(
+                text(format!("The installer changed too: afterwards, run {}/install.sh for what an update can't do (system files, new packages)", t.repo))
+                    .size(ui::SIZE - 2.0)
+                    .color(ui::accent()),
+            );
+        }
+        let shown = if self.show_changes { n } else { CHANGES.min(n) };
+        for c in &t.commits[..shown] {
+            let mut about = column![text(c.subject.clone()).color(ui::text_colour())].spacing(3).width(Length::Fill);
+            if self.show_changes && !c.body.is_empty() {
+                about = about.push(text(c.body.clone()).size(ui::SIZE - 2.0).color(ui::dim()));
+            }
+            list = list.push(ui::divider()).push(
+                row![about, text(format!("{} · {}", c.hash, when(c.when))).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim())].spacing(12).align_y(Alignment::Start).padding([7, 0]),
+            );
+        }
+        if n > 0 {
+            let mut buttons = row![Space::new().width(Length::Fill)].spacing(8);
+            buttons = buttons.push(ui::action("View changes", Some(Message::Show(View::Changes))));
+            // every change, with the whole of each message
+            let label = match (self.show_changes, n > CHANGES) {
+                (true, true) => "Show fewer".to_string(),
+                (true, false) => "Hide details".to_string(),
+                (false, true) => format!("Show all {n} changes"),
+                (false, false) => "Show details".to_string(),
+            };
+            buttons = buttons.push(ui::action(label, Some(Message::ShowChanges(!self.show_changes))));
+            list = list.push(ui::divider()).push(buttons.padding([8, 0]));
+        }
+        ui::card(list)
+    }
+
+    /// What's new in Tern: the changes down the left, what the picked one did on the right.
+    fn changes_page(&self) -> Element<'_, Message> {
+        let Some(t) = &self.found.tern else { return text("Tern's checkout wasn't found").color(ui::dim()).into() };
+        let mut top = row![
+            ui::action("← Updates", Some(Message::Show(View::Updates))),
+            column![
+                text("What's new in Tern").size(ui::SIZE + 9.0).color(ui::text_colour()),
+                text(format!("{} since the installed one, {} → {}", count(t.commits.len(), "change", "changes"), t.installed, t.latest)).size(ui::SIZE - 1.0).color(ui::dim()),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center);
+        if let Some(url) = &t.compare_url {
+            top = top.push(ui::action("Open on GitHub", Some(Message::Open(url.clone()))));
+        }
+
+        // the list, newest first; the picked one (or the newest) on the right
+        let picked = self.change.as_ref().and_then(|h| t.commits.iter().find(|c| &c.hash == h)).or(t.commits.first());
+        let mut list = column![].spacing(4);
+        for c in &t.commits {
+            let on = picked.is_some_and(|p| p.hash == c.hash);
+            list = list.push(change_button(&c.subject, &format!("{} · {}", c.hash, when(c.when)), on, Message::Change(c.hash.clone())));
+        }
+        let list = container(scrollable(list.padding(iced::Padding { right: 12.0, ..Default::default() })).height(Length::Fill)).width(300);
+
+        let mut about = column![].spacing(10);
+        match picked {
+            Some(c) => {
+                about = about.push(text(c.subject.clone()).size(ui::SIZE + 5.0).color(ui::text_colour()));
+                let by = [c.hash.clone(), c.author.clone(), when(c.when)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                about = about.push(text(by).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::dim()));
+                let body = if c.body.is_empty() { text("No more to it than that").color(ui::dim()) } else { text(c.body.clone()).color(ui::text_colour()) };
+                about = about.push(ui::card(column![body].padding([12, 0])));
+            }
+            None => about = about.push(text("Tern is up to date").color(ui::dim())),
+        }
+        let about = scrollable(about.padding(iced::Padding { right: 14.0, ..Default::default() })).width(Length::Fill).height(Length::Fill);
+        column![top, row![list, about].spacing(16).height(Length::Fill)].spacing(18).into()
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         // "checked 5 minutes ago" moves on
         iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick)
@@ -394,6 +535,85 @@ fn in_time(secs: i64) -> String {
     }
 }
 
+/// One entry in the list of changes: its subject and a line under it; picked, it's tinted.
+fn change_button(title: &str, sub: &str, on: bool, msg: Message) -> El {
+    iced::widget::button(column![text(title.to_string()).color(ui::text_colour()), text(sub.to_string()).font(ui::mono()).size(ui::SIZE - 3.0).color(ui::dim())].spacing(3))
+        .padding([8, 10])
+        .width(Length::Fill)
+        .on_press(msg)
+        .style(move |_, st| iced::widget::button::Style {
+            background: Some(
+                if on {
+                    iced::Color { a: 0.14, ..ui::accent() }
+                } else if matches!(st, iced::widget::button::Status::Hovered) {
+                    ui::surface2()
+                } else {
+                    iced::Color::TRANSPARENT
+                }
+                .into(),
+            ),
+            border: iced::Border { color: if on { iced::Color { a: 0.6, ..ui::accent() } } else { iced::Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// What a finished update says, by the steps it did.
+fn done_message(finished: &[Step]) -> String {
+    let mut parts = vec![];
+    if finished.contains(&Step::Pacman) {
+        parts.push("System packages");
+    }
+    if finished.contains(&Step::Flatpak) {
+        parts.push(if parts.is_empty() { "Apps" } else { "apps" });
+    }
+    if finished.contains(&Step::Tern) {
+        parts.push("Tern");
+    }
+    let verb = if parts.len() == 1 && parts[0] == "Tern" { "is" } else { "are" };
+    let list = match parts.len() {
+        0 => String::new(),
+        1 => parts[0].to_string(),
+        n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
+    };
+    format!("{list} {verb} updated")
+}
+
+/// "3 Dec", or "3 Dec 2025" from another year, for a change to Tern.
+fn when(secs: i64) -> String {
+    use chrono::{Datelike, TimeZone};
+    let Some(t) = chrono::Local.timestamp_opt(secs, 0).single() else { return String::new() };
+    if t.year() == chrono::Local::now().year() { t.format("%-d %b").to_string() } else { t.format("%-d %b %Y").to_string() }
+}
+
+/// A command's program path quoted for sh (the checkout's path may have spaces).
+fn shell_quote_command(cmd: &str) -> String {
+    let (prog, args) = cmd.rsplit_once(' ').unwrap_or((cmd, ""));
+    format!("'{}' {args}", prog.replace('\'', "'\\''"))
+}
+
+/// Without the colours a command writes for a terminal.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                // to the final letter
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
@@ -408,18 +628,13 @@ fn short_list(names: &[String]) -> String {
     }
 }
 
-/// Run an update, sending its output line by line, then how it went. pacman goes through
-/// pkexec (Tern's password prompt); Flatpak asks polkit itself for system-wide apps.
-fn run_step(step: Step) -> impl iced::futures::Stream<Item = Message> {
+/// Run an update (`script`, for sh), sending its output line by line, then how it went. pacman
+/// goes through pkexec (Tern's password prompt); Flatpak asks polkit itself for system-wide
+/// apps; Tern's own `tern pull` builds and installs it.
+fn run_step(step: Step, script: String) -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(64, move |mut tx: iced::futures::channel::mpsc::Sender<Message>| async move {
         use tokio::io::AsyncReadExt;
-        let script = match step {
-            // --noconfirm takes pacman's default answers; if it needs a real one, it stops and
-            // the app offers a terminal
-            Step::Pacman => "exec pkexec pacman -Syu --noconfirm 2>&1",
-            Step::Flatpak => "exec flatpak update -y --noninteractive 2>&1",
-        };
-        let child = tokio::process::Command::new("sh").args(["-c", script]).env("LC_ALL", "C").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn();
+        let child = tokio::process::Command::new("sh").args(["-c", &script]).env("LC_ALL", "C").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -436,7 +651,7 @@ fn run_step(step: Step) -> impl iced::futures::Stream<Item = Message> {
             for &b in &buf[..n] {
                 // progress redraws with \r: each is a line of its own
                 if b == b'\n' || b == b'\r' {
-                    let l = String::from_utf8_lossy(&line).trim_end().to_string();
+                    let l = strip_ansi(&String::from_utf8_lossy(&line)).trim_end().to_string();
                     line.clear();
                     if !l.trim().is_empty() {
                         last = l.clone();
@@ -484,7 +699,10 @@ fn main() -> iced::Result {
             for a in &f.flatpaks {
                 println!("{} ({}) {}", a.name, a.id, a.version);
             }
-            for e in [&f.pacman_error, &f.flatpak_error].into_iter().flatten() {
+            if let Some(t) = f.tern_update() {
+                println!("tern {} -> {} ({} changes)", t.installed, t.latest, t.commits.len());
+            }
+            for e in [&f.pacman_error, &f.flatpak_error, &f.tern_error].into_iter().flatten() {
                 eprintln!("{e}");
             }
             println!("{}", if f.count() == 0 { "Up to date".to_string() } else { daemon::message(&f).0 });
@@ -492,7 +710,7 @@ fn main() -> iced::Result {
             return Ok(());
         }
         Some("-h" | "--help" | "help") => {
-            println!("tern-update          the app\ntern-update settings the app, at its settings\ntern-update daemon   check every few hours and notify\ntern-update check    check now and print what's found");
+            println!("tern-update          the app\ntern-update settings the app, at its settings\ntern-update changes  the app, at what's new in Tern\ntern-update daemon   check every few hours and notify\ntern-update check    check now and print what's found");
             return Ok(());
         }
         _ => {}
@@ -513,4 +731,27 @@ fn main() -> iced::Result {
             ..Default::default()
         })
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn done_messages() {
+        assert_eq!(done_message(&[Step::Pacman, Step::Flatpak]), "System packages and apps are updated");
+        assert_eq!(done_message(&[Step::Flatpak]), "Apps are updated");
+        assert_eq!(done_message(&[Step::Tern]), "Tern is updated");
+        assert_eq!(done_message(&[Step::Pacman, Step::Flatpak, Step::Tern]), "System packages, apps and Tern are updated");
+    }
+
+    #[test]
+    fn colours_come_out() {
+        assert_eq!(strip_ansi("\x1b[1;33m::\x1b[0m Building"), ":: Building");
+    }
+
+    #[test]
+    fn checkout_paths_are_quoted() {
+        assert_eq!(shell_quote_command("/home/a b/tern/bin/tern pull"), "'/home/a b/tern/bin/tern' pull");
+    }
 }

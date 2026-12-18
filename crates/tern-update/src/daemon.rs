@@ -53,10 +53,20 @@ pub fn message(found: &Found) -> (String, String) {
     let n = found.count();
     let title = if n == 1 { "1 update".to_string() } else { format!("{n} updates") };
     let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
-    let mut body = match (found.packages.len(), found.flatpaks.len()) {
-        (p, 0) => plural(p, "system package", "system packages"),
-        (0, f) => plural(f, "app", "apps"),
-        (p, f) => format!("{} and {}", plural(p, "system package", "system packages"), plural(f, "app", "apps")),
+    let mut parts = vec![];
+    if !found.packages.is_empty() {
+        parts.push(plural(found.packages.len(), "system package", "system packages"));
+    }
+    if !found.flatpaks.is_empty() {
+        parts.push(plural(found.flatpaks.len(), "app", "apps"));
+    }
+    if let Some(t) = found.tern_update() {
+        parts.push(format!("Tern ({})", plural(t.commits.len(), "change", "changes")));
+    }
+    let mut body = match parts.len() {
+        0 => String::new(),
+        1 => parts[0].clone(),
+        n => format!("{} and {}", parts[..n - 1].join(", "), parts[n - 1]),
     };
     if !found.needs_restart().is_empty() {
         body += ". Some need a restart afterwards";
@@ -85,5 +95,8 @@ mod tests {
         assert_eq!(message(&f), ("3 updates".into(), "2 system packages and 1 app. Some need a restart afterwards".into()));
         let one = Found { packages: vec![p("vim")], ..Default::default() };
         assert_eq!(message(&one), ("1 update".into(), "1 system package".into()));
+        let tern = crate::updates::Tern { commits: vec![Default::default(); 3], ..Default::default() };
+        let both = Found { packages: vec![p("vim")], tern: Some(tern), ..Default::default() };
+        assert_eq!(message(&both), ("2 updates".into(), "1 system package and Tern (3 changes)".into()));
     }
 }
