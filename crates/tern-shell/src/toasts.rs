@@ -11,6 +11,9 @@ use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerSh
 use crate::config::{NotifyPosition, OsdPosition};
 use crate::notegroups::{NoteGroup, app_key, group_notes};
 use crate::notify::{self, Icon, Note, Reason};
+
+/// An action key on Tern's own notifications: open the path after it.
+pub(crate) const OPEN: &str = "tern-open:";
 use crate::{Message, Shell, text, theme};
 
 pub const TOAST_W: u32 = 380;
@@ -198,6 +201,13 @@ impl Shell {
 
     /// Tell the app an action was chosen.
     pub(crate) fn invoke(&mut self, id: u32, key: String) -> Task<Message> {
+        // Tern's own, to open a file or folder
+        if let Some(path) = key.strip_prefix(OPEN) {
+            crate::spawn(&["xdg-open", path]);
+            self.notes.retain(|n| n.id != id);
+            self.fix_notes_group();
+            return self.drop_toast(id, None);
+        }
         let resident = self.toasts.iter().find(|t| t.note.id == id).is_some_and(|t| t.note.resident)
             || self.notes.iter().find(|n| n.id == id).is_some_and(|n| n.resident);
         let tell = match &self.notify_bus {

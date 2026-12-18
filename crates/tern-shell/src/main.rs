@@ -42,13 +42,14 @@ mod access;
 mod fingerprint;
 mod clipboard;
 mod drives;
+mod record;
 mod screenshot;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iced::widget::{Space, Text, button, column, container, image, mouse_area, pick_list, responsive, row, sensor, scrollable, slider, stack, svg, text_input, toggler, tooltip};
+use iced::widget::{Space, Text, button, checkbox, column, container, image, mouse_area, pick_list, responsive, row, sensor, scrollable, slider, stack, svg, text_input, toggler, tooltip};
 use iced::{Alignment, Border, Color, Element, Event, Length, Point, Subscription, Task, keyboard, window};
 use iced_layershell::build_pattern::daemon;
 use iced_layershell::reexport::{Anchor, KeyboardInteractivity, Layer, NewLayerShellSettings, OutputOption};
@@ -542,6 +543,9 @@ struct Shell {
     clip_menu: Option<window::Id>,
     /// The latest screenshots, and the bar's screenshot menu.
     shots: Vec<screenshot::Shot>,
+    /// The screen recording under way, and whether one is starting.
+    recording: Option<record::Recording>,
+    record_starting: bool,
     shot_menu: Option<window::Id>,
     /// Removable drives plugged in now, and the bar's menu of them.
     drives: Vec<drives::Volume>,
@@ -1363,6 +1367,13 @@ enum Message {
     /// A mount, unmount or removal finished: what it was done to, and how it went.
     DriveDone(String, Result<(), String>),
     Screenshot(screenshot::Kind),
+    Record(screenshot::Kind),
+    RecordStarted(Result<record::Recording, String>),
+    RecordStop,
+    RecordEnded(std::path::PathBuf, Result<(), String>),
+    RecordSound(bool),
+    RecordsFolder,
+    RecordTick,
     ShotsRead(Vec<screenshot::Shot>),
     ShotOpen(std::path::PathBuf),
     ShotsFolder,
@@ -1515,6 +1526,7 @@ impl Shell {
             },
             iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
             iced::time::every(Duration::from_secs(1)).map(|_| Message::ConfigCheck),
+            if self.recording.is_some() { iced::time::every(Duration::from_secs(1)).map(|_| Message::RecordTick) } else { Subscription::none() },
             iced::time::every(sysmon::EVERY).map(|_| Message::SysSample),
             if self.panel_vis.running() || self.panel_bars.moving() {
                 iced::time::every(Duration::from_millis(33)).map(|_| Message::PanelVisFrame)
@@ -2240,6 +2252,66 @@ impl Shell {
                 return Task::batch([close, close_overview, Task::perform(screenshot::take(kind, Duration::from_millis(delay)), |_| Message::Noop)]);
             }
             Message::ShotsRead(shots) => self.shots = shots,
+            Message::Record(kind) => {
+                if self.recording.is_some() {
+                    return self.update(Message::RecordStop);
+                }
+                if self.record_starting {
+                    return Task::none();
+                }
+                self.record_starting = true;
+                // the overview and menus get out of the way first, as for a screenshot
+                let delay = if self.switcher.is_some() { self.config.switcher_anim_ms as u64 + 150 } else { 250 };
+                let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                let close = self.close_menus();
+                let sound = self.config.record_sound;
+                return Task::batch([close, close_overview, Task::perform(record::start(kind, sound, Duration::from_millis(delay)), Message::RecordStarted)]);
+            }
+            Message::RecordStarted(r) => {
+                self.record_starting = false;
+                match r {
+                    Ok(r) => {
+                        self.recording = Some(r.clone());
+                        return Task::perform(record::ended(r), |(file, result)| Message::RecordEnded(file, result));
+                    }
+                    Err(e) if e.is_empty() => {}
+                    Err(e) => return self.tern_toast("Couldn't record the screen", e, icons::of(self.config.icons).camera),
+                }
+            }
+            Message::RecordStop => {
+                if let Some(r) = &self.recording {
+                    record::stop(r);
+                }
+                return self.close_menus();
+            }
+            Message::RecordEnded(file, result) => {
+                if self.recording.as_ref().is_some_and(|r| r.file == file) {
+                    self.recording = None;
+                }
+                let glyph = icons::of(self.config.icons).camera;
+                return match result {
+                    Ok(()) => {
+                        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let mut n = notify::Note::tern("Screen recording saved", name, glyph);
+                        let dir = file.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                        n.actions = vec![(format!("{}{}", toasts::OPEN, file.to_string_lossy()), "Play".into()), (format!("{}{dir}", toasts::OPEN), "Show in folder".into())];
+                        self.push_note(n)
+                    }
+                    Err(e) => self.tern_toast("The screen recording stopped", e, glyph),
+                };
+            }
+            Message::RecordSound(on) => {
+                self.config.record_sound = on;
+                self.config.save();
+            }
+            Message::RecordsFolder => {
+                let dir = record::folder();
+                let _ = std::fs::create_dir_all(&dir);
+                spawn(&["xdg-open", &dir.to_string_lossy()]);
+                let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
+                return Task::batch([close_overview, self.close_menus()]);
+            }
+            Message::RecordTick => {}
             Message::ShotOpen(path) => {
                 spawn(&["xdg-open", &path.to_string_lossy()]);
                 let close_overview = if self.switcher.is_some() { self.update(Message::SwitcherClose) } else { Task::none() };
@@ -3262,6 +3334,8 @@ impl Shell {
             Message::Ipc(ipc::Command::CalendarToggle) => return self.update(Message::ToggleCalendar),
             Message::Ipc(ipc::Command::ClipboardToggle) => return self.update(Message::ToggleClipMenu),
             Message::Ipc(ipc::Command::ScreenshotToggle) => return self.update(Message::ToggleShotMenu),
+            Message::Ipc(ipc::Command::Record(kind)) => return self.update(Message::Record(kind)),
+            Message::Ipc(ipc::Command::RecordStop) => return self.update(Message::RecordStop),
             Message::Ipc(ipc::Command::CalendarOpen) if self.calendar_menu.is_none() => return self.update(Message::ToggleCalendar),
             Message::Ipc(ipc::Command::CalendarClose) => return self.update(Message::CloseCalendar),
             Message::Ipc(ipc::Command::SessionToggle) => return self.update(Message::ToggleSession),
@@ -4353,7 +4427,11 @@ impl Shell {
                 }),
                 BarItem::Power if it.show => Some(status(icon(glyphs.power, theme::accent()), None, Message::ToggleSession)),
                 BarItem::Tray if it.show => self.tray_icons(is),
-                BarItem::Screenshot if it.show => Some(status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu)),
+                BarItem::Screenshot if it.show || self.recording.is_some() => Some(match &self.recording {
+                    // recording: a red dot and the time, click to stop
+                    Some(r) => status(recording_dot(), Some(text(record::elapsed(r.started)).font(theme::mono()).size(ts).color(theme::error())), Message::RecordStop),
+                    None => status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu),
+                }),
                 BarItem::Clipboard if it.show => Some(status(icon(glyphs.clipboard, theme::accent()), None, Message::ToggleClipMenu)),
                 BarItem::Keyboard if it.show => Some(status(icon(glyphs.keyboard, theme::accent()), None, Message::ToggleKeyboard)),
                 // only while a drive is plugged in
@@ -5658,7 +5736,7 @@ impl Shell {
             n => format!("{n} items"),
         };
         let toggles2 = row![
-            tile(glyphs.camera, "Screenshot", "Screen, window, area".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
+            tile(glyphs.camera, "Screenshot", "Pictures and recordings".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
             tile(glyphs.clipboard, "Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard),
         ]
         .spacing(8);
@@ -6575,21 +6653,19 @@ impl Shell {
     /// Screen, Window and Area buttons, then the latest screenshots (click one to open it).
     fn shot_panel(&self, compact: bool) -> Element<'_, Message> {
         let glyphs = icons::of(self.config.icons);
-        let kind_btn = |k: screenshot::Kind| -> Element<'_, Message> {
+        let kind_btn = |k: screenshot::Kind, video: bool| -> Element<'_, Message> {
             let label = text(k.label()).size(theme::SIZE).color(theme::text());
+            let glyph: Element<'_, Message> =
+                if video { recording_ring() } else { svg(svg::Handle::from_memory(glyphs.camera)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }).into() };
             let inner: Element<'_, Message> = if compact {
                 container(label).center_x(Length::Fill).into()
             } else {
-                column![svg(svg::Handle::from_memory(glyphs.camera)).width(20).height(20).style(|_, _| svg::Style { color: Some(theme::accent()) }), label]
-                    .spacing(6)
-                    .align_x(Alignment::Center)
-                    .width(Length::Fill)
-                    .into()
+                column![glyph, label].spacing(6).align_x(Alignment::Center).width(Length::Fill).into()
             };
             button(inner)
                 .width(Length::Fill)
                 .padding(if compact { [7, 6] } else { [12, 6] })
-                .on_press(Message::Screenshot(k))
+                .on_press(if video { Message::Record(k) } else { Message::Screenshot(k) })
                 .style(|_, st| button::Style {
                     background: Some(if matches!(st, button::Status::Hovered) { theme::surface2() } else { theme::surface() }.into()),
                     border: Border { color: theme::line(), width: 1.0, radius: 8.0.into() },
@@ -6597,7 +6673,7 @@ impl Shell {
                 })
                 .into()
         };
-        let kinds = row![kind_btn(screenshot::Kind::Screen), kind_btn(screenshot::Kind::Window), kind_btn(screenshot::Kind::Area)].spacing(8);
+        let kinds = row![kind_btn(screenshot::Kind::Screen, false), kind_btn(screenshot::Kind::Window, false), kind_btn(screenshot::Kind::Area, false)].spacing(8);
         let mut body = column![kinds].spacing(10);
         if !self.shots.is_empty() {
             let mut thumbs = row![].spacing(8);
@@ -6631,6 +6707,54 @@ impl Shell {
                     border: Border { radius: 6.0.into(), ..Default::default() },
                     ..Default::default()
                 }),
+            ]
+            .align_y(Alignment::Center),
+        );
+        // screen recording: Screen, Window and Area, or the one going and Stop
+        let small = theme::SIZE - 2.0;
+        let link = |label: &'static str, msg: Message| {
+            button(text(label).size(small).color(theme::accent())).padding([2, 6]).on_press(msg).style(|_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
+                border: Border { radius: 6.0.into(), ..Default::default() },
+                ..Default::default()
+            })
+        };
+        body = body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())));
+        body = body.push(text("RECORD").font(theme::mono()).size(small).color(theme::dim()));
+        match &self.recording {
+            Some(r) => {
+                body = body.push(
+                    row![
+                        recording_dot(),
+                        text(format!("Recording  {}", record::elapsed(r.started))).font(theme::mono()).size(theme::SIZE).color(theme::text()).width(Length::Fill),
+                        button(text("Stop").size(theme::SIZE).color(theme::panel())).padding([6, 16]).on_press(Message::RecordStop).style(|_, st| button::Style {
+                            background: Some(if matches!(st, button::Status::Hovered) { theme::error().scale_alpha(0.85) } else { theme::error() }.into()),
+                            border: Border { radius: 8.0.into(), ..Default::default() },
+                            ..Default::default()
+                        }),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+            None => {
+                body = body.push(row![kind_btn(screenshot::Kind::Screen, true), kind_btn(screenshot::Kind::Window, true), kind_btn(screenshot::Kind::Area, true)].spacing(8));
+            }
+        }
+        let sound = self.config.record_sound;
+        body = body.push(
+            row![
+                checkbox(sound).label("Record sound").on_toggle(Message::RecordSound).size(16).text_size(small).style(|_, st| {
+                    let on = matches!(st, checkbox::Status::Active { is_checked: true } | checkbox::Status::Hovered { is_checked: true });
+                    checkbox::Style {
+                        background: if on { theme::accent() } else { theme::surface() }.into(),
+                        icon_color: theme::panel(),
+                        border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 4.0.into() },
+                        text_color: Some(theme::dim()),
+                    }
+                }),
+                Space::new().width(Length::Fill),
+                link("Open folder", Message::RecordsFolder),
             ]
             .align_y(Alignment::Center),
         );
@@ -7359,7 +7483,30 @@ fn truncate_middle(s: &str, max: usize) -> String {
 /// The program runs in its own systemd scope (`app-tern-<name>-<n>.scope`), so it is not in
 /// tern-shell.service's cgroup and survives `systemctl --user restart tern-shell`. Without
 /// systemd-run it falls back to a plain child process.
-fn spawn(argv: &[&str]) {
+/// A red dot: recording.
+fn recording_dot<'a>() -> Element<'a, Message> {
+    container(Space::new().width(10).height(10)).padding(0).style(|_| container::Style {
+        background: Some(theme::error().into()),
+        border: Border { radius: 5.0.into(), ..Default::default() },
+        ..Default::default()
+    })
+    .center_y(Length::Shrink)
+    .into()
+}
+
+/// A red dot in a ring: record.
+fn recording_ring<'a>() -> Element<'a, Message> {
+    container(container(Space::new().width(10).height(10)).style(|_| container::Style {
+        background: Some(theme::error().into()),
+        border: Border { radius: 5.0.into(), ..Default::default() },
+        ..Default::default()
+    }))
+    .padding(3)
+    .style(|_| container::Style { border: Border { color: theme::error(), width: 2.0, radius: 10.0.into() }, ..Default::default() })
+    .into()
+}
+
+pub(crate) fn spawn(argv: &[&str]) {
     use std::os::unix::process::CommandExt;
     use std::sync::atomic::{AtomicU32, Ordering};
     static COUNT: AtomicU32 = AtomicU32::new(0);

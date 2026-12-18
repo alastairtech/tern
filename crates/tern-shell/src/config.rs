@@ -587,6 +587,8 @@ pub struct Config {
     /// (seconds, when the app doesn't say), how many at once, do not disturb, keeping them in
     /// the side panel, and apps whose notifications don't pop up.
     pub notify_position: NotifyPosition,
+    /// Screen recordings take in the sound from the speakers.
+    pub record_sound: bool,
     pub notify_seconds: u32,
     pub notify_max: u32,
     pub notify_dnd: bool,
@@ -705,6 +707,7 @@ impl Default for Config {
             panel_gpu: String::new(),
             panel_net: String::new(),
             notify_position: NotifyPosition::TopRight,
+            record_sound: false,
             notify_seconds: 6,
             notify_max: 4,
             notify_dnd: false,

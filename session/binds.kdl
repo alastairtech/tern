@@ -178,6 +178,9 @@ binds {
     Print { screenshot; }
     Ctrl+Print { screenshot-screen; }
     Alt+Print { screenshot-window; }
+    // === Screen recording (again to stop) ===
+    Ctrl+Alt+Shift+R hotkey-overlay-title="Record the screen (again to stop)" { spawn "tern-shell" "msg" "record" "screen"; }
+    Shift+Print hotkey-overlay-title="Record an area (again to stop)" { spawn "tern-shell" "msg" "record" "area"; }
     // === System Controls ===
     Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }
     Mod+Shift+P { power-off-monitors; }

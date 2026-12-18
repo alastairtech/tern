@@ -25,8 +25,10 @@ else. Tern adds the rest of a desktop around it:
   sound devices and per-app volume, battery details, the calendar, and the power menu. A USB drive or SD card
   mounts when you plug it in (not while the screen is locked) and shows in the bar until you safely remove it. Apps that put an icon in
   the tray (chat apps, Steam, Nextcloud, VPN clients) show up there too; right-click one for its menu.
-- **Screenshots and clipboard history**, in the bar and the overview's side panel: take a screenshot of the
-  screen, a window or an area, see your latest ones, and copy anything you copied earlier again (`Super+V`).
+- **Screenshots, screen recording and clipboard history**, in the bar and the overview's side panel: take a
+  screenshot of the screen, a window or an area, see your latest ones, record any of them to a video (with
+  the computer's sound if you like; the bar shows how long, click to stop), and copy anything you copied
+  earlier again (`Super+V`).
   The clipboard history stays in memory and skips passwords copied from password managers.
 - **Privacy**: when a sandboxed (Flatpak) app wants the camera, your location or a screenshot, Tern asks you
   first. Click Allow, or just touch your fingerprint reader. Settings → Privacy lists what each app can use, by
@@ -141,6 +143,7 @@ cd tern
 | `Super+,` | Tern Settings |
 | `Super+V` | Clipboard history |
 | `Print` | Screenshot (pick an area; `Ctrl+Print` the screen, `Alt+Print` a window) |
+| `Ctrl+Alt+Shift+R` | Record the screen; again to stop (`Shift+Print` an area) |
 | `Super+T` | Terminal |
 | `Super+Q` | Close the window |
 | `Super+Alt+L` | Lock the screen |

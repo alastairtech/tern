@@ -1033,7 +1033,7 @@ want=(
     pactl:pipewire-pulse wpctl:wireplumber nmcli:networkmanager nm-connection-editor:network-manager-applet
     bluetoothctl:bluez-utils /usr/lib/bluetooth/bluetoothd:bluez upower:upower playerctl:playerctl
     fd:fd notify-send:libnotify xdg-open:xdg-utils curl:curl alacritty:alacritty flatpak:flatpak
-    udisksctl:udisks2 wlsunset:wlsunset checkupdates:pacman-contrib
+    udisksctl:udisks2 wlsunset:wlsunset checkupdates:pacman-contrib wf-recorder:wf-recorder slurp:slurp
 )
 # The COSMIC apps: System76's file manager, editor, terminal and so on, which suit Tern well.
 # Only the apps: not the COSMIC desktop (its panel, compositor or session), and not
