@@ -45,6 +45,8 @@ pub enum Msg {
     IntervalText(String),
     NextPicture,
     Shuffle(bool),
+    Transition(wallpaper::Transition),
+    TransitionMs(u32),
     Blur(f32),
     Dim(f32),
     /// A slider was let go: save.
@@ -277,6 +279,8 @@ impl Wall {
             }
             Msg::NextPicture => self.cfg.desktop.slide_offset = self.cfg.desktop.slide_offset.wrapping_add(1),
             Msg::Shuffle(b) => self.cfg.desktop.shuffle = b,
+            Msg::Transition(t) => self.cfg.desktop.transition = t,
+            Msg::TransitionMs(ms) => self.cfg.desktop.transition_ms = ms,
             Msg::Blur(v) => {
                 match self.tab {
                     Target::Desktop => self.cfg.desktop.blur = v.round() as u32,
@@ -583,7 +587,21 @@ impl Wall {
                                     ui::action("Next picture", Some(Message::Wall(Msg::NextPicture))),
                                 ))
                                 .push(ui::divider())
-                                .push(ui::toggle_row("Shuffle", "Random order rather than by name", d.shuffle, |b| Message::Wall(Msg::Shuffle(b))));
+                                .push(ui::toggle_row("Shuffle", "Random order rather than by name", d.shuffle, |b| Message::Wall(Msg::Shuffle(b))))
+                                .push(ui::divider())
+                                .push(ui::choice(
+                                    "Transition",
+                                    &format!("{}. Try it with Next picture", d.transition.about()),
+                                    wallpaper::Transition::ALL.into_iter().map(|t| (t.name(), d.transition == t, Message::Wall(Msg::Transition(t)))).collect(),
+                                ));
+                            if d.transition != wallpaper::Transition::None {
+                                let lengths = [(500, "Quick"), (1000, "Normal"), (2000, "Slow"), (4000, "Very slow")];
+                                opts = opts.push(ui::divider()).push(ui::choice(
+                                    "Transition length",
+                                    &format!("{:.1} seconds", d.transition_ms as f32 / 1000.0),
+                                    lengths.into_iter().map(|(ms, n)| (n, d.transition_ms == ms, Message::Wall(Msg::TransitionMs(ms)))).collect(),
+                                ));
+                            }
                         }
                         body = body.push(ui::card(opts));
                         body = body.push(ui::section("EFFECTS")).push(self.effects(d.blur, d.dim));

@@ -158,6 +158,7 @@ pub const SETTINGS: &[Setting] = &[
     // Wallpaper
     s("wallpaper", "Desktop", "Desktop background", "wallpaper picture image"),
     s("wallpaper", "Desktop", "Slideshow folder", "shuffle change every rotate"),
+    s("wallpaper", "Desktop", "Slideshow transition", "crossfade fade slide wipe blinds split animation effect"),
     s("wallpaper", "Effects", "Blur", "wallpaper"),
     s("wallpaper", "Effects", "Dim", "darken wallpaper"),
     s("wallpaper", "Lock screen", "Lock screen background", "wallpaper picture"),

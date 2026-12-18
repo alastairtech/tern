@@ -78,6 +78,7 @@ pub struct Screen {
     pub label: String,
     pub size: (f32, f32),
     pub pos: (i32, i32),
+    pub scale: f32,
 }
 
 impl Screen {
@@ -95,7 +96,13 @@ impl Screen {
             o.name.clone()
         };
         let l = o.logical.as_ref();
-        Screen { name: o.name.clone(), label, size: l.map_or((0.0, 0.0), |l| (l.width as f32, l.height as f32)), pos: l.map_or((0, 0), |l| (l.x, l.y)) }
+        Screen {
+            name: o.name.clone(),
+            label,
+            size: l.map_or((0.0, 0.0), |l| (l.width as f32, l.height as f32)),
+            pos: l.map_or((0, 0), |l| (l.x, l.y)),
+            scale: l.map_or(1.0, |l| l.scale as f32),
+        }
     }
 }
 
@@ -162,7 +169,14 @@ struct Logical {
     y: i32,
     width: u32,
     height: u32,
+    #[serde(default = "one")]
+    scale: f64,
 }
+
+fn one() -> f64 {
+    1.0
+}
+
 
 /// Send one request (JSON) and read the one-line answer.
 async fn send(req: &str) -> Option<serde_json::Value> {
@@ -312,7 +326,7 @@ mod tests {
     use super::*;
 
     fn screen(name: &str, pos: (i32, i32), size: (f32, f32)) -> Screen {
-        Screen { name: name.into(), label: String::new(), size, pos }
+        Screen { name: name.into(), label: String::new(), size, pos, scale: 1.0 }
     }
 
     #[test]

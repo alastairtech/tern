@@ -27,6 +27,7 @@ mod idle;
 mod locker;
 mod network;
 mod niri;
+mod wall_tiles;
 mod power;
 mod ipc;
 mod pane;
@@ -885,8 +886,9 @@ fn which(prog: &str) -> bool {
 /// The desktop wallpaper, for behind the overview.
 #[derive(Debug, Clone)]
 pub enum SwitcherBg {
-    /// The picture, its size in pixels, how it's fitted, the colour around it and the desktop's dim.
-    Image { handle: image::Handle, size: (u32, u32), fit: tern_common::wallpaper::Fit, colour: Color, dim: f32 },
+    /// The picture laid out for each screen (see wall_tiles), the colour around it and the
+    /// desktop's dim.
+    Image { screens: std::sync::Arc<Vec<wall_tiles::ScreenPicture>>, colour: Color, dim: f32 },
     Colour(Color),
     Gradient(iced::Gradient),
 }
@@ -1055,12 +1057,16 @@ fn match_placed(list: &[Window], placed: Vec<niri::Placed>) -> HashMap<u32, niri
     out
 }
 
-/// What the overview's wallpaper picture was made from: the file (and when it last changed), so
-/// an unchanged wallpaper keeps its decoded picture.
+/// What the overview's wallpaper pictures were made from: the file (and when it last changed),
+/// how it's fitted and on what colour, and the screens, so an unchanged wallpaper keeps them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BgKey {
     path: std::path::PathBuf,
     modified: Option<std::time::SystemTime>,
+    fit: tern_common::wallpaper::Fit,
+    colour: String,
+    /// Each screen's logical size and scale.
+    screens: Vec<((f32, f32), f32)>,
 }
 
 /// The overview's wallpaper, worked out ahead of time so the overview shows it on its first frame.
@@ -1072,10 +1078,11 @@ pub struct BgReady {
     due: Option<std::time::SystemTime>,
 }
 
-/// Work out the desktop's wallpaper as the desktop draws it (blurred if it is), decoded so it
-/// draws at once. Slow the first time a blur is made and when the picture is decoded, so run off
-/// the UI thread. `prev` is the last result: its picture is kept if the file is the same.
-fn switcher_bg(prev: Option<(BgKey, image::Handle)>) -> BgReady {
+/// Work out the desktop's wallpaper as the desktop draws it (blurred if it is), laid out for
+/// each screen so it draws at once (wall_tiles). Slow when the picture or the screens change
+/// (a blur made, the file decoded and scaled), so run off the UI thread. `prev` is the last
+/// result: kept when nothing it was made from has changed.
+fn switcher_bg(prev: Option<(BgKey, SwitcherBg)>) -> BgReady {
     use tern_common::wallpaper::{self, Source};
     let d = wallpaper::Wallpaper::load().desktop;
     let due = (d.source == Source::Slideshow).then(|| wallpaper::next_change(&d, std::time::SystemTime::now()));
@@ -1096,88 +1103,22 @@ fn switcher_bg(prev: Option<(BgKey, image::Handle)>) -> BgReady {
             Source::Image | Source::Slideshow => {
                 let p = wallpaper::desktop_image(&d)?;
                 let p = wallpaper::blurred(&p, d.blur).unwrap_or(p);
-                let k = BgKey { modified: std::fs::metadata(&p).and_then(|m| m.modified()).ok(), path: p };
-                let size = wallpaper::size_of(&k.path).filter(|(w, h)| *w > 0 && *h > 0)?;
-                let handle = match prev {
-                    Some((pk, h)) if pk == k => h,
-                    // decoded here rather than by the renderer, which would read the file again
-                    // each time the overview opens
-                    _ => {
-                        let (w, h, px) = wallpaper::decode_rgba(&k.path)?;
-                        image::Handle::from_rgba(w, h, px)
-                    }
-                };
+                let screens = wallpaper::screen_sizes();
+                let k = BgKey { modified: std::fs::metadata(&p).and_then(|m| m.modified()).ok(), path: p, fit: d.fit, colour: d.colour.clone(), screens };
+                if let Some((pk, bg)) = prev.filter(|(pk, _)| *pk == k) {
+                    key = Some(pk);
+                    return Some(bg);
+                }
+                let src = wallpaper::decode(&k.path)?;
+                let c = colour(&d.colour).into_rgba8();
+                let pictures = k.screens.iter().map(|(size, scale)| wall_tiles::ScreenPicture::from(wallpaper::screen_tiles(&src, d.fit, [c[0], c[1], c[2]], *size, *scale))).collect();
                 key = Some(k);
                 let dim = d.dim.min(90) as f32 / 100.0;
-                SwitcherBg::Image { handle, size, fit: d.fit, colour: colour(&d.colour), dim }
+                SwitcherBg::Image { screens: std::sync::Arc::new(pictures), colour: colour(&d.colour), dim }
             }
         })
     })();
     BgReady { bg, key, due }
-}
-
-/// The wallpaper image where the desktop draws it. The switcher's layer stops at UniBar, so the
-/// image is laid out on the whole screen (`area` plus the bar) as tern-wallpaper does it, then
-/// cropped to the part the switcher covers; laying it out in `area` alone would shift it.
-fn switcher_picture<'a>(handle: &image::Handle, (iw, ih): (u32, u32), fit: tern_common::wallpaper::Fit, area: iced::Size, bar: f32, top: bool, opacity: f32) -> Element<'a, Message> {
-    use tern_common::wallpaper::Fit;
-    let (sw, sh) = (area.width, area.height + bar);
-    let off = if top { bar } else { 0.0 };
-    let (fw, fh) = (iw as f32, ih as f32);
-    if fit == Fit::Tile {
-        // tiles start at the screen's top left, so the first row loses what's under a top bar
-        let skip = (off % fh) as u32;
-        let (cols, rows) = ((sw / fw).ceil() as usize, ((area.height + skip as f32) / fh).ceil() as usize);
-        let mut grid = column![];
-        for r in 0..rows.min(64) {
-            let mut line = row![];
-            for _ in 0..cols.min(64) {
-                let mut img = image(handle.clone()).width(fw).opacity(opacity);
-                img = if r == 0 && skip > 0 {
-                    img.crop(iced::Rectangle { x: 0, y: skip, width: iw, height: ih - skip }).height((ih - skip) as f32)
-                } else {
-                    img.height(fh)
-                };
-                line = line.push(img);
-            }
-            grid = grid.push(line);
-        }
-        return container(grid).clip(true).width(Length::Fill).height(Length::Fill).into();
-    }
-    // where the image sits on the screen
-    let (w, h) = match fit {
-        Fit::Fill => {
-            let s = (sw / fw).max(sh / fh);
-            (fw * s, fh * s)
-        }
-        Fit::Fit => {
-            let s = (sw / fw).min(sh / fh);
-            (fw * s, fh * s)
-        }
-        Fit::Stretch => (sw, sh),
-        _ => (fw, fh),
-    };
-    let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
-    // the part of it inside the switcher, in screen and then image coordinates
-    let (x0, x1) = (x.max(0.0), (x + w).min(sw));
-    let (y0, y1) = (y.max(off), (y + h).min(off + area.height));
-    if x1 <= x0 || y1 <= y0 {
-        return Space::new().into();
-    }
-    let (kx, ky) = (fw / w, fh / h);
-    let crop = iced::Rectangle {
-        x: ((x0 - x) * kx).round() as u32,
-        y: ((y0 - y) * ky).round() as u32,
-        width: (((x1 - x0) * kx).round() as u32).max(1),
-        height: (((y1 - y0) * ky).round() as u32).max(1),
-    };
-    let img = image(handle.clone()).crop(crop).content_fit(iced::ContentFit::Fill).width(x1 - x0).height(y1 - y0).opacity(opacity);
-    container(img)
-        .padding(iced::Padding { left: x0, top: y0 - off, right: 0.0, bottom: 0.0 })
-        .clip(true)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }
 
 /// Lucide's "x", drawn in the close button's colour.
@@ -2815,6 +2756,12 @@ impl Shell {
                     self.sw_spaces = snap.workspaces;
                     self.sw_output = snap.output;
                     self.sw_screens = snap.screens;
+                    // a screen the wallpaper isn't laid out for yet: ready for next time
+                    let missing = match self.sw_bg_ready.as_ref().and_then(|r| r.bg.as_ref()) {
+                        Some(SwitcherBg::Image { screens, .. }) => self.sw_screens.iter().any(|sc| !screens.iter().any(|p| p.is_for(sc.size, sc.scale))),
+                        _ => false,
+                    };
+                    let refresh = if missing && self.config.switcher_wallpaper { self.refresh_switcher_bg() } else { Task::none() };
                     if self.sw_main_output.is_none() {
                         self.sw_main_output = snap.focused;
                         self.sw_keep_active_only();
@@ -2823,7 +2770,7 @@ impl Shell {
                         self.sw_placed = true;
                         self.sw_start_anim();
                     }
-                    return self.sw_open_extra();
+                    return Task::batch([self.sw_open_extra(), refresh]);
                 }
             }
             Message::SwDragStart(i) => {
@@ -4229,7 +4176,7 @@ impl Shell {
         }
         self.sw_bg_loading = true;
         let prev = self.sw_bg_ready.as_ref().and_then(|r| match (&r.key, &r.bg) {
-            (Some(k), Some(SwitcherBg::Image { handle, .. })) => Some((k.clone(), handle.clone())),
+            (Some(k), Some(bg @ SwitcherBg::Image { .. })) => Some((k.clone(), bg.clone())),
             _ => None,
         });
         Task::perform(async move { tokio::task::spawn_blocking(move || switcher_bg(prev)).await.unwrap_or(BgReady { bg: None, key: None, due: None }) }, Message::SwitcherBg)
@@ -4703,10 +4650,11 @@ impl Shell {
             .on_press(Message::SwitcherClose);
         let scrim: Element<'_, Message> = match &self.sw_bg {
             None => scrim.into(),
-            Some(SwitcherBg::Image { handle, size, fit, colour, dim }) => {
-                let (handle, size, fit, colour, dim) = (handle.clone(), *size, *fit, *colour, *dim);
+            Some(SwitcherBg::Image { screens, colour, dim }) => {
+                let (screens, colour, dim) = (screens.clone(), *colour, *dim);
                 let top = self.config.bar_position == config::BarPosition::Top;
-                let pic = responsive(move |area| switcher_picture(&handle, size, fit, area, theme::bar_height() as f32, top, p));
+                // a screen it wasn't laid out for (just plugged in): the colour, until it is
+                let pic = responsive(move |area| wall_tiles::under_bar(&screens, area, theme::bar_height() as f32, top, p).unwrap_or_else(|| Space::new().into()));
                 let fill = |c: Color| container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::background(c));
                 stack![fill(fade(colour)), pic, fill(Color { a: dim * p, ..Color::BLACK }), scrim].into()
             }
@@ -7514,7 +7462,7 @@ mod switcher_tests {
     fn two_monitors(mode: config::OverviewMonitors) -> Shell {
         let mut sh = Shell::default();
         sh.config.overview_monitors = mode;
-        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0) };
+        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0), scale: 1.0 };
         sh.sw_screens = vec![screen("eDP-1", 0), screen("DP-2", 1920)];
         sh.sw_spaces = vec![niri::Workspace { output: "eDP-1".into(), ..ws(1, 1, None, false) }, niri::Workspace { output: "DP-2".into(), ..ws(2, 1, None, false) }];
         let w = |id: u32| Window { id, title: String::new(), app_id: "app".into(), activated: false };
@@ -7555,7 +7503,7 @@ mod switcher_tests {
     fn each_monitor_has_its_own_workspaces() {
         let mut sh = Shell::default();
         let on = |o: &str, w: niri::Workspace| niri::Workspace { output: o.into(), ..w };
-        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0) };
+        let screen = |name: &str, x: i32| niri::Screen { name: name.into(), label: name.into(), size: (1920.0, 1080.0), pos: (x, 0), scale: 1.0 };
         sh.sw_screens = vec![screen("eDP-1", 0), screen("DP-2", 1920)];
         sh.sw_spaces = vec![
             on("eDP-1", ws(1, 1, None, false)),

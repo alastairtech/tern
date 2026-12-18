@@ -1,6 +1,7 @@
 //! Wallpaper settings (~/.config/tern/wallpaper.toml), written by tern-settings and read by
 //! tern-wallpaper (the desktop) and tern-lock (the lock screen); plus the image work they share:
-//! slideshow picks, blurred copies and thumbnails, cached in ~/.cache/tern.
+//! slideshow picks, blurred copies and thumbnails, cached in ~/.cache/tern, and the picture laid
+//! out for each screen in tiles that draw at once (tern-wallpaper and the overview).
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,75 @@ impl Fit {
     }
 }
 
+/// How a slideshow moves from one picture to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transition {
+    /// At once.
+    None,
+    /// The new picture fades in over the old.
+    Crossfade,
+    /// The old fades to black, the new up from it.
+    FadeBlack,
+    /// The new pushes the old off to the left.
+    Slide,
+    /// The new slides in from the right over the old.
+    Cover,
+    /// The new is uncovered from left to right.
+    Wipe,
+    /// The new is uncovered in bands, like opening blinds.
+    Blinds,
+    /// The new opens out from the middle.
+    Split,
+    /// A different one of the others each time.
+    Random,
+}
+
+impl Transition {
+    pub const ALL: [Transition; 9] = [
+        Transition::None,
+        Transition::Crossfade,
+        Transition::FadeBlack,
+        Transition::Slide,
+        Transition::Cover,
+        Transition::Wipe,
+        Transition::Blinds,
+        Transition::Split,
+        Transition::Random,
+    ];
+    /// The ones Random picks from.
+    pub const EFFECTS: [Transition; 7] =
+        [Transition::Crossfade, Transition::FadeBlack, Transition::Slide, Transition::Cover, Transition::Wipe, Transition::Blinds, Transition::Split];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Transition::None => "None",
+            Transition::Crossfade => "Crossfade",
+            Transition::FadeBlack => "Fade through black",
+            Transition::Slide => "Slide",
+            Transition::Cover => "Slide over",
+            Transition::Wipe => "Wipe",
+            Transition::Blinds => "Blinds",
+            Transition::Split => "Split",
+            Transition::Random => "Random",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Transition::None => "The next picture shows at once",
+            Transition::Crossfade => "The next picture fades in over the last",
+            Transition::FadeBlack => "The last picture fades to black, and the next fades up from it",
+            Transition::Slide => "The next picture pushes the last off to the left",
+            Transition::Cover => "The next picture slides in from the right over the last",
+            Transition::Wipe => "The next picture is uncovered from left to right",
+            Transition::Blinds => "The next picture is uncovered in bands, like opening blinds",
+            Transition::Split => "The next picture opens out from the middle",
+            Transition::Random => "A different one of these each time",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Desktop {
@@ -65,6 +135,9 @@ pub struct Desktop {
     pub shuffle: bool,
     /// How many times "Next picture" was pressed: moves the slideshow on without waiting.
     pub slide_offset: u64,
+    /// Slideshow: how it moves to the next picture, and how long that takes in ms.
+    pub transition: Transition,
+    pub transition_ms: u32,
     /// Blur radius in px at 1920 wide (0 = sharp), and darkening in percent.
     pub blur: u32,
     pub dim: u32,
@@ -84,6 +157,8 @@ impl Default for Desktop {
             interval_min: 30,
             shuffle: true,
             slide_offset: 0,
+            transition: Transition::Crossfade,
+            transition_ms: 1000,
             blur: 0,
             dim: 0,
         }
@@ -301,11 +376,105 @@ pub fn thumbnail(src: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
-/// An image decoded to RGBA: width, height and pixels. Slow for big images: call off the UI thread.
-pub fn decode_rgba(src: &Path) -> Option<(u32, u32, Vec<u8>)> {
+/// An image decoded, for laying out with `screen_tiles`. Slow for big images: off the UI thread.
+pub fn decode(src: &Path) -> Option<RgbaImage> {
     let img = image::open(src).ok()?.into_rgba8();
-    let (w, h) = img.dimensions();
-    (w > 0 && h > 0).then(|| (w, h, img.into_raw()))
+    (img.width() > 0 && img.height() > 0).then_some(img)
+}
+
+pub use image::RgbaImage;
+
+/// A tile's side in pixels: 512 × 512 × 4 bytes is 1 MB. iced uploads an image under 2 MB in
+/// the frame that first draws it, and a bigger one on a thread, drawing nothing until it's there.
+pub const TILE: u32 = 512;
+
+/// A picture laid out on one screen as the desktop shows it, cut into tiles.
+#[derive(Debug, Clone)]
+pub struct Tiles {
+    /// The screen's size in logical pixels, and its scale.
+    pub logical: (f32, f32),
+    pub scale: f32,
+    /// Its size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Rows of tiles, top to bottom: each tile's width, height and RGBA pixels.
+    pub rows: Vec<Vec<(u32, u32, Vec<u8>)>>,
+}
+
+/// `src` laid out by `fit` on `colour`, on a screen of `logical` size and `scale`, in tiles.
+/// Off the UI thread: scaling a big picture takes a moment.
+pub fn screen_tiles(src: &RgbaImage, fit: Fit, colour: [u8; 3], logical: (f32, f32), scale: f32) -> Tiles {
+    let (pw, ph) = (((logical.0 * scale).round() as u32).max(1), ((logical.1 * scale).round() as u32).max(1));
+    let screen = lay_out(src, fit, colour, pw, ph, scale);
+    let mut rows = Vec::new();
+    for y in (0..ph).step_by(TILE as usize) {
+        let mut line = Vec::new();
+        for x in (0..pw).step_by(TILE as usize) {
+            let (w, h) = (TILE.min(pw - x), TILE.min(ph - y));
+            line.push((w, h, image::imageops::crop_imm(&screen, x, y, w, h).to_image().into_raw()));
+        }
+        rows.push(line);
+    }
+    Tiles { logical, scale, width: pw, height: ph, rows }
+}
+
+/// The whole screen's picture, `pw` × `ph` pixels, as the desktop lays it out.
+pub fn lay_out(src: &RgbaImage, fit: Fit, colour: [u8; 3], pw: u32, ph: u32, scale: f32) -> RgbaImage {
+    use image::imageops::{self, FilterType};
+    let (iw, ih) = (src.width().max(1) as f32, src.height().max(1) as f32);
+    let (fw, fh) = (pw as f32, ph as f32);
+    let mut screen = RgbaImage::from_pixel(pw, ph, image::Rgba([colour[0], colour[1], colour[2], 255]));
+    let resize = |img: &RgbaImage, w: f32, h: f32| imageops::resize(img, (w.round() as u32).max(1), (h.round() as u32).max(1), FilterType::Triangle);
+    // centred on the screen (cropped by it if bigger)
+    let centred = |screen: &mut RgbaImage, img: &RgbaImage| {
+        let (x, y) = ((pw as i64 - img.width() as i64) / 2, (ph as i64 - img.height() as i64) / 2);
+        imageops::overlay(screen, img, x, y);
+    };
+    match fit {
+        Fit::Fill => {
+            // only the part that shows is scaled, straight to the screen's size
+            let s = (fw / iw).max(fh / ih);
+            let (cw, ch) = ((fw / s).min(iw), (fh / s).min(ih));
+            let (cx, cy) = (((iw - cw) / 2.0) as u32, ((ih - ch) / 2.0) as u32);
+            let part = imageops::crop_imm(src, cx, cy, (cw as u32).max(1), (ch as u32).max(1)).to_image();
+            imageops::overlay(&mut screen, &resize(&part, fw, fh), 0, 0);
+        }
+        Fit::Fit => {
+            let s = (fw / iw).min(fh / ih);
+            centred(&mut screen, &resize(src, iw * s, ih * s));
+        }
+        Fit::Stretch => imageops::overlay(&mut screen, &resize(src, fw, fh), 0, 0),
+        // these are at the image's size in logical pixels
+        Fit::Centre | Fit::Tile => {
+            let img = if (scale - 1.0).abs() < 0.01 { src.clone() } else { resize(src, iw * scale, ih * scale) };
+            if fit == Fit::Centre {
+                centred(&mut screen, &img);
+            } else {
+                for y in (0..ph).step_by(img.height().max(1) as usize) {
+                    for x in (0..pw).step_by(img.width().max(1) as usize) {
+                        imageops::overlay(&mut screen, &img, x as i64, y as i64);
+                    }
+                }
+            }
+        }
+    }
+    screen
+}
+
+/// Every screen's logical size and scale, from niri (each size once). Blocks: off the UI thread.
+pub fn screen_sizes() -> Vec<((f32, f32), f32)> {
+    let Ok(out) = std::process::Command::new("niri").args(["msg", "-j", "outputs"]).stderr(std::process::Stdio::null()).output() else { return Vec::new() };
+    let outs: std::collections::HashMap<String, serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    let mut sizes: Vec<((f32, f32), f32)> = outs
+        .values()
+        .filter_map(|o| {
+            let l = &o["logical"];
+            Some(((l["width"].as_f64()? as f32, l["height"].as_f64()? as f32), l["scale"].as_f64().unwrap_or(1.0) as f32))
+        })
+        .collect();
+    sizes.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    sizes.dedup();
+    sizes
 }
 
 /// An image's size in pixels, without decoding it.
@@ -316,6 +485,52 @@ pub fn size_of(src: &Path) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn halves(w: u32, h: u32) -> RgbaImage {
+        // left half red, right half blue
+        RgbaImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 0, 255, 255]) })
+    }
+
+    #[test]
+    fn tiles_cover_the_screen_and_stay_small() {
+        let t = screen_tiles(&halves(6000, 4000), Fit::Fill, [0, 0, 0], (2560.0, 1440.0), 1.0);
+        assert_eq!((t.rows.len(), t.rows[0].len()), (3, 5));
+        let (w, h): (u32, u32) = (t.rows[0].iter().map(|x| x.0).sum(), t.rows.iter().map(|r| r[0].1).sum());
+        assert_eq!((w, h, t.width, t.height), (2560, 1440, 2560, 1440));
+        assert!(t.rows.iter().flatten().all(|x| x.2.len() < 2 * 1024 * 1024 && x.2.len() == (x.0 * x.1 * 4) as usize));
+    }
+
+    #[test]
+    fn fit_leaves_the_colour_around() {
+        // a wide picture on a square screen: bands of the colour above and below
+        let s = lay_out(&halves(400, 100), Fit::Fit, [0, 255, 0], 200, 200, 1.0);
+        assert_eq!(s.get_pixel(100, 10).0, [0, 255, 0, 255]);
+        assert_eq!(s.get_pixel(10, 100).0, [255, 0, 0, 255]);
+        assert_eq!(s.get_pixel(190, 100).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn fill_crops_the_sides() {
+        let s = lay_out(&halves(400, 100), Fit::Fill, [0, 255, 0], 100, 100, 1.0);
+        assert_eq!(s.get_pixel(5, 50).0, [255, 0, 0, 255]);
+        assert_eq!(s.get_pixel(95, 50).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn centre_is_at_logical_size() {
+        let s = lay_out(&halves(10, 10), Fit::Centre, [0, 255, 0], 100, 100, 2.0);
+        assert_eq!(s.get_pixel(41, 50).0, [255, 0, 0, 255]);
+        assert_eq!(s.get_pixel(39, 50).0, [0, 255, 0, 255]);
+        assert_eq!(s.get_pixel(59, 50).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn old_settings_get_a_crossfade() {
+        let d: Desktop = toml::from_str("source = \"slideshow\"\n").unwrap();
+        assert_eq!((d.transition, d.transition_ms), (Transition::Crossfade, 1000));
+        let d: Desktop = toml::from_str("transition = \"fade-black\"\n").unwrap();
+        assert_eq!(d.transition, Transition::FadeBlack);
+    }
 
     #[test]
     fn round_trips_and_defaults() {
