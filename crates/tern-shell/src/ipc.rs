@@ -24,6 +24,9 @@ pub enum Command {
     /// Super tapped by itself, with the overview set to open on a double tap: opens it when
     /// the tap before was a moment ago.
     SwitcherSuperTap,
+    /// Super+Escape: closes the overview if it's open, else niri's usual toggle of an app's
+    /// keyboard shortcut inhibitor.
+    SwitcherEscape,
     /// Close the window selected in the overview, or the focused one when it isn't open.
     WindowClose,
     PowerToggle,
@@ -66,6 +69,7 @@ fn parse(line: &str) -> Option<Command> {
         ("settings", "open") => Some(Command::SettingsOpen),
         ("switcher", "show") => Some(Command::SwitcherShow),
         ("switcher", "super-tap") => Some(Command::SwitcherSuperTap),
+        ("switcher", "escape") => Some(Command::SwitcherEscape),
         ("window", "close") => Some(Command::WindowClose),
         ("power", "toggle") => Some(Command::PowerToggle),
         ("power", "open") => Some(Command::PowerOpen),

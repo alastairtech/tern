@@ -135,7 +135,7 @@ impl Action {
             Action::WorkspaceDown => "focus-workspace-down;".into(),
             Action::ColumnLeft => "focus-column-left;".into(),
             Action::ColumnRight => "focus-column-right;".into(),
-            Action::Lock => spawn(&["sh", "-c", "pgrep -u \"$(id -u)\" -x tern-lock >/dev/null || exec tern-lock"]),
+            Action::Lock => spawn(&["sh", "-c", "pgrep -u \"$(id -u)\" -r D,R,S,T -x tern-lock >/dev/null || exec tern-lock"]),
             Action::Settings => spawn(&["tern-settings"]),
             Action::Terminal => spawn(&["tern-terminal"]),
             Action::Command if value.trim().is_empty() => return None,

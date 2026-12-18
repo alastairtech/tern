@@ -4590,6 +4590,7 @@ dependencies = [
  "iced",
  "iced_layershell",
  "iced_runtime",
+ "libc",
  "rustls",
  "serde",
  "serde_json",

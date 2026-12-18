@@ -297,6 +297,11 @@ pub async fn remove_workspace(ws: Workspace, then: Option<u64>) {
     }
 }
 
+/// Let the focused app's keyboard shortcut inhibitor have the keys, or take them back.
+pub async fn toggle_shortcuts_inhibit() {
+    send(r#"{"Action":{"ToggleKeyboardShortcutsInhibit":{}}}"#).await;
+}
+
 /// Show a workspace.
 pub async fn focus_workspace(workspace: u64) {
     send(&format!(r#"{{"Action":{{"FocusWorkspace":{{"reference":{{"Id":{workspace}}}}}}}}}"#)).await;

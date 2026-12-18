@@ -124,6 +124,27 @@ pub enum OverviewMonitors {
     Active,
 }
 
+/// The key that switches to the window selected in the overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverviewPickKey {
+    #[default]
+    Enter,
+    Space,
+    /// Either of them.
+    Both,
+}
+
+impl OverviewPickKey {
+    pub fn enter(self) -> bool {
+        self != OverviewPickKey::Space
+    }
+
+    pub fn space(self) -> bool {
+        self != OverviewPickKey::Enter
+    }
+}
+
 /// A colour in the overview: the accent, or one of your own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -519,6 +540,8 @@ pub struct Config {
     pub switcher_super_q: bool,
     /// Typing in the overview closes it and opens the search with what was typed.
     pub overview_type_to_search: bool,
+    /// The key that switches to the selected window: Enter, Space or either.
+    pub overview_pick_key: OverviewPickKey,
     /// Show the desktop wallpaper behind the overview instead of the dimmed windows.
     pub switcher_wallpaper: bool,
     /// On every monitor, or just the main one.
@@ -661,6 +684,7 @@ impl Default for Config {
             overview_super_double: false,
             switcher_super_q: true,
             overview_type_to_search: true,
+            overview_pick_key: OverviewPickKey::Enter,
             switcher_wallpaper: false,
             overview_monitors: OverviewMonitors::All,
             hot_corner: HotCorner::TopLeft,

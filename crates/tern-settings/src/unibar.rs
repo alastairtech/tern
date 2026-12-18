@@ -172,6 +172,7 @@ impl UniBar {
                     overview_super_double: old.overview_super_double,
                     switcher_super_q: old.switcher_super_q,
                     overview_type_to_search: old.overview_type_to_search,
+                    overview_pick_key: old.overview_pick_key,
                     switcher_wallpaper: old.switcher_wallpaper,
                     switcher_panel_opacity: old.switcher_panel_opacity,
                     switcher_card_opacity: old.switcher_card_opacity,

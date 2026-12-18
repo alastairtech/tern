@@ -23,7 +23,7 @@ binds {
 
 
     // === Security ===
-    Mod+Alt+L hotkey-overlay-title="Lock Screen" { spawn "sh" "-c" "pgrep -u \"$(id -u)\" -x tern-lock >/dev/null || exec tern-lock"; }
+    Mod+Alt+L hotkey-overlay-title="Lock Screen" { spawn "sh" "-c" "pgrep -u \"$(id -u)\" -r D,R,S,T -x tern-lock >/dev/null || exec tern-lock"; }
     Mod+Shift+E { quit; }
 
     // === Audio Controls ===
@@ -52,8 +52,8 @@ binds {
 
     // === Focus Navigation ===
     Mod+Left  { focus-column-left; }
-    Mod+Down  { focus-window-down; }
-    Mod+Up    { focus-window-up; }
+    Mod+Down  { focus-workspace-down; }
+    Mod+Up    { focus-workspace-up; }
     Mod+Right { focus-column-right; }
     Mod+H     { focus-column-left; }
     Mod+J     { focus-window-down; }

@@ -198,6 +198,7 @@ pub const SETTINGS: &[Setting] = &[
     s("overview", "Background", "Wallpaper behind the overview", "blur"),
     s("overview", "Side panel", "Overview side panel", "gpu network graphs width opacity"),
     s("overview", "Search", "Type to search in the overview", "launcher"),
+    s("overview", "Picking a window", "Switch with Enter or Space", "spacebar space bar return select choose key"),
     s("overview", "Side panel", "Spectrum behind Now playing", "visualizer visualiser music audio bars equalizer animation media"),
     s("overview", "Mouse", "Hot corner", "mouse pointer corner top left open overview"),
     s("overview", "Monitors", "Overview on each monitor", "multiple monitors displays screens per monitor each active only side panel"),

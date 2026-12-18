@@ -234,6 +234,7 @@ pub fn binds_kdl(o: &Overrides) -> String {
         out = with_overview_close(&out);
     }
     out = with_volume(&out, &cfg);
+    out = with_overview_escape(&out);
     if cfg.overview_on_super && niri::release_binds() { with_super_tap(&out, cfg.overview_super_double) } else { out }
 }
 
@@ -273,6 +274,25 @@ fn sh_quote(s: &str) -> String {
 
 /// The close-window binding (Super+Q unless moved), sent to tern-shell so that with the
 /// overview open it closes the selected window. niri closes the window itself if the shell is gone.
+/// Super+Escape (the shortcut inhibitor toggle) sent to tern-shell, so that with Super still held
+/// from Super+Tab it closes the overview; otherwise tern-shell toggles the inhibitor as before,
+/// and niri does it itself if the shell is gone.
+fn with_overview_escape(binds: &str) -> String {
+    let mut out = String::new();
+    for line in binds.lines() {
+        let t = line.trim_start();
+        let on_escape = t.split([' ', '{']).next().is_some_and(|k| k.ends_with("+Escape"));
+        if !t.starts_with("//") && on_escape && line.contains("{ toggle-keyboard-shortcuts-inhibit; }") {
+            let action = format!("{{ spawn-sh {}; }}", niri::quote("tern-shell msg switcher escape || niri msg action toggle-keyboard-shortcuts-inhibit"));
+            out += &line.replacen("{ toggle-keyboard-shortcuts-inhibit; }", &action, 1);
+        } else {
+            out += line;
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn with_overview_close(binds: &str) -> String {
     let mut out = String::new();
     for line in binds.lines() {
@@ -825,6 +845,13 @@ mod tests {
         let tree = niri::parse(&out);
         let q = tree[0].children.iter().find(|n| n.name == "Mod+Q").unwrap();
         assert_eq!(q.children[0].name, "spawn-sh");
+    }
+
+    #[test]
+    fn super_escape_goes_to_the_shell() {
+        let out = with_overview_escape("binds {\n    Mod+Escape allow-inhibiting=false { toggle-keyboard-shortcuts-inhibit; }\n    Mod+I { toggle-keyboard-shortcuts-inhibit; }\n}\n");
+        assert!(out.contains(r#"Mod+Escape allow-inhibiting=false { spawn-sh "tern-shell msg switcher escape || niri msg action toggle-keyboard-shortcuts-inhibit"; }"#), "{out}");
+        assert!(out.contains("Mod+I { toggle-keyboard-shortcuts-inhibit; }"), "{out}");
     }
 
     #[test]

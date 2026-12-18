@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, PanelCard, SwitcherStyle};
+use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, SwitcherStyle};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -42,6 +42,8 @@ pub enum Msg {
     CycleSwitches(bool),
     SuperQ(bool),
     TypeToSearch(bool),
+    /// The key that switches to the selected window.
+    PickKey(OverviewPickKey),
     Wallpaper(bool),
     Monitors(OverviewMonitors),
     HotCorner(HotCorner),
@@ -158,6 +160,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         Msg::CycleSwitches(b) => c.switcher_cycle_switches = b,
         Msg::SuperQ(b) => c.switcher_super_q = b,
         Msg::TypeToSearch(b) => c.overview_type_to_search = b,
+        Msg::PickKey(k) => c.overview_pick_key = k,
         Msg::Wallpaper(b) => c.switcher_wallpaper = b,
         Msg::Monitors(v) => c.overview_monitors = v,
         Msg::HotCorner(v) => c.hot_corner = v,
@@ -193,6 +196,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.overview_super_double = d.overview_super_double;
             c.switcher_super_q = d.switcher_super_q;
             c.overview_type_to_search = d.overview_type_to_search;
+            c.overview_pick_key = d.overview_pick_key;
             c.switcher_wallpaper = d.switcher_wallpaper;
             c.switcher_panel_opacity = d.switcher_panel_opacity;
             c.switcher_card_opacity = d.switcher_card_opacity;
@@ -450,6 +454,18 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         c.switcher_super_q,
         |b| m(Msg::SuperQ(b)),
     )]);
+    let pick = ui::card(ui::choice(
+        "Switch with",
+        match c.overview_pick_key {
+            OverviewPickKey::Enter => "Enter switches to the window selected with the arrows or Tab",
+            OverviewPickKey::Space => "The space bar switches to the window selected with the arrows or Tab",
+            OverviewPickKey::Both => "Enter or the space bar switches to the window selected with the arrows or Tab",
+        },
+        [("Enter", OverviewPickKey::Enter), ("Space", OverviewPickKey::Space), ("Both", OverviewPickKey::Both)]
+            .into_iter()
+            .map(|(n, v)| (n, c.overview_pick_key == v, m(Msg::PickKey(v))))
+            .collect(),
+    ));
     let typing = ui::card(column![ui::toggle_row(
         "Type to search",
         "Start typing with the overview open and it closes, opening the UniBar search with what you typed",
@@ -458,7 +474,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
     )]);
     let mut card = column![style_choice(c), ui::divider(), ui::toggle_row(
         "Stay open",
-        "A quick press of Super+Tab leaves the overview open: pick a window with a click, the arrows or Enter, or close it with Esc",
+        "A quick press of Super+Tab leaves the overview open: pick a window with a click, or the arrows and Enter or Space (as set below), or close it with Esc (Super+Esc too, while you hold Super)",
         c.switcher_sticky,
         |b| m(Msg::Sticky(b)),
     )];
@@ -479,6 +495,8 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
             monitors,
             ui::section("SIDE PANEL"),
             cards(c, st),
+            ui::section("PICKING A WINDOW"),
+            pick,
             ui::section("SEARCH"),
             typing,
             ui::section("CLOSING WINDOWS"),
@@ -529,6 +547,8 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
         monitors,
         ui::section("SIDE PANEL"),
         cards(c, st),
+        ui::section("PICKING A WINDOW"),
+        pick,
         ui::section("SEARCH"),
         typing,
         ui::section("CLOSING WINDOWS"),

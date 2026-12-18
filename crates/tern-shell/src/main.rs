@@ -203,6 +203,7 @@ fn main() -> std::process::ExitCode {
         // SAFETY: nothing else is running yet (no threads have been started).
         unsafe { std::env::set_var("vk_wsi_force_bgra8_unorm_first", "true") };
     }
+    adopt_children();
     theme::apply(&config::Config::load());
     // UniBar on every monitor, or (set so) just on the main one
     let target = bar_target(&config::Config::load());
@@ -266,6 +267,35 @@ fn restart_in_place() {
     if let Some(exe) = exe {
         let e = std::process::Command::new(exe).args(args).exec();
         eprintln!("tern-shell: couldn't restart: {e}");
+    }
+}
+
+/// After `restart_in_place`, the children of the old image are still ours, but the threads that
+/// waited on them are gone: wait on them again, so they don't stay as zombies when they exit (a
+/// dead tern-lock left that way looks to pgrep like a lock screen that's up). The old image's
+/// own event monitors are stopped too, since this one starts its own.
+fn adopt_children() {
+    const MONITORS: [&str; 4] = ["pactl", "udevadm", "nmcli", "dbus-monitor"];
+    let me = std::process::id();
+    let Ok(dir) = std::fs::read_dir("/proc") else { return };
+    for e in dir.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+        // "pid (comm) state ppid ...": comm may hold spaces or parentheses, so split at the last ')'
+        let Some((head, rest)) = stat.rsplit_once(')') else { continue };
+        let comm = head.split_once('(').map(|(_, c)| c).unwrap_or("");
+        if rest.split_whitespace().nth(1).and_then(|p| p.parse::<u32>().ok()) != Some(me) {
+            continue;
+        }
+        if MONITORS.contains(&comm) {
+            // SAFETY: plain syscall on a child of ours
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        std::thread::spawn(move || {
+            let mut status = 0;
+            // SAFETY: plain syscall on a child of ours; retried when a signal interrupts it
+            while unsafe { libc::waitpid(pid, &mut status, 0) } == -1 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {}
+        });
     }
 }
 
@@ -610,6 +640,9 @@ impl SessionAction {
 /// Gear icon (Material Design "settings" glyph, Apache-2.0).
 
 const GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>"##;
+
+/// Software update icon (Material Design "system_update_alt" glyph, Apache-2.0).
+const UPDATE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M12 16.5l4-4h-3v-9h-2v9H8l4 4zm9-13h-6v1.99h6v14.03H3V5.49h6V3.5H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2v-14c0-1.1-.9-2-2-2z"/></svg>"##;
 
 /// Space between the switcher's windows, and what each card adds around its picture
 /// (padding, and the name and title under it).
@@ -1306,9 +1339,10 @@ enum Message {
     PinMove(f32),
     PinRelease,
     PinLeave,
-    /// The search's power and settings buttons.
+    /// The search's power, settings and software update buttons.
     SearchPower,
     SearchSettings,
+    SearchUpdates,
     /// Every second while Now Playing is on screen: move the progress bar.
     MediaTick,
     MediaSeek(f32),
@@ -1821,7 +1855,7 @@ impl Shell {
                     idle::Kind::Lock => self.lock_now(),
                     idle::Kind::MonitorsOff => spawn(&["niri", "msg", "action", "power-off-monitors"]),
                     // only while the lock screen is up
-                    idle::Kind::AfterLock => spawn(&["sh", "-c", r#"pgrep -u "$(id -u)" -x tern-lock >/dev/null && niri msg action power-off-monitors"#]),
+                    idle::Kind::AfterLock => spawn(&["sh", "-c", r#"pgrep -u "$(id -u)" -r D,R,S,T -x tern-lock >/dev/null && niri msg action power-off-monitors"#]),
                     idle::Kind::Suspend => {
                         let verb = self.power_cfg.idle(self.on_battery).suspend_behavior.verb();
                         spawn(&["systemctl", verb]);
@@ -2398,6 +2432,12 @@ impl Shell {
                     _ => {}
                 }
             }
+            Message::TypeAhead(id, t)
+                if t == " " && self.switcher == Some(id) && self.config.overview_pick_key.space() && self.net_password_for.is_none() && self.sw_leaving.is_none() =>
+            {
+                // Space switches to the selected window, when the Overview page says so
+                return self.update(Message::SwitcherCommit);
+            }
             Message::TypeAhead(id, t) => {
                 // typing in the overview: it closes and the search opens with what was typed
                 // (keys that reach the overview while it closes join the query)
@@ -2608,7 +2648,9 @@ impl Shell {
                     let cols = if self.sw_flow() { 1 } else { self.sw_cols.get().max(1) as i32 };
                     return match named {
                         Named::Escape => self.update(Message::SwitcherClose),
-                        Named::Enter => self.update(Message::SwitcherCommit),
+                                // Enter, unless the Overview page has Space alone switch (Space comes as
+                        // typing: TypeAhead)
+                        Named::Enter if self.config.overview_pick_key.enter() => self.update(Message::SwitcherCommit),
                         Named::Tab => self.update(Message::SwitcherStep(if shift { -1 } else { 1 })),
                         Named::ArrowRight => self.update(Message::SwitcherStep(1)),
                         Named::ArrowLeft => self.update(Message::SwitcherStep(-1)),
@@ -2658,6 +2700,13 @@ impl Shell {
                     return self.update(Message::Ipc(ipc::Command::SwitcherShow));
                 }
                 self.super_tap_at = Some(now);
+            }
+            Message::Ipc(ipc::Command::SwitcherEscape) => {
+                // Super+Escape: niri has the key while Super is held (Super+Tab), so it comes here
+                if self.switcher.is_some() {
+                    return self.update(Message::SwitcherClose);
+                }
+                return Task::future(niri::toggle_shortcuts_inhibit()).discard();
             }
             Message::Ipc(ipc::Command::SwitcherNext) => return self.switcher_press(1),
             Message::Ipc(ipc::Command::SwitcherPrev) => return self.switcher_press(-1),
@@ -3325,6 +3374,11 @@ impl Shell {
                 spawn(&["tern-settings"]);
                 return close;
             }
+            Message::SearchUpdates => {
+                let close = self.update(Message::CloseSearch);
+                spawn(&["tern-update"]);
+                return close;
+            }
             Message::OpenSettings => {
                 let close = self.update(Message::CloseSearch);
                 // tern-settings focuses its window instead if it is already open
@@ -3540,7 +3594,7 @@ impl Shell {
             })
         };
         let glyphs = icons::of(self.config.icons);
-        let right = row![Space::new().width(Length::Fill), icon_btn(GEAR_SVG, Message::SearchSettings, false), icon_btn(glyphs.power, Message::SearchPower, self.search_power)]
+        let right = row![Space::new().width(Length::Fill), icon_btn(UPDATE_SVG, Message::SearchUpdates, false), icon_btn(GEAR_SVG, Message::SearchSettings, false), icon_btn(glyphs.power, Message::SearchPower, self.search_power)]
             .spacing(6)
             .align_y(Alignment::Center)
             .width(SIDE);

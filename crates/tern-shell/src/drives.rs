@@ -147,7 +147,7 @@ fn volumes(objs: &Objects) -> Vec<(Volume, bool)> {
 
 /// Is the screen locked? Tern's lock screen, or logind's word for another one.
 async fn locked() -> bool {
-    let pgrep = tokio::process::Command::new("sh").args(["-c", r#"pgrep -u "$(id -u)" -x tern-lock >/dev/null"#]).status().await.is_ok_and(|s| s.success());
+    let pgrep = tokio::process::Command::new("sh").args(["-c", r#"pgrep -u "$(id -u)" -r D,R,S,T -x tern-lock >/dev/null"#]).status().await.is_ok_and(|s| s.success());
     if pgrep {
         return true;
     }

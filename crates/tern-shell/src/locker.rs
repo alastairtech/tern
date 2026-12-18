@@ -6,15 +6,15 @@ use iced::futures::SinkExt;
 use tokio::io::AsyncBufReadExt;
 
 /// Start tern-lock unless it is already running. Only in the Tern session.
-pub const LOCK: &str = r#"systemctl --user -q is-active tern.service && { pgrep -u "$(id -u)" -x tern-lock >/dev/null || exec "$HOME/.local/bin/tern-lock"; }"#;
+pub const LOCK: &str = r#"systemctl --user -q is-active tern.service && { pgrep -u "$(id -u)" -r D,R,S,T -x tern-lock >/dev/null || exec "$HOME/.local/bin/tern-lock"; }"#;
 
 /// The power menu's commands in the Tern session (others fall back to logind / DMS).
-pub const MENU_LOCK: &str = r#"if systemctl --user -q is-active tern.service; then pgrep -u "$(id -u)" -x tern-lock >/dev/null || exec "$HOME/.local/bin/tern-lock"; else loginctl lock-session; fi"#;
+pub const MENU_LOCK: &str = r#"if systemctl --user -q is-active tern.service; then pgrep -u "$(id -u)" -r D,R,S,T -x tern-lock >/dev/null || exec "$HOME/.local/bin/tern-lock"; else loginctl lock-session; fi"#;
 
 /// Lock first in the Tern session, give the lock screen a moment to cover the outputs, then run `then`.
 pub fn lock_then(then: &str) -> String {
     format!(
-        r#"if systemctl --user -q is-active tern.service && ! pgrep -u "$(id -u)" -x tern-lock >/dev/null; then "$HOME/.local/bin/tern-lock" & sleep 1; fi; {then}"#
+        r#"if systemctl --user -q is-active tern.service && ! pgrep -u "$(id -u)" -r D,R,S,T -x tern-lock >/dev/null; then "$HOME/.local/bin/tern-lock" & sleep 1; fi; {then}"#
     )
 }
 
@@ -133,7 +133,7 @@ async fn tern_session() -> bool {
 /// few seconds, inside logind's default 5 s delay).
 async fn lock_and_wait() {
     let ready = tern_common::lock_ready_file();
-    let running = tokio::process::Command::new("pgrep").args(["-u", &uid(), "-x", "tern-lock"]).output().await.is_ok_and(|o| o.status.success());
+    let running = tokio::process::Command::new("pgrep").args(["-u", &uid(), "-r", "D,R,S,T", "-x", "tern-lock"]).output().await.is_ok_and(|o| o.status.success());
     if !running {
         // left by a tern-lock that died
         let _ = std::fs::remove_file(&ready);
