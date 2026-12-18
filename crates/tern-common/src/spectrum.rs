@@ -1,13 +1,14 @@
 //! A spectrum of what's playing, for drawing: an output's monitor read with `parec` on a
-//! thread and cut into bands on a log scale by an FFT, and bars that leap up and fall back with
-//! caps that linger at the peaks. The Sound page draws it big; UniBar's Now playing card can
-//! draw it soft behind itself.
+//! thread and cut into bands on a log scale by an FFT (shown late while casting, to match), and
+//! bars that leap up and fall back with caps that linger at the peaks. The Sound page draws it
+//! big; UniBar's Now playing card can draw it soft behind itself.
 
+use std::collections::VecDeque;
 use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// How many bars.
 pub const BARS: usize = 56;
@@ -19,15 +20,43 @@ const HOP: usize = 512;
 pub const LOW: f32 = 35.0;
 pub const HIGH: f32 = 11000.0;
 /// Bands older than this are of sound that stopped: the monitor sends nothing while silent.
-const STALE: std::time::Duration = std::time::Duration::from_millis(150);
+const STALE: Duration = Duration::from_millis(150);
+/// The longest delay kept for.
+const KEEP: Duration = Duration::from_secs(10);
+
+/// How far behind to show the sound, in ms: while casting, the device plays it seconds after
+/// the computer sends it (tern-shell measures how long and sets this).
+static DELAY_MS: AtomicU32 = AtomicU32::new(0);
+/// Counts changes of the default output, so captures of `@DEFAULT_MONITOR@` follow it.
+static DEFAULT_GEN: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_delay(d: Duration) {
+    DELAY_MS.store(d.as_millis().min(KEEP.as_millis()) as u32, Ordering::Relaxed);
+}
+
+pub fn delay() -> Duration {
+    Duration::from_millis(DELAY_MS.load(Ordering::Relaxed) as u64)
+}
+
+/// The default output changed (in this process): captures start again on the new one.
+pub fn default_changed() {
+    DEFAULT_GEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// One analysis: when, the bands, and the stretch of sound it was of.
+struct Frame {
+    at: Instant,
+    bands: Vec<f32>,
+    wave: Vec<f32>,
+}
 
 /// Reads an output's monitor (what its speakers get) on a thread, while something wants it.
 #[derive(Default)]
 pub struct Capture {
     device: String,
-    bands: Arc<Mutex<(Vec<f32>, Option<Instant>)>>,
-    /// The last stretch of the sound itself, for an oscilloscope.
-    wave: Arc<Mutex<Vec<f32>>>,
+    generation: u32,
+    frames: Arc<Mutex<VecDeque<Frame>>>,
+    child: Option<Arc<Mutex<Child>>>,
     stop: Option<Arc<AtomicBool>>,
 }
 
@@ -36,13 +65,16 @@ pub const WAVE: usize = 1024;
 
 impl Capture {
     /// Listen to `device` (a monitor source, like `<sink>.monitor` or `@DEFAULT_MONITOR@`),
-    /// as a stream called `name`. Once: again only when the device changes.
+    /// as a stream called `name`. Cheap to call again: it starts over only when the device
+    /// (or for `@DEFAULT_MONITOR@`, the default output) changes.
     pub fn start(&mut self, device: &str, name: &str) {
-        if self.stop.is_some() && self.device == device {
+        let generation = DEFAULT_GEN.load(Ordering::Relaxed);
+        if self.stop.is_some() && self.device == device && (self.generation == generation || !device.starts_with('@')) {
             return;
         }
         self.end();
         self.device = device.to_string();
+        self.generation = generation;
         let child = Command::new("parec")
             .args(["--raw", "--format=s16le", "--channels=1", &format!("--rate={}", RATE as u32), "--latency-msec=20"])
             .arg(format!("--device={device}"))
@@ -52,10 +84,11 @@ impl Capture {
             .stderr(Stdio::null())
             .spawn();
         let Ok(mut child) = child else { return };
+        let Some(mut out) = child.stdout.take() else { return };
+        let child = Arc::new(Mutex::new(child));
         let stop = Arc::new(AtomicBool::new(false));
-        let (bands, wave, quit) = (self.bands.clone(), self.wave.clone(), stop.clone());
+        let (frames, quit, proc) = (self.frames.clone(), stop.clone(), child.clone());
         std::thread::spawn(move || {
-            let Some(mut out) = child.stdout.take() else { return };
             let mut ring = vec![0f32; N];
             let mut fresh = 0usize;
             let mut buf = [0u8; HOP * 2];
@@ -78,18 +111,23 @@ impl Capture {
                 fresh += samples.len();
                 if fresh >= HOP {
                     fresh = 0;
-                    let b = analyse(&ring);
-                    if let Ok(mut out) = bands.lock() {
-                        *out = (b, Some(Instant::now()));
-                    }
-                    if let Ok(mut w) = wave.lock() {
-                        *w = ring[N - WAVE..].to_vec();
+                    let frame = Frame { at: Instant::now(), bands: analyse(&ring), wave: ring[N - WAVE..].to_vec() };
+                    if let Ok(mut f) = frames.lock() {
+                        // only as many as the delay needs
+                        let keep = delay() + STALE * 2;
+                        while f.front().is_some_and(|o| o.at.elapsed() > keep) {
+                            f.pop_front();
+                        }
+                        f.push_back(frame);
                     }
                 }
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Ok(mut c) = proc.lock() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
         });
+        self.child = Some(child);
         self.stop = Some(stop);
     }
 
@@ -97,8 +135,14 @@ impl Capture {
         if let Some(s) = self.stop.take() {
             s.store(true, Ordering::Relaxed);
         }
-        if let Ok(mut b) = self.bands.lock() {
-            *b = (Vec::new(), None);
+        // a silent monitor sends nothing, so the thread may be waiting: end parec under it
+        if let Some(c) = self.child.take()
+            && let Ok(mut c) = c.lock()
+        {
+            let _ = c.kill();
+        }
+        if let Ok(mut f) = self.frames.lock() {
+            f.clear();
         }
     }
 
@@ -106,18 +150,29 @@ impl Capture {
         self.stop.is_some()
     }
 
+    /// What to show now: the newest analysis at least the delay old, unless it's of sound that
+    /// had stopped by then.
+    fn shown<T>(&self, pick: impl Fn(&Frame) -> T) -> Option<T> {
+        let f = self.frames.lock().ok()?;
+        let d = delay();
+        let frame = f.iter().rev().find(|fr| fr.at.elapsed() >= d)?;
+        (frame.at.elapsed() < d + STALE).then(|| pick(frame))
+    }
+
     /// The latest stretch of sound, -1 to 1; empty before the first and once the sound stops.
     pub fn wave(&self) -> Vec<f32> {
-        let fresh = self.bands.lock().is_ok_and(|b| b.1.is_some_and(|t| t.elapsed() < STALE));
-        if fresh { self.wave.lock().map(|w| w.clone()).unwrap_or_default() } else { Vec::new() }
+        self.shown(|f| f.wave.clone()).unwrap_or_default()
     }
 
     /// The latest bands, 0 to 1 each; empty before the first and once the sound stops.
     pub fn bands(&self) -> Vec<f32> {
-        match self.bands.lock() {
-            Ok(b) if b.1.is_some_and(|t| t.elapsed() < STALE) => b.0.clone(),
-            _ => Vec::new(),
-        }
+        self.shown(|f| f.bands.clone()).unwrap_or_default()
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 

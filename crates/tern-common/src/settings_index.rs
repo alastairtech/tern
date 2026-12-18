@@ -91,6 +91,7 @@ pub const SETTINGS: &[Setting] = &[
     s("sound", "Output", "Balance", "left right stereo channels"),
     s("sound", "Output", "Test speakers", "left right channel check"),
     s("sound", "Output", "Allow louder than 100%", "over amplification boost 150 maximum volume"),
+    s("sound", "Cast", "Cast to", "chromecast google tv nest sonos speaker cast all sound stream network visualizer"),
     s("sound", "Equalizer", "Equalizer", "eq bass treble presets rock pop jazz vocal loudness bands frequencies tone"),
     s("sound", "Equalizer", "Equalizer preset", "eq bass boost treble rock pop jazz classical electronic hip hop acoustic vocal spoken podcast late night small speakers"),
     s("sound", "Input", "Input device", "microphone mic headset webcam default source"),

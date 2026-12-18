@@ -602,6 +602,12 @@ pub struct Config {
     pub eq_on: bool,
     pub eq_preset: String,
     pub eq_gains: Vec<f32>,
+    /// Casting all sound to a Chromecast (Settings → Sound → Cast): its id (empty: not
+    /// casting) and name, and how much later (or, below 0, sooner) than measured the
+    /// visualizer shows the sound while casting, in ms.
+    pub cast_device: String,
+    pub cast_name: String,
+    pub cast_offset_ms: i32,
     /// A soft spectrum of what's playing, in the accent, behind the side panel's Now playing
     /// card (Overview page, the card's cog).
     pub panel_spectrum: bool,
@@ -699,6 +705,9 @@ impl Default for Config {
             eq_on: false,
             eq_preset: "flat".into(),
             eq_gains: Vec::new(),
+            cast_device: String::new(),
+            cast_name: String::new(),
+            cast_offset_ms: 0,
             panel_spectrum: true,
             visualizer_style: 0,
             visualizer_info: false,

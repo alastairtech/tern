@@ -60,3 +60,5 @@ pub mod osk;
 pub mod gestures;
 pub mod equalizer;
 pub mod spectrum;
+pub mod cast;
+pub mod sonos;

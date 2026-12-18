@@ -1,6 +1,6 @@
 //! The Sound page: outputs and inputs (device, connector, volume, balance, mute), a speaker
 //! test and a microphone level, the sound cards' profiles, each app's volume and output, the
-//! volume keys, and the system sounds. Devices and apps go through PipeWire's PulseAudio side
+//! volume keys, casting all sound to a Chromecast or Sonos, and the system sounds. Devices and apps go through PipeWire's PulseAudio side
 //! (`pactl`), the microphone level through `parec`, and the system sounds are GNOME's settings
 //! (gsettings), which GTK apps follow.
 
@@ -82,6 +82,8 @@ pub struct Snapshot {
     pub cards: Vec<Card>,
     pub playing: Vec<Stream>,
     pub recording: Vec<Stream>,
+    /// How casting is going, as tern-shell says.
+    pub cast_status: String,
 }
 
 impl Snapshot {
@@ -145,6 +147,11 @@ pub enum Msg {
     EqBand(usize, f32),
     EqSaved,
     EqSet(Result<(), String>),
+    CastFind,
+    CastFound(Vec<tern_common::cast::Device>),
+    CastTo(String),
+    CastOffset(f32),
+    CastOffsetDone,
 }
 
 fn m(msg: Msg) -> Message {
@@ -245,6 +252,8 @@ pub struct Sound {
     /// A slider is held: a read doesn't move it back under the pointer.
     holding: bool,
     error: Option<String>,
+    /// The Chromecasts on the network (None while looking).
+    casts: Option<Vec<tern_common::cast::Device>>,
 }
 
 /// A pactl command, run off the UI thread; an error is what pactl said.
@@ -301,6 +310,7 @@ impl Sound {
             open: false,
             holding: false,
             error: None,
+            casts: None,
         }
     }
 
@@ -316,7 +326,13 @@ impl Sound {
         self.open = true;
         self.easyeffects = tern_common::equalizer::easyeffects_running();
         let sys = Task::perform(async { tokio::task::spawn_blocking(read_system).await.ok().flatten() }, |s| m(Msg::SysLoaded(s)));
-        Task::batch([self.refresh(), sys])
+        Task::batch([self.refresh(), sys, self.find_casts()])
+    }
+
+    /// Look for Chromecasts (a second or so).
+    fn find_casts(&mut self) -> Task<Message> {
+        self.casts = None;
+        Task::perform(async { tokio::task::spawn_blocking(tern_common::cast::discover).await.unwrap_or_default() }, |d| m(Msg::CastFound(d)))
     }
 
     /// Leaving the page: stop listening to the microphone.
@@ -415,6 +431,39 @@ impl Sound {
                 return (eq_live(cfg), true);
             }
             Msg::EqSet(_) => Task::none(),
+            Msg::CastFind => self.find_casts(),
+            Msg::CastFound(d) => {
+                self.casts = Some(d);
+                Task::none()
+            }
+            Msg::CastTo(id) => {
+                let name = self.casts.iter().flatten().find(|d| d.is(&id)).map(|d| d.name.clone());
+                if id.is_empty() {
+                    cfg.cast_device.clear();
+                    tern_common::cast::write_status("");
+                } else {
+                    cfg.cast_name = name.unwrap_or_else(|| cfg.cast_name.clone());
+                    cfg.cast_device = id;
+                    tern_common::cast::write_status(&format!("Starting to cast to {}…", cfg.cast_name));
+                }
+                if let Some(s) = &mut self.now {
+                    s.cast_status = tern_common::cast::read_status();
+                }
+                // tern-shell picks it up within a second; read again once it has
+                let later = Task::perform(tokio::time::sleep(std::time::Duration::from_millis(2500)), |_| m(Msg::Released));
+                return (later, true);
+            }
+            Msg::CastOffset(v) => {
+                cfg.cast_offset_ms = ((v / 50.0).round() * 50.0) as i32;
+                Task::none()
+            }
+            Msg::CastOffsetDone => return (Task::none(), true),
+            Msg::Output(ref n) if !cfg.cast_device.is_empty() && n != tern_common::cast::SINK => {
+                // another output: casting stops
+                cfg.cast_device.clear();
+                tern_common::cast::write_status("");
+                return (self.device_change(cfg, msg), true);
+            }
             Msg::Released => {
                 self.holding = false;
                 self.refresh()
@@ -534,7 +583,17 @@ impl Sound {
             return ui::card(text("No sound server answered. Tern's sound goes through PipeWire (with pipewire-pulse) and its pactl command; install or start them to set sound up here.").color(ui::dim()));
         }
         let max = cfg.volume_max.clamp(100, 150);
-        let mut col = column![ui::section("OUTPUT"), self.output(s, cfg), ui::section("EQUALIZER"), self.equalizer(cfg), ui::section("INPUT"), self.input(s)].spacing(12);
+        let mut col = column![
+            ui::section("OUTPUT"),
+            self.output(s, cfg),
+            ui::section("CAST"),
+            self.cast(s, cfg),
+            ui::section("EQUALIZER"),
+            self.equalizer(cfg),
+            ui::section("INPUT"),
+            self.input(s)
+        ]
+        .spacing(12);
         col = col.push(ui::section("APPS")).push(apps(s, max));
         col = col.push(ui::section("VOLUME KEYS")).push(ui::card(column![
             ui::slider_hint_row("Volume step", "How much each press of the volume keys changes it", cfg.volume_step.clamp(1, 10), 1.0..=10.0, " %", |x| m(Msg::Step(x)), m(Msg::StepDone)),
@@ -608,6 +667,51 @@ impl Sound {
             max > 100,
             |b| m(Msg::Louder(b)),
         ));
+        ui::card(card)
+    }
+
+    /// Casting all of the computer's sound to a Chromecast, so the visualizer still sees it.
+    fn cast(&self, s: &Snapshot, cfg: &Config) -> El {
+        let casting = !cfg.cast_device.is_empty();
+        let mut opts = vec![opt("", "Off: play on this computer")];
+        let found = self.casts.as_deref().unwrap_or_default();
+        opts.extend(found.iter().map(|d| opt(&d.id, &if d.model.is_empty() { d.name.clone() } else { format!("{} ({})", d.name, d.model) })));
+        // a Sonos group is found by any of its speakers (it may be led by another now)
+        let current = found.iter().find(|d| d.is(&cfg.cast_device)).map_or(cfg.cast_device.clone(), |d| d.id.clone());
+        if casting && !found.iter().any(|d| d.id == current) {
+            opts.push(opt(&cfg.cast_device, &cfg.cast_name));
+        }
+        let sel = opts.iter().find(|o| o.value == current).cloned();
+        let look = if self.casts.is_none() { ui::action("Looking…", None) } else { ui::action("Look again", Some(m(Msg::CastFind))) };
+        let hint = match &self.casts {
+            Some(d) if d.is_empty() => "No Chromecasts, Google speakers or Sonos found on this network. Chromecasts are found with avahi (avahi-daemon running), and casting needs ffmpeg".to_string(),
+            _ => "Plays all of this computer's sound on a Chromecast, Google TV, Nest speaker or Sonos, instead of here. Unlike casting from an app, the sound goes through this computer, so the visualizer moves with it".to_string(),
+        };
+        let mut card = column![ui::row_with("Cast to", &hint, row![ui::pick(opts, sel, |o: Opt| m(Msg::CastTo(o.value)), 300.0, ui::font()), look].spacing(8).align_y(Alignment::Center))];
+        if !s.cast_status.is_empty() {
+            let colour = if casting { ui::dim() } else { ui::error() };
+            card = card.push(text(s.cast_status.clone()).size(ui::SIZE - 2.0).color(colour));
+        }
+        if casting {
+            let v = cfg.cast_offset_ms.clamp(-1000, 1000);
+            card = card.push(ui::divider()).push(
+                row![
+                    column![
+                        text("Visualizer timing").color(ui::text_colour()),
+                        text("The device plays a few seconds behind; the visualizer waits for it, as near as Tern can measure. Move this if it's still early (right) or late (left)")
+                            .size(ui::SIZE - 2.0)
+                            .color(ui::dim())
+                    ]
+                    .spacing(2)
+                    .width(Length::FillPortion(2)),
+                    styled_slider(-1000.0..=1000.0, v as f32, |x| m(Msg::CastOffset(x)), false).on_release(m(Msg::CastOffsetDone)).width(Length::FillPortion(3)),
+                    text(format!("{v:+} ms")).font(ui::mono()).color(ui::dim()).width(80).align_x(iced::alignment::Horizontal::Right),
+                ]
+                .spacing(14)
+                .align_y(Alignment::Center)
+                .padding([10, 0]),
+            );
+        }
         ui::card(card)
     }
 
@@ -869,8 +973,9 @@ pub fn read() -> Snapshot {
             .iter()
             .filter(|v| v["properties"]["stream.monitor"].as_str() != Some("true"))
             .filter_map(|v| stream(v, "source"))
-            .filter(|s| s.app != METER && s.app != crate::spectrum::NAME && !s.app.is_empty())
+            .filter(|s| s.app != METER && s.app != crate::spectrum::NAME && s.app != "Tern cast" && !s.app.is_empty())
             .collect(),
+        cast_status: tern_common::cast::read_status(),
     }
 }
 

@@ -8,6 +8,7 @@
 #[allow(dead_code)]
 mod config;
 mod nightlight;
+mod cast;
 mod equalizer;
 mod visualizer;
 mod audio;
@@ -279,6 +280,7 @@ struct Shell {
     vis_win: Option<window::Id>,
     vis: Option<visualizer::Visualizer>,
     eq: equalizer::Equalizer,
+    cast: cast::Cast,
     overlay: Option<window::Id>,
     /// The search on the other monitors when it opens on all of them (pointer only: the keys
     /// stay with `overlay`).
@@ -1476,9 +1478,12 @@ impl Shell {
         night.apply(&config);
         let mut eq = equalizer::Equalizer::default();
         eq.apply(&config);
+        let mut cast = cast::Cast::default();
+        cast.apply(&config);
         let shell = Shell {
             night,
             eq,
+            cast,
             config,
             config_modified: config_modified(),
             power_cfg: tern_common::power::Power::load(),
@@ -3389,6 +3394,7 @@ impl Shell {
                     // the place for sunset may have changed, or wlsunset stopped
                     self.night.apply(&self.config);
                     self.eq.apply(&self.config);
+                    self.apply_cast();
                     return Task::none();
                 }
                 self.config_modified = m;
@@ -3397,6 +3403,7 @@ impl Shell {
                 theme::apply(&self.config);
                 self.night.apply(&self.config);
                 self.eq.apply(&self.config);
+                self.apply_cast();
                 let mut tasks = vec![self.sync_hot_corners(None)];
                 if self.config.bar_position != before.1 {
                     let anchor = self.config.bar_anchor();
@@ -3920,6 +3927,16 @@ impl Shell {
 
     fn sw_card_colour(&self) -> Color {
         overview_colour(self.config.switcher_card_colour, &self.config.switcher_card_custom)
+    }
+
+    /// Cast to the device the Sound page picked, or stop; when casting stopped by itself, the
+    /// setting goes off so it isn't started again.
+    fn apply_cast(&mut self) {
+        if self.cast.apply(&self.config) {
+            self.config.cast_device.clear();
+            self.config.save();
+            self.config_modified = config_modified();
+        }
     }
 
     /// Listen to what's playing while the side panel shows it playing in the Now playing card,

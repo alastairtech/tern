@@ -261,6 +261,8 @@ impl Visualizer {
         self.last = Some(now);
         self.t += dt;
 
+        // onto the new default output, when casting starts or stops (cheap when it hasn't)
+        self.capture.start("@DEFAULT_MONITOR@", "Tern visualizer");
         // auto gain: against the loudest band lately (falling back over a few seconds), and
         // stretched so the quiet parts drop away and the loud ones hit the top
         let bands = self.capture.bands();
