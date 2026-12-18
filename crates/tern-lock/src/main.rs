@@ -20,7 +20,7 @@ mod fonts;
 mod fingerprint;
 mod pam;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::widget::{Space, button, column, container, image, row, stack, text};
 use tern_common::wallpaper::{self, LockSource, Source, Wallpaper};
@@ -64,6 +64,15 @@ struct Lock {
     /// The fingerprint check: `None` when off or unavailable.
     finger: Option<fingerprint::Event>,
     finger_on: bool,
+    /// The reader is listening until then (see `wake_finger`), since `finger_since`; each
+    /// listen is a new `finger_wake`. `finger_rest` holds it off after it stopped working.
+    finger_until: Option<Instant>,
+    finger_since: Instant,
+    finger_wake: u64,
+    finger_rest: Option<Instant>,
+    /// The clocks at the last tick: the wall clock running ahead of the monotonic one means
+    /// the computer slept in between.
+    clocks: (Instant, std::time::SystemTime),
     background: Background,
     /// Darkening over the background, 0–0.9.
     dim: f32,
@@ -76,6 +85,28 @@ struct Lock {
     osk: tern_osk::Board,
     osk_up: bool,
     osk_offered: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Listen {
+    /// Already listening: on until then.
+    Longer(Instant),
+    /// Start listening afresh, until then.
+    Start(Instant),
+    /// Resting: not yet.
+    Not,
+}
+
+/// Someone's there at `now`: how the fingerprint reader should listen, given until when it's
+/// listening (and since when), and when it last stopped working.
+fn listen_until(until: Option<Instant>, since: Instant, rest: Option<Instant>, now: Instant) -> Listen {
+    if until.is_some() {
+        return Listen::Longer((now + fingerprint::LISTEN).min(since + fingerprint::MOST));
+    }
+    if rest.is_some_and(|t| now - t < Duration::from_secs(60)) {
+        return Listen::Not;
+    }
+    Listen::Start(now + fingerprint::LISTEN)
 }
 
 /// What is behind the clock (from ~/.config/tern/wallpaper.toml).
@@ -116,6 +147,8 @@ fn background(w: &Wallpaper) -> (Background, f32, Option<(std::path::PathBuf, u3
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// The mouse or a touch (keys wake the reader through `Key`).
+    Activity,
     Key(keyboard::Key, Option<String>, keyboard::Modifiers),
     Checked(Result<(), String>),
     Prepared(Option<std::path::PathBuf>),
@@ -168,6 +201,11 @@ impl Lock {
             full_name: String::new(),
             finger: None,
             finger_on: tern_common::account::Settings::load().fingerprint_unlock,
+            finger_until: None,
+            finger_since: Instant::now(),
+            finger_wake: 0,
+            finger_rest: None,
+            clocks: (Instant::now(), std::time::SystemTime::now()),
             background: Background::Colour(PANEL),
             dim: 0.0,
             opened: Default::default(),
@@ -186,6 +224,8 @@ impl Lock {
         let (bg, dim, prepare) = background(&Wallpaper::load());
         lock.background = bg;
         lock.dim = dim;
+        // listen for a finger at once: whoever locked or woke the computer is likely there
+        lock.wake_finger();
         // blurring takes a moment unless it is cached (Tern Settings prepares it); show the
         // plain colour meanwhile
         let task = match prepare {
@@ -198,6 +238,25 @@ impl Lock {
         (lock, task)
     }
 
+    /// Someone's there: listen for a finger, or keep listening a while longer (not past
+    /// `fingerprint::MOST` in one go, and not while the reader rests).
+    fn wake_finger(&mut self) {
+        if !self.finger_on || matches!(self.finger, Some(fingerprint::Event::GaveUp)) {
+            return;
+        }
+        let now = Instant::now();
+        match listen_until(self.finger_until, self.finger_since, self.finger_rest, now) {
+            Listen::Longer(t) => self.finger_until = Some(t),
+            Listen::Start(t) => {
+                self.finger_rest = None;
+                self.finger_wake += 1;
+                self.finger_since = now;
+                self.finger_until = Some(t);
+            }
+            Listen::Not => {}
+        }
+    }
+
     fn all_drawn(&self) -> bool {
         !self.opened.is_empty() && self.opened.iter().all(|id| self.drawn.contains(id))
     }
@@ -207,7 +266,7 @@ impl Lock {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let finger = if self.finger_on { Subscription::run(fingerprint::stream).map(Message::Finger) } else { Subscription::none() };
+        let finger = if self.finger_on && self.finger_until.is_some() { Subscription::run_with(self.finger_wake, |_| fingerprint::stream()).map(Message::Finger) } else { Subscription::none() };
         Subscription::batch([
             finger,
             if self.osk_offered { self.osk.subscription(self.osk_up).map(Message::Osk) } else { Subscription::none() },
@@ -223,6 +282,8 @@ impl Lock {
                 Event::Keyboard(keyboard::Event::KeyPressed { key, text, modifiers, .. }) => {
                     Some(Message::Key(key, text.map(|t| t.to_string()), modifiers))
                 }
+                // someone's there: wake the fingerprint reader
+                Event::Mouse(iced::mouse::Event::CursorMoved { .. } | iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. }) | Event::Touch(_) => Some(Message::Activity),
                 _ => None,
             }),
         ])
@@ -231,7 +292,23 @@ impl Lock {
     fn update(&mut self, message: Message) -> Task<Message> {
         use keyboard::key::Named;
         match message {
-            Message::Tick => {}
+            Message::Tick => {
+                let (mono, wall) = (Instant::now(), std::time::SystemTime::now());
+                let slept = wall.duration_since(self.clocks.1).unwrap_or_default().saturating_sub(mono - self.clocks.0) > Duration::from_secs(5);
+                self.clocks = (mono, wall);
+                if slept {
+                    // back from sleep: the reader starts afresh, as fprintd may have lost it
+                    self.finger_until = None;
+                    self.finger_rest = None;
+                    self.wake_finger();
+                } else if self.finger_until.is_some_and(|t| mono >= t) {
+                    self.finger_until = None;
+                    if !matches!(self.finger, Some(fingerprint::Event::GaveUp)) {
+                        self.finger = Some(fingerprint::Event::Asleep);
+                    }
+                }
+            }
+            Message::Activity => self.wake_finger(),
             Message::Opened(id) => {
                 self.opened.insert(id);
             }
@@ -273,6 +350,7 @@ impl Lock {
                 }
             }
             Message::Key(key, typed, mods) => {
+                self.wake_finger();
                 if self.checking {
                     return Task::none();
                 }
@@ -319,12 +397,22 @@ impl Lock {
                 }
             }
             Message::Finger(e) => {
+                if matches!(e, fingerprint::Event::Match | fingerprint::Event::GaveUp | fingerprint::Event::Asleep | fingerprint::Event::Resting | fingerprint::Event::Unavailable) {
+                    self.finger_until = None;
+                }
                 match e {
+                    fingerprint::Event::Resting => {
+                        self.finger_rest = Some(Instant::now());
+                        self.finger = Some(e);
+                    }
                     fingerprint::Event::Match => {
                         self.password.clear();
                         return Task::done(Message::UnLock);
                     }
-                    fingerprint::Event::Unavailable => self.finger = None,
+                    fingerprint::Event::Unavailable => {
+                        self.finger = None;
+                        self.finger_on = false;
+                    }
                     fingerprint::Event::NoMatch => {
                         self.failures += 1;
                         self.error = Some("Fingerprint not recognised".into());
@@ -365,6 +453,8 @@ impl Lock {
                 Some(fingerprint::Event::Retry) => "Didn't catch that: touch the reader again",
                 Some(fingerprint::Event::NextFinger) => "Touch the reader again to try your other fingers",
                 Some(fingerprint::Event::GaveUp) => "Too many tries with your finger: type your password",
+                Some(fingerprint::Event::Asleep) => "Press a key or move the mouse to use your fingerprint",
+                Some(fingerprint::Event::Resting) => "The fingerprint reader is resting: type your password, or try it again in a minute",
                 _ => "Enter to unlock · Esc to clear",
             };
             text(hint).font(self.font).size(13).color(DIM).into()
@@ -428,5 +518,24 @@ impl Lock {
             content.into()
         };
         stack![base, fill(Color { a: dim, ..Color::BLACK }), content].into()
+    }
+}
+
+#[cfg(test)]
+mod listen_tests {
+    use super::*;
+
+    #[test]
+    fn listens_a_while_then_rests() {
+        let t0 = Instant::now();
+        let s = |n: u64| Duration::from_secs(n);
+        // nothing going: start, for LISTEN
+        assert_eq!(listen_until(None, t0, None, t0), Listen::Start(t0 + fingerprint::LISTEN));
+        // moving the mouse keeps it going, but never past MOST since it started
+        assert_eq!(listen_until(Some(t0 + s(45)), t0, None, t0 + s(30)), Listen::Longer(t0 + s(75)));
+        assert_eq!(listen_until(Some(t0 + s(80)), t0, None, t0 + s(70)), Listen::Longer(t0 + fingerprint::MOST));
+        // a reader that stopped working is left alone a minute
+        assert_eq!(listen_until(None, t0, Some(t0), t0 + s(30)), Listen::Not);
+        assert_eq!(listen_until(None, t0, Some(t0), t0 + s(61)), Listen::Start(t0 + s(61) + fingerprint::LISTEN));
     }
 }
