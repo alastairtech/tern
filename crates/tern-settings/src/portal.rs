@@ -24,6 +24,18 @@ pub async fn pick_image_titled(title: &str, start: Option<PathBuf>) -> Result<Op
     first(req.send().await.map_err(|e| e.to_string())?.response())
 }
 
+/// Ask for a VPN's file: WireGuard's .conf or OpenVPN's .ovpn.
+pub async fn pick_vpn() -> Result<Option<PathBuf>, String> {
+    let req = SelectedFiles::open_file()
+        .title("Add a VPN")
+        .accept_label("Add")
+        .modal(true)
+        .multiple(false)
+        .filter(FileFilter::new("VPN files").glob("*.conf").glob("*.ovpn").glob("*.pcf"))
+        .filter(FileFilter::new("All files").glob("*"));
+    first(req.send().await.map_err(|e| e.to_string())?.response())
+}
+
 /// Ask for a folder.
 pub async fn pick_folder(title: &str) -> Result<Option<PathBuf>, String> {
     let req = SelectedFiles::open_file().title(title).accept_label("Choose").modal(true).multiple(false).directory(true);

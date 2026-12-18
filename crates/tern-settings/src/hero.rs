@@ -49,6 +49,9 @@ pub struct Data {
     pub apps: Vec<(String, String)>,
     pub zone: String,
     pub clock_24h: bool,
+    /// The connection in use (name, kind, address), and the VPN that's up.
+    pub net: Option<(String, String, String)>,
+    pub vpn: Option<String>,
     /// The default printer (or the first) and its state, and jobs waiting.
     pub printer: Option<(String, String)>,
     pub print_jobs: usize,
@@ -192,6 +195,7 @@ impl canvas::Program<Message> for Hero {
             Page::Gestures => gestures(&mut p, d),
             Page::Power => power(&mut p, d),
             Page::Printers => printers(&mut p, d),
+            Page::Network => network(&mut p, d),
             Page::Theme => theme(&mut p, d),
             Page::Wallpaper => wallpaper(&mut p),
             Page::UniBar => unibar(&mut p, d),
@@ -355,6 +359,55 @@ fn power(p: &mut Pen, d: &Data) {
         p.text(*name, x, ly, ui::SIZE - 1.0, if never { ui::dim() } else { ui::text_colour() }, Alignment::Center, false);
         p.text(minutes(*s), x, ly + 15.0, ui::SIZE - 3.0, ui::dim(), Alignment::Center, true);
     }
+}
+
+/// This computer joined to the internet by Wi-Fi waves or a cable (through a VPN's tunnel when
+/// one is up), with the connection's name and address, and the VPN.
+fn network(p: &mut Pen, d: &Data) {
+    let on = d.net.is_some();
+    let link = if on { p.accent } else { ui::line() };
+    // the computer
+    let (lx, ly) = (230.0, 50.0);
+    p.rect(lx, ly, 84.0, 54.0, 5.0, Some(ui::surface()), Some((ui::line(), 1.5)));
+    p.rect(lx + 6.0, ly + 6.0, 72.0, 40.0, 2.0, Some(ui::panel()), None);
+    p.rect(lx - 10.0, ly + 56.0, 104.0, 7.0, 3.5, Some(ui::surface2()), Some((ui::line(), 1.0)));
+    // the internet: a globe
+    let (gx, gy, r) = (480.0, 76.0, 34.0);
+    p.circle(gx, gy, r, Some(ui::surface()), Some((link, 1.5)));
+    for rx in [r * 0.45, r * 0.85] {
+        let e = Path::new(|b| b.ellipse(Elliptical { center: pt(gx, gy), radii: Vector::new(rx, r), rotation: Radians(0.0), start_angle: Radians(0.0), end_angle: Radians(std::f32::consts::TAU) }));
+        p.stroke(&e, alpha(link, 0.6), 1.0);
+    }
+    p.line(pt(gx - r, gy), pt(gx + r, gy), alpha(link, 0.6), 1.0);
+    p.line(pt(gx, gy - r), pt(gx, gy + r), alpha(link, 0.6), 1.0);
+    // between them: a tunnel when a VPN is up
+    let (a, b) = (pt(lx + 100.0, ly + 28.0), pt(gx - r - 12.0, gy));
+    if d.vpn.is_some() {
+        p.rect(a.x - 4.0, a.y - 13.0, b.x - a.x + 8.0, 26.0, 13.0, Some(alpha(p.accent, 0.12)), Some((alpha(p.accent, 0.6), 1.0)));
+    }
+    let wired = d.net.as_ref().is_some_and(|n| n.1 == "Wired");
+    if !on {
+        p.dash(a, b, ui::dim());
+    } else if wired {
+        p.line(a, b, link, 3.0);
+    } else {
+        // Wi-Fi: waves from the computer
+        let mid = pt((a.x + b.x) / 2.0, a.y);
+        for i in 0..3 {
+            let rr = 10.0 + i as f32 * 9.0;
+            let arc = Path::new(|bb| bb.arc(canvas::path::Arc { center: pt(mid.x - 26.0, mid.y), radius: rr, start_angle: Radians(-0.7), end_angle: Radians(0.7) }));
+            p.stroke(&arc, alpha(link, 1.0 - i as f32 * 0.25), 2.0);
+        }
+        p.dash(pt(mid.x + 14.0, mid.y), b, alpha(link, 0.7));
+    }
+    match &d.net {
+        Some((name, kind, ip)) => {
+            p.label(&kind.to_uppercase(), short(name, 24), 40.0, 40.0, Alignment::Start);
+            p.label("ADDRESS", if ip.is_empty() { "None yet".into() } else { ip.clone() }, 40.0, 100.0, Alignment::Start);
+        }
+        None => p.label("CONNECTION", "Not connected", 40.0, 40.0, Alignment::Start),
+    }
+    p.label("VPN", d.vpn.as_ref().map_or("Off".into(), |v| short(v, 20)), 660.0, 40.0, Alignment::End);
 }
 
 /// A printer with a page coming out, and the default printer's name, state and queue.

@@ -42,6 +42,7 @@ mod term;
 mod users;
 mod timeweather;
 mod powerpage;
+mod network;
 mod printers;
 mod gestures;
 mod region;
@@ -69,6 +70,7 @@ pub enum Page {
     System,
     Displays,
     Sound,
+    Network,
     Input,
     Gestures,
     Power,
@@ -100,6 +102,7 @@ impl Page {
             Page::Gestures => "gestures",
             Page::Power => "power",
             Page::Printers => "printers",
+            Page::Network => "network",
             Page::Theme => "theme",
             Page::Wallpaper => "wallpaper",
             Page::UniBar => "unibar",
@@ -145,6 +148,7 @@ impl Page {
             "notifications" | "notification" | "osd" | "dnd" => Some(Page::Notifications),
             "power" | "battery" | "idle" | "sleep" => Some(Page::Power),
             "printers" | "printer" | "printing" | "print" | "cups" => Some(Page::Printers),
+            "network" | "networks" | "internet" | "wifi" | "wi-fi" | "wired" | "ethernet" | "vpn" | "hotspot" => Some(Page::Network),
             "time" | "timezone" | "location" | "weather" => Some(Page::TimeWeather),
             "region" | "language" | "languages" | "locale" | "formats" => Some(Page::Region),
             "users" | "user" | "account" | "fingerprint" => Some(Page::Users),
@@ -165,6 +169,7 @@ pub enum Message {
     Wall(wall::Msg),
     Bar(unibar::Msg),
     Printers(printers::Msg),
+    Network(network::Msg),
     Region(region::Msg),
     Themes(themes::Msg),
     Look(look::Msg),
@@ -207,6 +212,7 @@ struct Settings {
     windows: look::Windows,
     themes: themes::Themes,
     printers: printers::Printers,
+    network: network::Network,
     region: region::Region,
     input: input::InputPage,
     gestures: gestures::Gestures,
@@ -253,13 +259,14 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), sound: sound::Sound::new(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), network: network::Network::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), sound: sound::Sound::new(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
         // pages that load when opened, opened from the start (`tern-settings region`)
         let first = match page {
             Page::Printers => s.printers.opened(),
+            Page::Network => s.network.opened(),
             Page::Region => s.region.opened(),
             Page::Sound => s.sound.opened(),
             _ => Task::none(),
@@ -286,6 +293,7 @@ impl Settings {
             Page::Displays => self.displays.refresh(),
             Page::Privacy => self.privacy.refresh(),
             Page::Printers => self.printers.opened(),
+            Page::Network => self.network.opened(),
             Page::Region => self.region.opened(),
             Page::Sound => self.sound.opened(),
             _ => Task::none(),
@@ -297,6 +305,7 @@ impl Settings {
             Message::SystemInfo(i) => self.system = Some(i),
             Message::Displays(m) => return self.displays.update(m),
             Message::Printers(m) => return self.printers.update(m),
+            Message::Network(m) => return self.network.update(m),
             Message::Region(m) => return self.region.update(m),
             Message::Page(p) => {
                 let changed = self.page != p;
@@ -459,6 +468,10 @@ impl Settings {
                 // jobs come and go, and setting printing up finishes in a terminal
                 if self.page == Page::Printers {
                     return Task::batch([slide, self.printers.refresh()]);
+                }
+                // cables, VPNs and networks come and go
+                if self.page == Page::Network {
+                    return Task::batch([slide, self.network.refresh()]);
                 }
                 // devices plugged in, apps starting and stopping sound
                 if self.page == Page::Sound {
@@ -654,10 +667,13 @@ impl Settings {
         let ((lock, off, sleep), on_battery) = self.power.idle_now();
         let (name, fingers, others) = self.users.summary();
         let (printer, print_jobs) = self.printers.summary();
+        let (net, vpn) = self.network.summary();
         let (language, region_date) = self.region.summary();
         let accent = ui::accent();
         let hex = |v: f32| (v * 255.0).round() as u8;
         hero::Data {
+            net,
+            vpn,
             printer,
             print_jobs,
             language,
@@ -717,6 +733,7 @@ impl Settings {
             Page::Notifications => notifications::view(&self.bar.cfg),
             Page::Power => self.power.view(),
             Page::Printers => self.printers.view(),
+            Page::Network => self.network.view(),
             Page::TimeWeather => self.timeweather.view(),
             Page::Region => self.region.view(),
             Page::Users => self.users.view(),

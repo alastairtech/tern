@@ -1930,7 +1930,7 @@ impl Shell {
                 return Task::perform(network::details(false), Message::NetRead);
             }
             Message::NetSettings => {
-                spawn(&["nm-connection-editor"]);
+                spawn(&["tern-settings", "network"]);
                 let close = self.update(Message::SwitcherClose);
                 return Task::batch([close, self.update(Message::CloseNetwork)]);
             }

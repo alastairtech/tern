@@ -49,6 +49,7 @@ pub const PAGES: &[Page] = &[
     Page { arg: "system", name: "This computer", group: Hardware, blurb: "Processor, memory, storage and battery at a glance", short: "This computer at a glance", keys: "system about hardware specs info cpu ram disk uptime" },
     Page { arg: "displays", name: "Displays", group: Hardware, blurb: "Arrangement, resolution, refresh rate, scale and night light", short: "Layout, scale, night light", keys: "monitors screens night light" },
     Page { arg: "sound", name: "Sound", group: Hardware, blurb: "Speakers, headphones and microphones, the equalizer, each app's volume, and system sounds", short: "Speakers, mics, app volume", keys: "audio volume speakers headphones microphone mic pipewire pulseaudio" },
+    Page { arg: "network", name: "Network", group: Hardware, blurb: "Wi-Fi, wired, VPNs, sharing as a hotspot, and IP addresses and DNS", short: "Wi-Fi, wired, VPN, hotspot", keys: "internet wifi wi-fi wireless ethernet wired lan vpn wireguard openvpn hotspot tether ip dns networkmanager" },
     Page { arg: "input", name: "Keyboard & mouse", group: Hardware, blurb: "Keyboard layout and repeat, the mouse and the touchpad", short: "Keyboard, mouse, touchpad", keys: "input keyboard mouse touchpad trackpad pointer" },
     Page { arg: "gestures", name: "Touchscreen gestures", group: Hardware, blurb: "Swipes in from the screen's edges, and three- and four-finger swipes and taps", short: "Edge and finger swipes", keys: "touch touchscreen gestures swipe tap fingers tablet edge" },
     Page { arg: "power", name: "Power", group: Hardware, blurb: "Idle, sleep, battery and power profiles", short: "Idle, sleep and battery", keys: "battery sleep suspend idle" },
@@ -73,6 +74,13 @@ const fn s(page: &'static str, section: &'static str, name: &'static str, keys: 
 }
 
 pub const SETTINGS: &[Setting] = &[
+    // Network
+    s("network", "Wi-Fi", "Wi-Fi", "wireless wlan on off"),
+    s("network", "Saved Wi-Fi networks", "Saved Wi-Fi networks", "forget known remembered auto connect password"),
+    s("network", "Wired", "Wired", "ethernet cable lan port"),
+    s("network", "VPN", "VPN", "wireguard openvpn tailscale import tunnel"),
+    s("network", "Hotspot", "Hotspot", "tether share internet access point"),
+    s("network", "Saved Wi-Fi networks", "IP address and DNS", "static manual dhcp gateway dns ip address"),
     // Displays
     s("displays", "Arrangement", "Arrange displays", "layout position multi monitor"),
     s("displays", "Display", "Use this display", "enable disable turn off monitor"),
