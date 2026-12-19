@@ -19,6 +19,11 @@ pub struct Media {
 }
 
 impl Media {
+    /// The player's app, to find its icon by: `firefox.instance_1_64` is `firefox`.
+    pub fn app_id(&self) -> &str {
+        self.player.split(".instance").next().unwrap_or(&self.player)
+    }
+
     /// "Spotify", "Firefox": the app playing it.
     pub fn source(&self) -> String {
         let name = self.player.split('.').next().unwrap_or("");

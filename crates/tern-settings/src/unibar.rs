@@ -37,7 +37,6 @@ pub enum Msg {
     DragStart(BarItem),
     DragOver(usize),
     DragEnd,
-    BatteryScale(bool),
     Clock24(bool),
     ShowDate(bool),
     WeekStart(WeekStart),
@@ -145,7 +144,6 @@ impl UniBar {
                 v.iter_mut().filter(|x| x.item == item).for_each(|x| x.text = b);
                 c.bar_items = v;
             }
-            Msg::BatteryScale(b) => c.battery_scale_to_limit = b,
             Msg::Clock24(b) => c.clock_24h = b,
             Msg::ShowDate(b) => c.show_date = b,
             Msg::WeekStart(w) => c.week_start = w,
@@ -188,6 +186,7 @@ impl UniBar {
                     panel_cards: old.panel_cards.clone(),
                     panel_gpu: old.panel_gpu.clone(),
                     panel_net: old.panel_net.clone(),
+                    panel_graphs: old.panel_graphs,
                     notify_position: old.notify_position,
                     notify_seconds: old.notify_seconds,
                     notify_max: old.notify_max,
@@ -337,9 +336,6 @@ impl UniBar {
         let slider = |title: &str, v: u32, r: std::ops::RangeInclusive<f32>, unit: &str, f: fn(f32) -> Msg| ui::slider_row(title, v, r, unit, move |x| m(f(x)), Message::Noop);
 
         // bar
-        let charge_limit = std::fs::read_dir("/sys/class/power_supply").ok().into_iter().flatten().flatten().any(|e| {
-            std::fs::read_to_string(e.path().join("charge_control_end_threshold")).is_ok_and(|t| t.trim().parse::<u32>().is_ok_and(|v| v < 100))
-        });
         let bar = ui::card(column![
             ui::choice(
                 "Position",
@@ -364,13 +360,6 @@ impl UniBar {
             slider("Background opacity", c.bar_opacity, 0.0..=100.0, " %", Msg::BarOpacity),
             ui::divider(),
             slider("Height", c.bar_height, 24.0..=44.0, " px", Msg::BarHeight),
-            ui::divider(),
-            ui::toggle_row(
-                "Scale to charge limit",
-                if charge_limit { "Show 100% when charged to the battery's limit, like DMS" } else { "Show 100% at the charge limit (this battery has none set)" },
-                c.battery_scale_to_limit,
-                |b| m(Msg::BatteryScale(b))
-            ),
         ]);
 
         // items, dragged into order

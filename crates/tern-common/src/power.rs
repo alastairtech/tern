@@ -72,6 +72,10 @@ pub struct Power {
     /// Power profile to switch to on AC and on battery ("" leaves it alone).
     pub ac_profile: String,
     pub battery_profile: String,
+    /// Screen brightness to set on AC and on battery, in percent (0 leaves it alone): when
+    /// tern-shell starts, and when the power source changes.
+    pub ac_brightness: u8,
+    pub battery_brightness: u8,
 }
 
 impl Default for Power {
@@ -85,6 +89,8 @@ impl Default for Power {
             auto_power_saver: false,
             ac_profile: String::new(),
             battery_profile: String::new(),
+            ac_brightness: 0,
+            battery_brightness: 0,
         }
     }
 }
@@ -137,6 +143,11 @@ impl Power {
 
     pub fn modified() -> Option<std::time::SystemTime> {
         std::fs::metadata(path()).and_then(|m| m.modified()).ok()
+    }
+
+    /// The screen brightness for the power source, when one is set.
+    pub fn brightness(&self, on_battery: bool) -> Option<u8> {
+        Some(if on_battery { self.battery_brightness } else { self.ac_brightness }).filter(|b| *b > 0).map(|b| b.min(100))
     }
 
     /// The timeouts for the power source in use.
@@ -259,6 +270,14 @@ mod tests {
         assert!(p.auto_power_saver && p.lock_before_suspend);
         assert_eq!(p.ac_profile, "balanced");
         assert_eq!(p.battery_profile, "power-saver");
+    }
+
+    #[test]
+    fn brightness_per_source_or_left_alone() {
+        let p = Power { ac_brightness: 90, battery_brightness: 0, ..Power::default() };
+        assert_eq!(p.brightness(false), Some(90));
+        assert_eq!(p.brightness(true), None);
+        assert_eq!(Power::default().brightness(false), None);
     }
 
     #[test]

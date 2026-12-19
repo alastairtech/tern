@@ -181,12 +181,12 @@ impl<Message> canvas::Program<Message> for Graph<'_> {
     fn draw(&self, _: &(), renderer: &Renderer, _: &Theme, bounds: Rectangle, _: mouse::Cursor) -> Vec<Geometry> {
         let geo = self.cache.draw(renderer, bounds.size(), |frame: &mut Frame| {
             let (w, h) = (frame.width(), frame.height());
-            // faint guides at a half and the floor
-            for y in [h * 0.5, h - 0.5] {
-                frame.stroke(&Path::line(Point::new(0.0, y), Point::new(w, y)), Stroke::default().with_color(self.guide).with_width(1.0));
-            }
+            // a dotted guide at a half
+            let dots = Stroke { line_dash: canvas::LineDash { segments: &[1.5, 4.0], offset: 0 }, ..Stroke::default().with_color(self.guide).with_width(1.0) };
+            frame.stroke(&Path::line(Point::new(0.0, (h * 0.5).round() + 0.5), Point::new(w, (h * 0.5).round() + 0.5)), dots);
             let max = self.max.unwrap_or(100.0).max(f32::EPSILON);
-            for (data, color) in std::iter::once((self.data, self.color)).chain(self.second) {
+            // the second series under the first, so the first (the main one) reads on top
+            for (data, color) in self.second.into_iter().chain(std::iter::once((self.data, self.color))) {
                 series(frame, data, color, max);
             }
         });
@@ -194,39 +194,53 @@ impl<Message> canvas::Program<Message> for Graph<'_> {
     }
 }
 
+/// Room above the top of a graph, for the line's glow and the latest reading's halo.
+const HEAD: f32 = 6.0;
+
 fn series(frame: &mut Frame, data: &VecDeque<f32>, color: Color, max: f32) {
-            let (w, h) = (frame.width(), frame.height());
-            let n = data.len();
-            if n < 2 {
-                return;
-            }
-            // the whole span across the width: a short history starts part way along
-            let step = w / (POINTS - 1) as f32;
-            let x0 = w - (n - 1) as f32 * step;
-            // 2 px of room at the top so a full line isn't cut
-            let y = |v: f32| 2.0 + (h - 3.0) * (1.0 - (v / max).clamp(0.0, 1.0));
-            let pts: Vec<Point> = data.iter().enumerate().map(|(i, v)| Point::new(x0 + i as f32 * step, y(*v))).collect();
-            let line = Path::new(|b| {
-                b.move_to(pts[0]);
-                for p in &pts[1..] {
-                    b.line_to(*p);
-                }
-            });
-            let area = Path::new(|b| {
-                b.move_to(Point::new(pts[0].x, h));
-                for p in &pts {
-                    b.line_to(*p);
-                }
-                b.line_to(Point::new(pts[n - 1].x, h));
-                b.close();
-            });
-            let fill = gradient::Linear::new(Point::new(0.0, 0.0), Point::new(0.0, h))
-                .add_stop(0.0, Color { a: 0.38, ..color })
-                .add_stop(1.0, Color { a: 0.02, ..color });
-            frame.fill(&area, fill);
-            frame.stroke(&line, Stroke::default().with_color(color).with_width(1.5).with_line_join(canvas::LineJoin::Round));
-            // the latest reading
-            frame.fill(&Path::circle(pts[n - 1], 2.5), color);
+    let (w, h) = (frame.width(), frame.height());
+    let n = data.len();
+    if n < 2 {
+        return;
+    }
+    // the whole span across the width: a short history starts part way along
+    let step = w / (POINTS - 1) as f32;
+    let x0 = w - (n - 1) as f32 * step;
+    let y = |v: f32| HEAD + (h - HEAD - 1.0) * (1.0 - (v / max).clamp(0.0, 1.0));
+    let pts: Vec<Point> = data.iter().enumerate().map(|(i, v)| Point::new(x0 + i as f32 * step, y(*v))).collect();
+    // a smooth curve through the readings (Catmull-Rom), kept inside the graph
+    let curve = |b: &mut canvas::path::Builder| {
+        for i in 0..n - 1 {
+            let (p0, p1, p2, p3) = (pts[i.saturating_sub(1)], pts[i], pts[i + 1], pts[(i + 2).min(n - 1)]);
+            let c = |p: Point, d: (f32, f32)| Point::new(p.x + d.0 / 6.0, (p.y + d.1 / 6.0).clamp(HEAD, h));
+            b.bezier_curve_to(c(p1, (p2.x - p0.x, p2.y - p0.y)), c(p2, (p1.x - p3.x, p1.y - p3.y)), p2);
+        }
+    };
+    let line = Path::new(|b| {
+        b.move_to(pts[0]);
+        curve(b);
+    });
+    let area = Path::new(|b| {
+        b.move_to(Point::new(pts[0].x, h));
+        b.line_to(pts[0]);
+        curve(b);
+        b.line_to(Point::new(pts[n - 1].x, h));
+        b.close();
+    });
+    let fill = gradient::Linear::new(Point::new(0.0, HEAD), Point::new(0.0, h))
+        .add_stop(0.0, Color { a: 0.45, ..color })
+        .add_stop(0.6, Color { a: 0.12, ..color })
+        .add_stop(1.0, Color { a: 0.0, ..color });
+    frame.fill(&area, fill);
+    let round = |s: Stroke<'static>| Stroke { line_join: canvas::LineJoin::Round, line_cap: canvas::LineCap::Round, ..s };
+    // a soft glow under a crisp line
+    frame.stroke(&line, round(Stroke::default().with_color(Color { a: 0.18, ..color }).with_width(5.0)));
+    frame.stroke(&line, round(Stroke::default().with_color(color).with_width(1.75)));
+    // the latest reading, ringed
+    let last = pts[n - 1];
+    let last = Point::new(last.x.min(w - 4.0), last.y);
+    frame.fill(&Path::circle(last, 5.0), Color { a: 0.25, ..color });
+    frame.fill(&Path::circle(last, 2.75), color);
 }
 
 #[cfg(test)]

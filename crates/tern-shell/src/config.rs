@@ -419,6 +419,16 @@ fn yes() -> bool {
     true
 }
 
+/// How the side panel's System card draws CPU, memory, GPU and network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SysGraphs {
+    /// The last five minutes, as a line.
+    History,
+    /// How busy it is now, as a bar.
+    Bars,
+}
+
 /// The first day of the week in the calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -511,8 +521,6 @@ pub struct Config {
     pub show_network: bool,
     #[serde(skip_serializing)]
     pub show_battery: bool,
-    /// Show the battery as a share of its charge limit, so charged to the limit reads 100%.
-    pub battery_scale_to_limit: bool,
     pub clock_24h: bool,
     pub show_date: bool,
     pub week_start: WeekStart,
@@ -583,6 +591,8 @@ pub struct Config {
     /// The network interface the System card shows: empty for the one the internet is on,
     /// "none" to leave it out.
     pub panel_net: String,
+    /// The System card's graphs: the last five minutes, or bars of the use now.
+    pub panel_graphs: SysGraphs,
     /// Notifications (Settings → Notifications): where toasts appear, how long they stay
     /// (seconds, when the app doesn't say), how many at once, do not disturb, keeping them in
     /// the side panel, and apps whose notifications don't pop up.
@@ -670,7 +680,6 @@ impl Default for Config {
             show_volume: true,
             show_network: true,
             show_battery: true,
-            battery_scale_to_limit: true,
             clock_24h: true,
             show_date: true,
             week_start: WeekStart::Monday,
@@ -736,6 +745,7 @@ impl Default for Config {
             cast_name: String::new(),
             cast_offset_ms: 0,
             panel_spectrum: true,
+            panel_graphs: SysGraphs::History,
             visualizer_style: 0,
             visualizer_info: false,
             visualizer_cycle: false,

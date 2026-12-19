@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, SwitcherStyle};
+use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, SwitcherStyle, SysGraphs};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -34,6 +34,8 @@ impl std::fmt::Display for Opt {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
+    /// The System card's graphs: history or bars.
+    PanelGraphs(SysGraphs),
     /// Super by itself: off, one tap or a double tap opens the overview.
     SuperTap(SuperTap),
     Sticky(bool),
@@ -121,6 +123,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         }
         Msg::PanelGpu(v) => c.panel_gpu = v,
         Msg::PanelNet(v) => c.panel_net = v,
+        Msg::PanelGraphs(g) => c.panel_graphs = g,
         Msg::PanelSpectrum(b) => c.panel_spectrum = b,
         Msg::CardShow(card, b) => {
             let mut v = c.cards();
@@ -211,6 +214,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.panel_cards = d.panel_cards;
             c.panel_gpu = d.panel_gpu;
             c.panel_net = d.panel_net;
+            c.panel_graphs = d.panel_graphs;
             c.panel_spectrum = d.panel_spectrum;
         }
     }
@@ -317,6 +321,12 @@ fn system_settings(c: &Config, st: &State) -> El {
     let nets = st.nets.iter().map(|n| opt(n, n.clone())).collect();
     let (net_opts, net_sel) = list(&c.panel_net, "Automatic: the one the internet is on", nets);
     let body = column![
+        ui::choice(
+            "Graphs",
+            "History: the last five minutes as a line. Bars: how busy each is right now",
+            [("History", SysGraphs::History), ("Bars", SysGraphs::Bars)].into_iter().map(|(n, g)| (n, c.panel_graphs == g, m(Msg::PanelGraphs(g)))).collect(),
+        ),
+        ui::divider(),
         ui::row_with(
             "GPU",
             "How busy it is. Intel cards report the time they're awake, which runs a little above their real use",

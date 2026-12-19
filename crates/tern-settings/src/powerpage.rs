@@ -59,6 +59,9 @@ pub enum Msg {
     AutoSaver(bool),
     AcProfile(Profile),
     BatteryProfile(Profile),
+    /// Set a brightness on battery (true) or AC (false), or not; the level (saved on release).
+    BrightnessOn(bool, bool),
+    Brightness(bool, f32),
 }
 
 fn m(msg: Msg) -> Message {
@@ -73,6 +76,16 @@ pub struct PowerPage {
     /// Hibernate and suspend-then-hibernate work here.
     can_hibernate: bool,
     status: Option<Result<String, String>>,
+    /// There's a backlight to set (a laptop's screen).
+    has_backlight: bool,
+}
+
+/// The screen's brightness now, in percent.
+fn backlight_now() -> Option<u8> {
+    let dev = std::fs::read_dir("/sys/class/backlight").ok()?.next()?.ok()?;
+    let read = |f: &str| std::fs::read_to_string(dev.path().join(f)).ok()?.trim().parse::<u64>().ok();
+    let (cur, max) = (read("brightness")?, read("max_brightness")?);
+    Some((cur * 100 / max.max(1)).clamp(1, 100) as u8)
 }
 
 /// logind says this computer can hibernate.
@@ -92,7 +105,11 @@ impl PowerPage {
 
     pub fn new() -> PowerPage {
         let has_battery = power::has_battery();
-        PowerPage { cfg: Power::load(), battery_tab: has_battery && power::on_battery(), has_battery, can_hibernate: can_hibernate(), status: None }
+        PowerPage { cfg: Power::load(), battery_tab: has_battery && power::on_battery(), has_battery, can_hibernate: can_hibernate(), status: None, has_backlight: backlight_now().is_some() }
+    }
+
+    fn brightness_mut(&mut self, battery: bool) -> &mut u8 {
+        if battery { &mut self.cfg.battery_brightness } else { &mut self.cfg.ac_brightness }
     }
 
     fn idle_mut(&mut self) -> &mut Idle {
@@ -132,6 +149,15 @@ impl PowerPage {
             Msg::AutoSaver(b) => self.cfg.auto_power_saver = b,
             Msg::AcProfile(p) => self.cfg.ac_profile = p.0,
             Msg::BatteryProfile(p) => self.cfg.battery_profile = p.0,
+            Msg::BrightnessOn(battery, on) => {
+                // starting from the brightness now
+                let v = if on { backlight_now().unwrap_or(if battery { 50 } else { 80 }) } else { 0 };
+                *self.brightness_mut(battery) = v;
+            }
+            Msg::Brightness(battery, v) => {
+                *self.brightness_mut(battery) = v.round().clamp(1.0, 100.0) as u8;
+                return;
+            }
         }
         match self.cfg.save() {
             Ok(()) => {
@@ -241,6 +267,29 @@ impl PowerPage {
             ));
         }
         body = body.push(ui::section("POWER PROFILES")).push(ui::card(prof));
+
+        if self.has_backlight {
+            // a switch for each power source, and its level under it when on
+            let source = |battery: bool, title: &str, hint: &str| {
+                let v = if battery { c.battery_brightness } else { c.ac_brightness };
+                let mut col = column![ui::toggle_row(title, hint, v > 0, move |on| m(Msg::BrightnessOn(battery, on)))];
+                if v > 0 {
+                    col = col.push(
+                        iced::widget::container(ui::slider_row("Brightness", v as u32, 1.0..=100.0, " %", move |x| m(Msg::Brightness(battery, x)), m(Msg::Save)))
+                            .padding(iced::Padding { bottom: 6.0, ..Default::default() }),
+                    );
+                }
+                col
+            };
+            let mut bright = column![source(false, "On AC power", "Set the screen to this brightness when plugged in")];
+            if self.has_battery {
+                bright = bright.push(ui::divider()).push(source(true, "On battery", "Set the screen to this brightness when unplugged"));
+            }
+            body = body
+                .push(ui::section("SCREEN BRIGHTNESS"))
+                .push(ui::card(bright))
+                .push(text("Also set when you log in. You can still change it from the side panel or the brightness keys.").size(ui::SIZE - 2.0).color(ui::dim()));
+        }
 
         match &self.status {
             Some(Ok(s)) => body = body.push(text(s.clone()).size(ui::SIZE - 1.0).color(ui::dim())),

@@ -95,6 +95,8 @@ pub struct Palette {
     /// The veil over the desktop behind the overview and dialogs.
     pub scrim: u32,
     pub error: u32,
+    /// Warnings short of an error: a low battery.
+    pub warning: u32,
 }
 
 pub const DARK: Palette = Palette {
@@ -111,6 +113,7 @@ pub const DARK: Palette = Palette {
     card_line: 0x232c38,
     scrim: 0x05080c,
     error: 0xe86868,
+    warning: 0xe8c25a,
 };
 
 pub const DIM: Palette = Palette {
@@ -127,6 +130,7 @@ pub const DIM: Palette = Palette {
     card_line: 0x343c47,
     scrim: 0x10141a,
     error: 0xee7b7b,
+    warning: 0xedcb6f,
 };
 
 pub const LIGHT: Palette = Palette {
@@ -143,6 +147,7 @@ pub const LIGHT: Palette = Palette {
     card_line: 0xdce2e9,
     scrim: 0xe8ecf1,
     error: 0xc53b3b,
+    warning: 0xa97c06,
 };
 
 #[cfg(test)]

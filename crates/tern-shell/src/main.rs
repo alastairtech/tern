@@ -106,6 +106,9 @@ mod theme {
     pub fn error() -> Color {
         rgb(p().error)
     }
+    pub fn warning() -> Color {
+        rgb(p().warning)
+    }
     /// Text and icons on the accent colour: dark in every mode, as the accents are all bright.
     pub fn on_accent() -> Color {
         rgb(tern_common::palette::DARK.panel)
@@ -714,6 +717,44 @@ fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Op
     }
     line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::dim() }));
     tile_button(line.into(), on, open, section)
+}
+
+/// At or under this percent, on battery, the battery is critical (red); under the low threshold
+/// it's low (yellow).
+const BATTERY_CRITICAL: f32 = 5.0;
+
+/// The battery's colour at `percent`: the accent while charging or fine, yellow when low, red
+/// when critical.
+fn battery_colour(percent: f32, b: &power::Battery, low_threshold: u8) -> Color {
+    match percent {
+        _ if b.state != "discharging" => theme::accent(),
+        p if p <= BATTERY_CRITICAL => theme::error(),
+        p if p < low_threshold as f32 => theme::warning(),
+        _ => theme::accent(),
+    }
+}
+
+/// A level as a bar of `n` segments, the last one in part filled to the percent (the battery,
+/// the System card's bars).
+fn segments<'a>(percent: f32, colour: Color, girth: f32, n: usize) -> Element<'a, Message> {
+    let step = 100.0 / n as f32;
+    let radius = (girth / 2.0).min(2.0);
+    let seg = move |c: Color| container(Space::new()).width(Length::Fill).height(Length::Fill).style(move |_| container::Style { background: Some(c.into()), ..Default::default() });
+    row((0..n).map(|i| {
+        // this segment's share of the charge, in thousandths
+        let full = (((percent - i as f32 * step) / step).clamp(0.0, 1.0) * 1000.0).round() as u16;
+        let mut r = row![].width(Length::Fill).height(girth);
+        if full > 0 {
+            r = r.push(container(seg(colour)).width(Length::FillPortion(full)));
+        }
+        if full < 1000 {
+            r = r.push(container(seg(theme::line())).width(Length::FillPortion(1000 - full)));
+        }
+        container(r).width(Length::Fill).clip(true).style(move |_| container::Style { border: Border { radius: radius.into(), ..Default::default() }, ..Default::default() }).into()
+    }))
+    .spacing(if n > 12 { 2 } else { 3 })
+    .width(Length::Fill)
+    .into()
 }
 
 /// One of a few, as a strip of buttons: the battery card's power-mode look.
@@ -1484,6 +1525,7 @@ impl Shell {
             ..Self::default()
         };
         let mut shell = shell;
+        shell.apply_source_brightness();
         let bg = shell.refresh_switcher_bg();
         let shots = Task::perform(screenshot::recent(SHOTS), Message::ShotsRead);
         let corners = shell.sync_hot_corners(Some(screen_names()));
@@ -3431,8 +3473,13 @@ impl Shell {
                 let pm = tern_common::power::Power::modified();
                 if pm != self.power_cfg_modified {
                     self.power_cfg_modified = pm;
+                    let before = self.power_cfg.brightness(self.on_battery);
                     self.power_cfg = tern_common::power::Power::load();
                     self.apply_idle();
+                    // set on the Power page for the source in use: show it now
+                    if self.power_cfg.brightness(self.on_battery) != before {
+                        self.apply_source_brightness();
+                    }
                 }
                 let on_battery = tern_common::power::on_battery();
                 let mut tasks = vec![];
@@ -3440,6 +3487,7 @@ impl Shell {
                     self.on_battery = on_battery;
                     self.saver_on = false;
                     self.apply_idle();
+                    self.apply_source_brightness();
                     let p = if on_battery { &self.power_cfg.battery_profile } else { &self.power_cfg.ac_profile };
                     if !p.is_empty() {
                         tasks.push(Task::perform(power::set_profile(p.clone()), Message::ProfileSet));
@@ -3627,6 +3675,20 @@ impl Shell {
         row![me, container(middle).center_x(Length::Fill), right].spacing(10).align_y(Alignment::Center).padding([4, 6]).into()
     }
 
+    /// The battery's charge, the one figure every display shows: the kernel's (as the bar and
+    /// the toasts read it), else UPower's rounded the same way.
+    fn battery_percent(&self, b: &power::Battery) -> f32 {
+        self.status.battery.map_or(b.percent.round(), |(p, _)| p as f32)
+    }
+
+    /// Set the screen to the brightness the Power page gives the power source in use (if any).
+    fn apply_source_brightness(&mut self) {
+        if let Some(b) = self.power_cfg.brightness(self.on_battery) {
+            self.pane.brightness = Some(b);
+            spawn(&["tern-shell", "brightness", &b.to_string()]);
+        }
+    }
+
     /// The side panel's now playing card: the cover, the track, where it's at and the controls
     /// under it.
     fn media_card(&self) -> Element<'_, Message> {
@@ -3647,7 +3709,12 @@ impl Shell {
         const ART: f32 = 76.0;
         let art: Element<'_, Message> = match &self.art {
             Some((url, h)) if *url == m.art_url => image(h.clone()).width(ART).height(ART).border_radius(12.0).content_fit(iced::ContentFit::Cover).into(),
-            _ => container(svg(svg::Handle::from_memory(glyphs.music)).width(30).height(30).style(|_, _| svg::Style { color: Some(theme::accent()) }))
+            // no cover: the app playing it, else a note
+            _ => container(match search::window_icon(&self.apps, m.app_id()) {
+                Some(p) if p.extension().is_some_and(|e| e == "svg") => Element::from(svg(p).width(44).height(44)),
+                Some(p) => image(p).width(44).height(44).into(),
+                None => svg(svg::Handle::from_memory(glyphs.music)).width(30).height(30).style(|_, _| svg::Style { color: Some(theme::accent()) }).into(),
+            })
                 .center_x(ART)
                 .center_y(ART)
                 .style(|_| container::Style { background: Some(Color { a: 0.14, ..theme::accent() }.into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() })
@@ -4422,9 +4489,8 @@ impl Shell {
                     let glyph = icon(glyphs.volume(v, muted), if muted { theme::dim() } else { theme::accent() });
                     status(glyph, (it.text && !muted).then(|| dim(v.to_string())), Message::ToggleVolume)
                 }),
-                BarItem::Battery if it.show => self.status.battery_shown(self.config.battery_scale_to_limit).map(|(b, plugged)| {
-                    // low is judged on the real charge, not the scaled figure
-                    let low = !plugged && self.status.battery.is_some_and(|(raw, _)| raw < self.power_cfg.low_threshold);
+                BarItem::Battery if it.show => self.status.battery.map(|(b, plugged)| {
+                    let low = !plugged && b < self.power_cfg.low_threshold;
                     let color = if low { theme::error() } else { theme::dim() };
                     let glyph = icon(glyphs.battery(b, plugged), if low { theme::error() } else { theme::accent() });
                     status(glyph, it.text.then(|| text(format!("{b}%")).font(theme::mono()).size(ts).color(color)), Message::TogglePower)
@@ -5235,9 +5301,12 @@ impl Shell {
             .into(),
             None => container(icon((ph * 0.4).clamp(32.0, 96.0))).center(Length::Fill).into(),
         };
+        // a box behind the icon when there's no picture; none behind a picture, so where the
+        // window is a different shape from the card it's see-through rather than grey
+        let boxed = !self.thumbs.contains_key(&w.id);
         let preview = container(preview).width(pw).height(ph).clip(true).style(move |_| container::Style {
-            background: Some(theme::surface().into()),
-            border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
+            background: boxed.then(|| theme::surface().into()),
+            border: Border { color: if boxed { theme::line() } else { Color::TRANSPARENT }, width: 1.0, radius: 6.0.into() },
             ..Default::default()
         });
         // close button: an X in an accented box, top right
@@ -5682,8 +5751,8 @@ impl Shell {
             row![
                 svg(svg::Handle::from_memory(icon)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::dim()) }),
                 slider(0.0..=100.0, v, msg).step(1.0_f32).style(|_, _| slider::Style {
-                    rail: slider::Rail { backgrounds: (theme::text().into(), theme::line().into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
-                    handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::text().into(), border_width: 2.0, border_color: theme::card() },
+                    rail: slider::Rail { backgrounds: (theme::accent().into(), theme::line().into()), width: 6.0, border: Border { radius: 3.0.into(), ..Default::default() } },
+                    handle: slider::Handle { shape: slider::HandleShape::Circle { radius: 7.0 }, background: theme::accent().into(), border_width: 2.0, border_color: theme::card() },
                 }),
                 text(value.map(|v| format!("{v}%")).unwrap_or_else(|| "–".into())).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()).align_x(iced::alignment::Horizontal::Right).width(36),
             ]
@@ -5819,23 +5888,20 @@ impl Shell {
         cards.insert(config::PanelCard::NowPlaying, self.media_card());
         if let Some(b) = &self.power.battery {
             let plugged = b.state != "discharging";
-            let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
-            let low = !plugged && b.percent < self.power_cfg.low_threshold as f32;
+            let shown = self.battery_percent(b);
+            let colour = battery_colour(shown, b, self.power_cfg.low_threshold);
+            let alarm = !plugged && shown < self.power_cfg.low_threshold as f32;
             let (state, when) = battery_state(b);
             let card = column![
                 row![
                     section_head(glyphs.battery(shown.round() as u8, plugged), "BATTERY"),
                     Space::new().width(Length::Fill),
-                    text(format!("{shown:.0}%")).size(20).color(if low { theme::error() } else { theme::text() }),
+                    text(format!("{shown:.0}%")).size(20).color(if alarm { colour } else { theme::text() }),
                     text(when.unwrap_or_else(|| state.to_string())).color(theme::soft()),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
-                iced::widget::progress_bar(0.0..=100.0, shown).girth(4).style(move |_| iced::widget::progress_bar::Style {
-                    background: theme::line().into(),
-                    bar: if low { theme::error() } else { theme::ACCENT2 }.into(),
-                    border: Border { radius: 2.0.into(), ..Default::default() },
-                }),
+                segments(shown, colour, 6.0, 10),
                 self.profile_buttons(),
             ]
             .spacing(12);
@@ -5958,39 +6024,61 @@ impl Shell {
 }
 
 impl Shell {
-    /// CPU, memory, GPU and network, two by two: the name, the use now, and a graph of the last
-    /// five minutes under them. The GPU or network can be left out in the settings.
+    /// CPU, memory, GPU and network, two by two: a swatch of its colour, the name and the use
+    /// now, over a graph of the last five minutes or a bar of the use now (as the settings say).
+    /// The GPU or network can be left out in the settings.
     fn sys_cards<'a>(&'a self) -> Element<'a, Message> {
         let m = &self.sysmon;
-        let guide = Color { a: 0.5, ..theme::line() };
-        let cell = |label: &'static str, now: Element<'a, Message>, graph: sysmon::Graph<'a>| -> Element<'a, Message> {
-            column![
-                row![text(label).color(theme::soft()).width(Length::Fill), now].spacing(6).align_y(Alignment::Center),
-                iced::widget::canvas(graph).width(Length::Fill).height(34),
-            ]
-            .spacing(4)
-            .width(Length::Fill)
-            .into()
+        let bars = self.config.panel_graphs == config::SysGraphs::Bars;
+        let swatch = |c: Color| container(Space::new()).width(8).height(8).style(move |_| container::Style { background: Some(c.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() });
+        let head = |label: &'static str, colour: Color, now: Element<'a, Message>| {
+            row![swatch(colour), text(label).size(theme::SIZE - 1.0).color(theme::soft()).width(Length::Fill), now].spacing(7).align_y(Alignment::Center)
         };
-        let value = |s: String| -> Element<'a, Message> { text(s).font(theme::mono()).color(theme::text()).wrapping(iced::widget::text::Wrapping::None).into() };
+        // the graph in a tile tinted with its colour
+        let tile = |colour: Color, graph: sysmon::Graph<'a>| {
+            container(iced::widget::canvas(graph).width(Length::Fill).height(Length::Fill))
+                .width(Length::Fill)
+                .height(48)
+                .padding(iced::Padding { top: 0.0, right: 2.0, bottom: 0.0, left: 2.0 })
+                .clip(true)
+                .style(move |_| container::Style {
+                    background: Some(Color { a: 0.06, ..colour }.into()),
+                    border: Border { color: Color { a: 0.14, ..colour }, width: 1.0, radius: 8.0.into() },
+                    ..Default::default()
+                })
+        };
+        let value = |s: String| -> Element<'a, Message> { text(s).font(theme::mono()).size(theme::SIZE + 1.0).color(theme::text()).wrapping(iced::widget::text::Wrapping::None).into() };
         let pct = |v: Option<&f32>| v.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "–".into());
         let gib = |kib: u64| kib as f64 / 1024.0 / 1024.0;
         let mem = if m.mem_total > 0 { format!("{:.1} / {:.0} GB", gib(m.mem_used), gib(m.mem_total).round()) } else { pct(m.mem.back()) };
-        let graph = |data: &'a std::collections::VecDeque<f32>, cache: &'a iced::widget::canvas::Cache, color: Color| sysmon::Graph { data, color, second: None, max: None, guide, cache };
-        let mut cells = vec![
-            cell("CPU", value(pct(m.cpu.back())), graph(&m.cpu, &m.cpu_cache, theme::accent())),
-            cell("Memory", value(mem), graph(&m.mem, &m.mem_cache, theme::ACCENT2)),
-        ];
+        let guide = Color { a: 0.6, ..theme::line() };
+        let one = |label: &'static str, now: String, data: &'a std::collections::VecDeque<f32>, cache: &'a iced::widget::canvas::Cache, colour: Color| -> Element<'a, Message> {
+            let shown: Element<'a, Message> = if bars {
+                segments(data.back().copied().unwrap_or(0.0), colour, 10.0, 16)
+            } else {
+                tile(colour, sysmon::Graph { data, color: colour, second: None, max: None, guide, cache }).into()
+            };
+            column![head(label, colour, value(now)), shown].spacing(if bars { 8 } else { 6 }).width(Length::Fill).into()
+        };
+        let mut cells = vec![one("CPU", pct(m.cpu.back()), &m.cpu, &m.cpu_cache, theme::accent()), one("Memory", mem, &m.mem, &m.mem_cache, theme::ACCENT2)];
         if m.gpu_name.is_some() {
-            cells.push(cell("GPU", value(pct(m.gpu.back())), graph(&m.gpu, &m.gpu_cache, theme::ACCENT3)));
+            cells.push(one("GPU", pct(m.gpu.back()), &m.gpu, &m.gpu_cache, theme::ACCENT3));
         }
         if m.net_iface.is_some() {
+            let (down, up) = (theme::accent(), theme::ACCENT2);
+            let scale = sysmon::rate_scale(&m.rx, &m.tx);
             let rate = |arrow: &str, v: Option<&f32>, color: Color| text(format!("{arrow} {}", v.map_or("–".into(), |b| sysmon::rate(*b)))).font(theme::mono()).size(theme::SIZE - 1.0).color(color).wrapping(iced::widget::text::Wrapping::None);
-            let now = row![rate("↓", m.rx.back(), theme::accent()), rate("↑", m.tx.back(), theme::ACCENT2)].spacing(8).into();
-            let g = sysmon::Graph { data: &m.rx, color: theme::accent(), second: Some((&m.tx, theme::ACCENT2)), max: Some(sysmon::rate_scale(&m.rx, &m.tx)), guide, cache: &m.net_cache };
-            cells.push(cell("Network", now, g));
+            let now: Element<'a, Message> = row![rate("↓", m.rx.back(), down), rate("↑", m.tx.back(), up)].spacing(8).into();
+            let shown: Element<'a, Message> = if bars {
+                // in and out, each a thinner bar on the same scale
+                let level = |v: Option<&f32>| v.map_or(0.0, |b| b / scale * 100.0);
+                column![segments(level(m.rx.back()), down, 4.0, 16), segments(level(m.tx.back()), up, 4.0, 16)].spacing(2).into()
+            } else {
+                tile(down, sysmon::Graph { data: &m.rx, color: down, second: Some((&m.tx, up)), max: Some(scale), guide, cache: &m.net_cache }).into()
+            };
+            cells.push(column![head("Network", down, now), shown].spacing(if bars { 8 } else { 6 }).width(Length::Fill).into());
         }
-        let mut grid = column![].spacing(14);
+        let mut grid = column![].spacing(if bars { 16 } else { 14 });
         let mut cells = cells.into_iter();
         while let Some(a) = cells.next() {
             let b: Element<'a, Message> = cells.next().unwrap_or_else(|| Space::new().width(Length::Fill).into());
@@ -6040,11 +6128,12 @@ impl Shell {
         match &self.power.battery {
             None => body = body.push(text("No battery found").color(theme::dim())),
             Some(b) => {
-                let shown = self.status.battery_shown(self.config.battery_scale_to_limit).map(|(p, _)| p as f32).unwrap_or(b.percent);
+                let shown = self.battery_percent(b);
+                let colour = battery_colour(shown, b, self.power_cfg.low_threshold);
                 let (state, when) = battery_state(b);
                 body = body.push(
                     row![
-                        text(format!("{shown:.0}%")).font(theme::mono()).size(30).color(theme::accent()),
+                        text(format!("{shown:.0}%")).font(theme::mono()).size(30).color(colour),
                         column![
                             text(state).color(theme::text()),
                             text(when.unwrap_or_else(|| if b.state == "discharging" { "Working out time left…".into() } else { String::new() }))
@@ -6056,19 +6145,14 @@ impl Shell {
                     .spacing(14)
                     .align_y(Alignment::Center),
                 );
-                let low = b.state == "discharging" && b.percent < self.power_cfg.low_threshold as f32;
-                body = body.push(iced::widget::progress_bar(0.0..=100.0, shown).girth(6).style(move |_| iced::widget::progress_bar::Style {
-                    background: theme::line().into(),
-                    bar: if low { theme::error() } else { theme::accent() }.into(),
-                    border: Border { radius: 3.0.into(), ..Default::default() },
-                }));
+                body = body.push(segments(shown, colour, 8.0, 10));
 
                 let mut details = column![].spacing(7);
                 details = details.push(detail(
                     "Charge",
                     match b.charge_limit {
-                        Some(l) => format!("{:.0}% · limit {l}%", b.percent),
-                        None => format!("{:.0}%", b.percent),
+                        Some(l) => format!("{shown:.0}% · limit {l}%"),
+                        None => format!("{shown:.0}%"),
                     },
                 ));
                 if let Some(r) = b.rate.filter(|r| *r > 0.05) {
@@ -7570,6 +7654,15 @@ fn brightness(arg: &str) -> std::process::ExitCode {
 
 #[cfg(test)]
 mod switcher_tests {
+    #[test]
+    fn battery_is_accent_charging_or_fine_yellow_low_red_critical() {
+        let bat = |state: &str| power::Battery { state: state.into(), ..Default::default() };
+        assert_eq!(battery_colour(60.0, &bat("discharging"), 15), theme::accent());
+        assert_eq!(battery_colour(12.0, &bat("discharging"), 15), theme::warning());
+        assert_eq!(battery_colour(5.0, &bat("discharging"), 15), theme::error());
+        assert_eq!(battery_colour(3.0, &bat("charging"), 15), theme::accent());
+    }
+
     use super::*;
 
     fn ws(id: u64, idx: u8, name: Option<&str>, empty: bool) -> niri::Workspace {
