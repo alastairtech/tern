@@ -1054,6 +1054,13 @@ impl Slot {
     }
 }
 
+/// The monitor `output` has only one workspace, not counting niri's spare empty one at the end.
+fn lone_workspace(spaces: &[niri::Workspace], output: &str) -> bool {
+    let mine = niri::on(spaces, output);
+    let spare = niri::spare(&mine).map(|s| s.id);
+    mine.iter().filter(|w| Some(w.id) != spare).count() <= 1
+}
+
 /// Space between one monitor's workspaces and the next's in the overview, and its name's height.
 const GROUP_GAP: f32 = 22.0;
 const GROUP_LABEL: f32 = 20.0;
@@ -5329,7 +5336,14 @@ impl Shell {
         });
         let mut preview = stack![preview, container(row![rules, close].spacing(6)).align_top(ph).align_right(pw).padding(6)];
         // the workspace it's on: its number in an accent circle, top left
-        let ws_num = self.sw_place.get(&w.id).and_then(|pl| pl.workspace).and_then(|id| self.sw_spaces.iter().find(|s| s.id == id)).map(|s| s.idx);
+        // (left off, as the settings say, when its monitor has just the one workspace)
+        let ws_num = self
+            .sw_place
+            .get(&w.id)
+            .and_then(|pl| pl.workspace)
+            .and_then(|id| self.sw_spaces.iter().find(|s| s.id == id))
+            .filter(|s| !(self.config.switcher_hide_lone_ws && lone_workspace(&self.sw_spaces, &s.output)))
+            .map(|s| s.idx);
         if let Some(n) = ws_num {
             const D: f32 = 22.0;
             let badge = container(text(n.to_string()).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::on_accent()).center()).center(Length::Fixed(D)).style(|_| container::Style {
@@ -7667,6 +7681,17 @@ mod switcher_tests {
 
     fn ws(id: u64, idx: u8, name: Option<&str>, empty: bool) -> niri::Workspace {
         niri::Workspace { id, idx, output: String::new(), name: name.map(Into::into), active: idx == 1, empty }
+    }
+
+    #[test]
+    fn lone_workspace_leaves_out_niris_spare() {
+        let on = |o: &str, mut w: niri::Workspace| {
+            w.output = o.into();
+            w
+        };
+        let spaces = vec![on("A", ws(1, 1, None, false)), on("A", ws(2, 2, None, true)), on("B", ws(3, 1, None, false)), on("B", ws(4, 2, None, false)), on("B", ws(5, 3, None, true))];
+        assert!(lone_workspace(&spaces, "A"));
+        assert!(!lone_workspace(&spaces, "B"));
     }
 
     fn keys(sh: &Shell) -> Vec<String> {

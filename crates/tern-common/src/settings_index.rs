@@ -203,6 +203,7 @@ pub const SETTINGS: &[Setting] = &[
     s("overview", "Super", "Tap Super for the overview", "meta windows key double tap twice"),
     s("overview", "Super+Tab", "Hold to switch", "alt tab switcher"),
     s("overview", "Super+Tab", "Carousel switcher", "alt tab switcher style ring circle perspective 3d cards deck flip cover flow"),
+    s("overview", "Window cards", "Hide workspace number with one workspace", "badge number cards single monitor"),
     s("overview", "Window cards", "Selected window colour", "highlight selection accent custom colour color opacity shading cards"),
     s("overview", "Background", "Wallpaper behind the overview", "blur"),
     s("overview", "Side panel", "Overview side panel", "gpu network graphs width opacity"),

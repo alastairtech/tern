@@ -6,6 +6,7 @@ Every change to Tern since 9 December 2026, newest first, written for people who
 
 ## 21 December 2026
 
+- **Fewer badges on single-workspace screens.** The overview's window cards leave off the workspace number on a monitor that has only one workspace. Turn the number back on in Settings → Overview. <!-- see: settings overview -->
 - **A changelog in Software Update.** A new Changelog button in Software Update shows what's changed in Tern in plain words, newest first. Where a change shows somewhere on your desktop, a "See the change" button takes you there. <!-- see: app updates -->
 
 ## 19 December 2026

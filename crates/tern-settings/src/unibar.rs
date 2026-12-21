@@ -179,6 +179,7 @@ impl UniBar {
                     switcher_select_colour: old.switcher_select_colour,
                     switcher_select_custom: old.switcher_select_custom.clone(),
                     switcher_select_opacity: old.switcher_select_opacity,
+                    switcher_hide_lone_ws: old.switcher_hide_lone_ws,
                     switcher_style: old.switcher_style,
                     switcher_panel_width: old.switcher_panel_width,
                     switcher_anim_ms: old.switcher_anim_ms,

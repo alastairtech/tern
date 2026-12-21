@@ -61,6 +61,8 @@ pub enum Msg {
     SelectColour(OverviewColour),
     SelectHex(String),
     SelectOpacity(f32),
+    /// Leave the workspace number off the cards when a monitor has one workspace.
+    HideLoneWs(bool),
     /// Super+Tab as the grid or a carousel.
     Style(SwitcherStyle),
     PanelWidth(u32),
@@ -184,6 +186,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         Msg::CardHex(t) => c.switcher_card_custom = t.trim().to_string(),
         Msg::SelectColour(v) => c.switcher_select_colour = v,
         Msg::SelectHex(t) => c.switcher_select_custom = t.trim().to_string(),
+        Msg::HideLoneWs(b) => c.switcher_hide_lone_ws = b,
         Msg::SelectOpacity(v) => {
             c.switcher_select_opacity = v.round().clamp(0.0, 100.0) as u32;
             return false;
@@ -208,6 +211,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_select_colour = d.switcher_select_colour;
             c.switcher_select_custom = d.switcher_select_custom;
             c.switcher_select_opacity = d.switcher_select_opacity;
+            c.switcher_hide_lone_ws = d.switcher_hide_lone_ws;
             c.switcher_style = d.switcher_style;
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_anim_ms = d.switcher_anim_ms;
@@ -377,6 +381,13 @@ fn cards_look(c: &Config) -> El {
         text("Higher reads better over a busy background; 0 leaves just the picture and its name. The window you came from is a little stronger")
             .size(ui::SIZE - 2.0)
             .color(ui::dim()),
+        ui::divider(),
+        ui::toggle_row(
+            "Hide workspace number with one workspace",
+            "Leave the number off each card on a monitor that has only one workspace",
+            c.switcher_hide_lone_ws,
+            |b| m(Msg::HideLoneWs(b)),
+        ),
     ])
 }
 

@@ -573,6 +573,9 @@ pub struct Config {
     pub switcher_select_colour: OverviewColour,
     pub switcher_select_custom: String,
     pub switcher_select_opacity: u32,
+    /// Leave the workspace number off the overview's window cards on a monitor with only one
+    /// workspace (niri's spare empty one not counted).
+    pub switcher_hide_lone_ws: bool,
     /// Super+Tab's windows as the overview's grid, a carousel ring or a deck of 3D cards (the
     /// side panel and workspaces show with each).
     pub switcher_style: SwitcherStyle,
@@ -708,6 +711,7 @@ impl Default for Config {
             switcher_select_colour: OverviewColour::Accent,
             switcher_select_custom: "#ffffff".into(),
             switcher_select_opacity: 35,
+            switcher_hide_lone_ws: true,
             switcher_style: SwitcherStyle::Grid,
             switcher_panel_width: 40,
             switcher_anim_ms: 260,
