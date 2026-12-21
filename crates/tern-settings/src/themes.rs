@@ -48,7 +48,7 @@ impl Theme {
 
     /// Tern's own look, always offered so there's a way back.
     pub fn tern_default() -> Theme {
-        Theme::current(DEFAULT_NAME, &config::Config::default(), &look::Look::default())
+        Theme::current(DEFAULT_NAME, &config::Config::default(), &look::Look::tern())
     }
 
     /// The same choices, whatever the names.
@@ -250,6 +250,6 @@ mod tests {
         let a = Theme::tern_default();
         let b = Theme { name: "Mine".into(), ..a.clone() };
         assert!(a.same_look(&b));
-        assert!(!a.same_look(&Theme { mode: Mode::Dim, ..b }));
+        assert!(!a.same_look(&Theme { mode: Mode::Light, ..b }));
     }
 }

@@ -1504,6 +1504,8 @@ if chosen want; then
     done
 fi
 [ "$cosmic" = 1 ] && pkgs+=("${missing_cosmic[@]}")
+# Tern's own theme uses Adwaita Sans and Mono
+fc-list -q "Adwaita Sans" 2>/dev/null || pkgs+=(adwaita-fonts)
 if [ "$PACMAN" = 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
     run "Installing ${#pkgs[@]} packages" pacman_s "${pkgs[@]}"
 fi
@@ -1550,6 +1552,21 @@ elif [ -d "$src/.git" ]; then
 else
     mkdir -p "$(dirname "$src")"
     run "Downloading Tern" git clone --depth 1 "$REPO_URL" "$src"
+fi
+
+# --- Tern's own window look ---
+# Borders, gaps, corners and cursor (Settings, Windows), for someone who hasn't chosen theirs: from
+# then on the Windows page is what decides, not ~/.config/niri. Its cursor comes with the cursor
+# themes below; without them, niri's own.
+look="$conf_dir/tern/niri.toml"
+if [ ! -e "$look" ]; then
+    mkdir -p "$conf_dir/tern"
+    if chosen looks; then
+        cp "$src/session/look.toml" "$look"
+    else
+        sed 's/^cursor_theme = .*/cursor_theme = ""/' "$src/session/look.toml" >"$look"
+    fi
+    ok "Tern's window look"
 fi
 
 # --- build and install ---

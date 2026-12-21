@@ -1,0 +1,31 @@
+# Tern's own window look (Tern Settings, Windows page), for a new install: the installer
+# copies it to ~/.config/tern/niri.toml when there isn't one. Also the cursor of the
+# "Tern default" saved theme.
+gaps = 7
+corner_radius = 12
+center_column = "never"
+animations = true
+animation_length = 100
+cursor_theme = "BreezeX-Dark"
+cursor_size = 27
+
+[focus_ring]
+on = true
+width = 1
+active = "#b48cf0"
+inactive = "#8ccf7e"
+urgent = "#ffb4ab"
+
+[border]
+on = true
+width = 2
+active = "#b48cf0"
+inactive = "#8a9297"
+urgent = "#ffb4ab"
+
+[shadow]
+on = false
+softness = 30
+spread = 5
+offset_y = 5
+color = "#00000070"

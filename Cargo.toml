@@ -5,4 +5,4 @@ members = ["crates/*"]
 # Tern Desktop's version, shared by every program: 0.1.x goes up by one with each commit
 # (`tern version bump`), and the middle number moves by hand.
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"

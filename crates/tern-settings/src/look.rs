@@ -117,6 +117,11 @@ fn read_ring(r: &mut Ring, n: &Node) {
 }
 
 impl Look {
+    /// Tern's own look, which a new install starts with (session/look.toml).
+    pub fn tern() -> Look {
+        toml::from_str(include_str!("../../../session/look.toml")).unwrap_or_default()
+    }
+
     /// What the page saved, if anything has been changed on it.
     pub fn saved() -> Option<Look> {
         toml::from_str(&std::fs::read_to_string(toml_path()).ok()?).ok()
@@ -734,6 +739,14 @@ impl Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terns_own_look_reads() {
+        // unwrap_or_default would hide a mistake in session/look.toml
+        let l: Look = toml::from_str(include_str!("../../../session/look.toml")).unwrap();
+        assert_eq!(l, Look::tern());
+        assert_ne!(l, Look::default());
+    }
 
     #[test]
     fn later_files_win() {
