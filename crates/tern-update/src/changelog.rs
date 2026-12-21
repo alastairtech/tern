@@ -185,7 +185,7 @@ pub fn view() -> El {
                 first_heading = false;
                 column![
                     Space::new().height(gap),
-                    text(h.to_uppercase()).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::accent()),
+                    text(heading(&h)).font(ui::mono()).size(ui::SIZE - 2.0).color(ui::accent()),
                     container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(ui::line())),
                 ]
                 .spacing(6)
@@ -219,6 +219,15 @@ pub fn view() -> El {
     col.into()
 }
 
+/// A heading in small capitals, its version left as it is: "v0.1.4 · 21 DECEMBER 2026".
+fn heading(h: &str) -> String {
+    match h.split_once(' ') {
+        Some((v, rest)) if v.starts_with('v') && v[1..].starts_with(|c: char| c.is_ascii_digit()) => format!("{v} {}", rest.to_uppercase()),
+        _ if h.starts_with('v') && h[1..].starts_with(|c: char| c.is_ascii_digit()) => h.to_string(),
+        _ => h.to_uppercase(),
+    }
+}
+
 /// The title on the file's first line.
 pub fn title() -> String {
     parse(TEXT).into_iter().find_map(|b| if let Block::Title(t) = b { Some(t) } else { None }).unwrap_or_else(|| "Changelog".into())
@@ -243,6 +252,13 @@ mod tests {
     fn bold_and_code() {
         let r = runs("**New.** Type `2 + 2` now");
         assert_eq!(r.iter().map(|r| (r.text.as_str(), r.bold, r.code)).collect::<Vec<_>>(), [("New.", true, false), (" Type ", false, false), ("2 + 2", false, true), (" now", false, false)]);
+    }
+
+    #[test]
+    fn headings_keep_their_version() {
+        assert_eq!(heading("v0.1.4 · 21 December 2026"), "v0.1.4 · 21 DECEMBER 2026");
+        assert_eq!(heading("21 December 2026"), "21 DECEMBER 2026");
+        assert_eq!(heading("v0.2.0"), "v0.2.0");
     }
 
     #[test]

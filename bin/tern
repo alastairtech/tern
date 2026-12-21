@@ -24,6 +24,8 @@
 #   tern greeter demo     try the login screen in this session (Esc quits)
 #   tern cursors    download more cursor themes into ~/.local/share/icons (--force fetches
 #                   them again even when they're there)
+#   tern version    show Tern's version; 'tern version bump' moves it on one (0.1.4 → 0.1.5) for
+#                   the next commit, 'tern version minor' to the next middle number (0.1.5 → 0.2.0)
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -421,7 +423,7 @@ get_cursors() {
 CMD="${1:-help}"
 [ $# -gt 0 ] && shift
 SUB=""
-if [ "$CMD" = greeter ]; then
+if [ "$CMD" = greeter ] || [ "$CMD" = version ]; then
     SUB="${1:-}"
     [ $# -gt 0 ] && shift
 fi
@@ -538,7 +540,26 @@ niri-remove)
     rm -f "$NIRI_TERN"
     say "The Tern session uses $(command -v niri) from your next login"
     ;;
+version)
+    cur=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml")
+    case "$SUB" in
+    "") echo "Tern $cur" ;;
+    bump | minor)
+        IFS=. read -r major mid patch <<<"$cur"
+        if [ "$SUB" = minor ]; then new="$major.$((mid + 1)).0"; else new="$major.$mid.$((patch + 1))"; fi
+        sed -i "/^\[workspace.package\]/,/^\[/s/^version = \".*\"/version = \"$new\"/" "$REPO/Cargo.toml"
+        # the lock file records each program's version too
+        cargo metadata --offline --format-version 1 --manifest-path "$REPO/Cargo.toml" >/dev/null
+        say "Tern $cur → $new (commit it, then tag it: git tag v$new)"
+        ;;
+    *)
+        warn "usage: tern version [bump|minor]"
+        exit 1
+        ;;
+    esac
+    ;;
 status)
+    echo "version:  $(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml")"
     echo "repo:     $REPO"
     echo "binary:   $(ls -l "$BIN/tern-shell" 2>/dev/null | awk '{print $6, $7, $8}' || echo missing)"
     echo "session:  $([ -f "$SESSION_FILE" ] && echo installed || echo "not installed (run tern update for the command)")"
@@ -546,7 +567,7 @@ status)
     echo "niri:     $(niri_bin) ($("$(niri_bin)" --version 2>/dev/null))"
     echo "shell:    $(systemctl --user is-active tern-shell.service) (service)$(shell_running && echo ', process running' || true)"
     ;;
-help | -h | --help) sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+help | -h | --help) sed -n '2,/^[^#]/{/^#/p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
 *)
     warn "unknown command: $CMD"
     exit 1

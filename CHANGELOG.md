@@ -2,7 +2,11 @@
 
 <!-- An entry can end with a "see:" note naming where its change shows on the desktop (settings PAGE, shell COMMAND, osk show or emoji, app updates or settings). Software Update's Changelog gives it a "See the change" button that opens that place. -->
 
-Every change to Tern since 9 December 2026, newest first, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
+Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
+
+## v0.1.0 · 21 December 2026
+
+- **Version numbers.** Tern now has a version number, starting at v0.1.0, and every change from here on moves it up by one (v0.1.1, v0.1.2 and so on). Settings → System shows the version you have, and Software Update shows the version an update takes you to. <!-- see: settings system -->
 
 ## 21 December 2026
 

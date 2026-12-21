@@ -472,11 +472,11 @@ impl App {
         let hint = if let Some(e) = &f.tern_error {
             e.clone()
         } else if n == 0 {
-            format!("Up to date: {}", t.installed)
+            format!("Up to date: {}", t.installed_name())
         } else if let Some(b) = &t.blocked {
-            format!("{} since the installed one ({} → {}). {b}", count(n, "change", "changes"), t.installed, t.latest)
+            format!("{} since the installed one ({} → {}). {b}", count(n, "change", "changes"), t.installed_name(), t.latest_name())
         } else {
-            format!("{} since the installed one ({} → {}). Builds from source, which takes a few minutes, then restarts the bar", count(n, "change", "changes"), t.installed, t.latest)
+            format!("{} since the installed one ({} → {}). Builds from source, which takes a few minutes, then restarts the bar", count(n, "change", "changes"), t.installed_name(), t.latest_name())
         };
         let can = !self.busy() && n > 0 && t.blocked.is_none();
         let mut list = column![ui::row_with("Tern", &hint, ui::action("Update", can.then_some(Message::Update(vec![Step::Tern]))))];
@@ -520,7 +520,7 @@ impl App {
             ui::action("← Updates", Some(Message::Show(View::Updates))),
             column![
                 text("What's new in Tern").size(ui::SIZE + 9.0).color(ui::text_colour()),
-                text(format!("{} since the installed one, {} → {}", count(t.commits.len(), "change", "changes"), t.installed, t.latest)).size(ui::SIZE - 1.0).color(ui::dim()),
+                text(format!("{} since the installed one, {} → {}", count(t.commits.len(), "change", "changes"), t.installed_name(), t.latest_name())).size(ui::SIZE - 1.0).color(ui::dim()),
             ]
             .spacing(2)
             .width(Length::Fill),
@@ -586,7 +586,7 @@ fn changelog_dialog() -> Element<'static, Message> {
     let head = row![
         column![
             text(changelog::title()).size(ui::SIZE + 7.0).color(ui::text_colour()),
-            text("The latest changes to Tern Desktop, newest first").size(ui::SIZE - 1.0).color(ui::dim()),
+            text(format!("You have Tern v{}. The latest changes, newest first", env!("CARGO_PKG_VERSION"))).size(ui::SIZE - 1.0).color(ui::dim()),
         ]
         .spacing(3)
         .width(Length::Fill),
@@ -788,7 +788,7 @@ fn main() -> iced::Result {
                 println!("{} ({}) {}", a.name, a.id, a.version);
             }
             if let Some(t) = f.tern_update() {
-                println!("tern {} -> {} ({} changes)", t.installed, t.latest, t.commits.len());
+                println!("tern {} -> {} ({} changes)", t.installed_name(), t.latest_name(), t.commits.len());
             }
             for e in [&f.pacman_error, &f.flatpak_error, &f.tern_error].into_iter().flatten() {
                 eprintln!("{e}");

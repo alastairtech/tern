@@ -46,6 +46,11 @@ pub struct Tern {
     /// The commit installed, and the latest on GitHub (short).
     pub installed: String,
     pub latest: String,
+    /// Their versions (Cargo.toml's [workspace.package]), from v0.1.0 on; None before then.
+    #[serde(default)]
+    pub installed_version: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
     /// What's new since the installed one, newest first.
     pub commits: Vec<Commit>,
     /// The installer changed too (system files and packages `tern pull` doesn't do).
@@ -61,6 +66,16 @@ pub struct Tern {
 impl Tern {
     pub fn has_update(&self) -> bool {
         !self.commits.is_empty()
+    }
+
+    /// The installed build and the latest, as people know them: "v0.1.4", or the commit for
+    /// one from before Tern had versions.
+    pub fn installed_name(&self) -> String {
+        self.installed_version.as_ref().map_or_else(|| self.installed.clone(), |v| format!("v{v}"))
+    }
+
+    pub fn latest_name(&self) -> String {
+        self.latest_version.as_ref().map_or_else(|| self.latest.clone(), |v| format!("v{v}"))
     }
 
     /// The command that updates it.
@@ -290,7 +305,32 @@ pub fn check_tern() -> Result<Option<Tern>, String> {
     };
     let short = |h: &str| h.chars().take(7).collect::<String>();
     let compare_url = git(&repo, &["remote", "get-url", "origin"]).and_then(|u| github_url(&u)).map(|base| format!("{base}/compare/{}...{}", short(&installed), short(&upstream)));
-    Ok(Some(Tern { repo, installed: short(&installed), latest: short(&upstream), commits, installer_changed, blocked, pulled, compare_url }))
+    let version = |rev: &str| git(&repo, &["show", &format!("{rev}:Cargo.toml")]).and_then(|t| workspace_version(&t));
+    Ok(Some(Tern {
+        installed_version: version(&installed),
+        latest_version: version(&upstream),
+        repo,
+        installed: short(&installed),
+        latest: short(&upstream),
+        commits,
+        installer_changed,
+        blocked,
+        pulled,
+        compare_url,
+    }))
+}
+
+/// The version in a Cargo.toml's [workspace.package], if it has one.
+pub fn workspace_version(toml: &str) -> Option<String> {
+    let mut inside = false;
+    for l in toml.lines().map(str::trim) {
+        if l.starts_with('[') {
+            inside = l == "[workspace.package]";
+        } else if inside && let Some(v) = l.strip_prefix("version").map(str::trim_start).and_then(|r| r.strip_prefix('=')) {
+            return Some(v.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty());
+        }
+    }
+    None
 }
 
 /// `git log --format=%h%x1f%ct%x1f%an%x1f%s%x1f%b%x1e` into commits.
@@ -408,6 +448,8 @@ mod tests {
     #[test]
     fn tern_counts_as_one_update() {
         let t = Tern { latest: "abc1234".into(), commits: vec![Commit::default(), Commit::default()], ..Default::default() };
+        assert_eq!(t.latest_name(), "abc1234");
+        assert_eq!(Tern { latest_version: Some("0.1.4".into()), ..t.clone() }.latest_name(), "v0.1.4");
         let f = Found { tern: Some(t), ..Default::default() };
         assert_eq!(f.count(), 1);
         assert_eq!(f.keys(), ["tern=abc1234"]);
@@ -422,5 +464,13 @@ mod tests {
         for n in ["linux-zen-headers", "linux-api-headers", "firefox", "lib32-glibc", "vim"] {
             assert!(!restart_package(n), "{n}");
         }
+    }
+
+    #[test]
+    fn reads_the_workspace_version() {
+        let toml = "[workspace]\nmembers = [\"crates/*\"]\n\n[workspace.package]\nversion = \"0.1.3\"\n";
+        assert_eq!(workspace_version(toml).as_deref(), Some("0.1.3"));
+        // a crate's own version isn't Tern's
+        assert_eq!(workspace_version("[package]\nversion = \"0.1.0\"\n"), None);
     }
 }
