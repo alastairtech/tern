@@ -453,7 +453,11 @@ struct Shell {
     weather_cfg: tern_common::weather::Settings,
     weather_cfg_modified: Option<std::time::SystemTime>,
     weather: Option<Result<tern_common::weather::Weather, String>>,
-    weather_at: Option<Instant>,
+    /// By the wall clock, not `Instant`: that stops while the laptop sleeps, so a forecast
+    /// asked for last night still looked fresh the next morning.
+    weather_at: Option<std::time::SystemTime>,
+    /// The last update failed (the last good forecast still shows): try again soon.
+    weather_failed: bool,
     /// The side panel's forecast is showing.
     weather_open: bool,
     /// You, for the top of the search: name, user@host, and your photo (bytes, picture), read
@@ -3332,7 +3336,8 @@ impl Shell {
                 return Task::batch(tasks);
             }
             Message::WeatherRead(r) => {
-                // keep the last good forecast through a failed update
+                // keep the last good forecast through a failed update, and try again soon
+                self.weather_failed = r.is_err();
                 if r.is_ok() || !matches!(self.weather, Some(Ok(_))) {
                     self.weather = Some(r);
                 }
@@ -3885,12 +3890,13 @@ impl Shell {
             return Task::none();
         }
         let every = Duration::from_secs(c.refresh_min.max(5) as u64 * 60);
-        // after a failure, try again sooner
-        let every = if matches!(self.weather, Some(Err(_))) { every.min(Duration::from_secs(300)) } else { every };
-        if self.weather_at.is_some_and(|t| t.elapsed() < every) {
+        // after a failure (often just woken, before the network is back), try again sooner
+        let every = if self.weather_failed { every.min(Duration::from_secs(60)) } else { every };
+        // a clock set back counts as due
+        if self.weather_at.is_some_and(|t| t.elapsed().is_ok_and(|e| e < every)) {
             return Task::none();
         }
-        self.weather_at = Some(Instant::now());
+        self.weather_at = Some(std::time::SystemTime::now());
         let c = c.clone();
         Task::perform(async move { tokio::task::spawn_blocking(move || tern_common::weather::fetch(&c)).await.unwrap_or_else(|e| Err(e.to_string())) }, Message::WeatherRead)
     }
