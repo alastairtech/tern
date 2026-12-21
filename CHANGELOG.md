@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.2 · 21 December 2026
+
+- **Notifications on UniBar.** A new bell on the bar shows how many notifications you have, or a moon while Do not disturb is on. Click it to see them, switch Do not disturb, or clear them all, without opening the overview. Show, hide or move it in Settings → UniBar. <!-- see: shell notifications toggle -->
+
 ## v0.1.1 · 21 December 2026
 
 - **Fixed: updates not restarting the bar.** With the equalizer on, updating Tern wouldn't restart the bar, so you kept running the old version until you restarted it yourself. The equalizer now counts as part of Tern, and the update restarts the bar as it should.

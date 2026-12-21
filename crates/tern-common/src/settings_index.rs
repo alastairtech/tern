@@ -177,7 +177,7 @@ pub const SETTINGS: &[Setting] = &[
     s("unibar", "Bar", "Bar on main monitor only", "multiple monitors displays screens all main primary show on"),
     s("unibar", "Bar", "Bar background opacity", "transparent"),
     s("unibar", "Bar", "Bar height", "size"),
-    s("unibar", "Items", "Bar items", "workspaces wifi bluetooth volume battery weather clock reorder show hide"),
+    s("unibar", "Items", "Bar items", "workspaces wifi bluetooth volume battery weather clock notifications bell do not disturb reorder show hide"),
     s("unibar", "Clock", "24-hour time", "clock format"),
     s("unibar", "Clock", "Show date", "clock"),
     s("unibar", "Clock", "Week starts on", "calendar monday sunday"),

@@ -552,6 +552,8 @@ struct Shell {
     clipboard: Option<clipboard::Clipboard>,
     clips: Vec<clipboard::Clip>,
     clip_menu: Option<window::Id>,
+    /// The bar's notifications menu.
+    notes_menu: Option<window::Id>,
     /// The latest screenshots, and the bar's screenshot menu.
     shots: Vec<screenshot::Shot>,
     /// The screen recording under way, and whether one is starting.
@@ -1413,6 +1415,9 @@ enum Message {
     ClipClear,
     ToggleClipMenu,
     CloseClipMenu,
+    /// The bar's notifications menu: the side panel's list, do not disturb and Clear all.
+    ToggleNotesMenu,
+    CloseNotesMenu,
     Drives(drives::Event),
     ToggleDrivesMenu,
     CloseDrivesMenu,
@@ -2250,6 +2255,20 @@ impl Shell {
                     return Task::done(Message::RemoveWindow(id));
                 }
             }
+            Message::ToggleNotesMenu => {
+                if self.notes_menu.is_some() {
+                    return self.update(Message::CloseNotesMenu);
+                }
+                let close = self.close_menus();
+                let (id, open) = Self::open_popup("tern-notifications");
+                self.notes_menu = Some(id);
+                return Task::batch([close, open]);
+            }
+            Message::CloseNotesMenu => {
+                if let Some(id) = self.notes_menu.take() {
+                    return Task::done(Message::RemoveWindow(id));
+                }
+            }
             Message::ToggleShotMenu => {
                 if self.shot_menu.is_some() {
                     return self.update(Message::CloseShotMenu);
@@ -2497,7 +2516,7 @@ impl Shell {
                 return Task::batch(extra);
             }
             Message::WindowOpened(id) => {
-                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.notes_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
                 if menu {
                     // iced_layershell can skip a new surface's first frame when the data it shows
                     // arrived before the surface was configured; keep redrawing briefly so it appears
@@ -2623,6 +2642,9 @@ impl Shell {
                 if self.clip_menu == Some(id) {
                     self.clip_menu = None;
                 }
+                if self.notes_menu == Some(id) {
+                    self.notes_menu = None;
+                }
                 if self.shot_menu == Some(id) {
                     self.shot_menu = None;
                 }
@@ -2697,6 +2719,9 @@ impl Shell {
                 }
                 if Some(id) == self.clip_menu && named == Named::Escape {
                     return self.update(Message::CloseClipMenu);
+                }
+                if Some(id) == self.notes_menu && named == Named::Escape {
+                    return self.update(Message::CloseNotesMenu);
                 }
                 if Some(id) == self.shot_menu && named == Named::Escape {
                     return self.update(Message::CloseShotMenu);
@@ -3233,6 +3258,9 @@ impl Shell {
             }
             Message::WeatherExpand(b) => self.weather_open = b,
             Message::Notify(e) => return toasts::on_event(self, e),
+            // from the bar's menu: it closes, then the click goes on as usual
+            Message::ToastClick(id) if self.notes_menu.is_some() => return Task::batch([self.update(Message::CloseNotesMenu), self.update(Message::ToastClick(id))]),
+            Message::ToastAction(id, key) if self.notes_menu.is_some() => return Task::batch([self.update(Message::CloseNotesMenu), self.update(Message::ToastAction(id, key))]),
             Message::ToastClick(id) => {
                 let default = self.notes.iter().chain(self.toasts.iter().map(|t| &t.note)).any(|n| n.id == id && n.actions.iter().any(|(k, _)| k == "default"));
                 if default {
@@ -3429,6 +3457,7 @@ impl Shell {
             Message::Ipc(ipc::Command::NetworkClose) => return self.update(Message::CloseNetwork),
             Message::Ipc(ipc::Command::CalendarToggle) => return self.update(Message::ToggleCalendar),
             Message::Ipc(ipc::Command::ClipboardToggle) => return self.update(Message::ToggleClipMenu),
+            Message::Ipc(ipc::Command::NotificationsToggle) => return self.update(Message::ToggleNotesMenu),
             Message::Ipc(ipc::Command::ScreenshotToggle) => return self.update(Message::ToggleShotMenu),
             Message::Ipc(ipc::Command::Record(kind)) => return self.update(Message::Record(kind)),
             Message::Ipc(ipc::Command::RecordStop) => return self.update(Message::RecordStop),
@@ -4452,6 +4481,8 @@ impl Shell {
             self.view_tray_menu()
         } else if Some(id) == self.clip_menu {
             self.view_clip_menu()
+        } else if Some(id) == self.notes_menu {
+            self.view_notes_menu()
         } else if Some(id) == self.shot_menu {
             self.view_shot_menu()
         } else if Some(id) == self.drives_menu {
@@ -4573,6 +4604,12 @@ impl Shell {
                     None => status(icon(glyphs.camera, theme::accent()), None, Message::ToggleShotMenu),
                 }),
                 BarItem::Clipboard if it.show => Some(status(icon(glyphs.clipboard, theme::accent()), None, Message::ToggleClipMenu)),
+                // a bell (in the accent with some waiting), or a moon with do not disturb on; how many
+                BarItem::Notifications if it.show => {
+                    let n = self.notes.len();
+                    let glyph = if self.config.notify_dnd { icon(MOON.as_bytes(), theme::dim()) } else { icon(glyphs.bell, if n > 0 { theme::accent() } else { theme::dim() }) };
+                    Some(status(glyph, (it.text && n > 0).then(|| dim(n.to_string())), Message::ToggleNotesMenu))
+                }
                 BarItem::Keyboard if it.show => Some(status(icon(glyphs.keyboard, theme::accent()), None, Message::ToggleKeyboard)),
                 // only while a drive is plugged in
                 BarItem::Drives if it.show && !self.drives.is_empty() => {
@@ -4644,6 +4681,7 @@ impl Shell {
             self.update(Message::CloseSession),
             self.update(Message::CloseTrayMenu),
             self.update(Message::CloseClipMenu),
+            self.update(Message::CloseNotesMenu),
             self.update(Message::CloseShotMenu),
             self.update(Message::CloseDrivesMenu),
         ])
@@ -6983,6 +7021,35 @@ impl Shell {
             list = list.push(container(text(format!("{more} more: Super+V")).size(theme::SIZE - 2.0).color(theme::dim())).padding([4, 8]));
         }
         list.into()
+    }
+
+    /// The bar's notifications menu: do not disturb in the heading, then the side panel's list
+    /// (grouped by app; click a group for its notifications), and Clear all.
+    fn view_notes_menu(&self) -> Element<'_, Message> {
+        let small = theme::SIZE - 2.0;
+        let dnd = self.config.notify_dnd;
+        let head = row![text("NOTIFICATIONS").font(theme::mono()).size(small).color(theme::dim()).width(Length::Fill), dnd_switch(dnd)].align_y(Alignment::Center);
+        let mut body = column![container(head).padding(iced::Padding { left: 8.0, bottom: 4.0, ..Default::default() })].spacing(8);
+        if dnd {
+            body = body.push(
+                container(text("Pop-ups are off. Notifications still collect here; urgent ones still show.").size(theme::SIZE - 1.0).color(theme::text()))
+                    .padding([8, 10])
+                    .width(Length::Fill)
+                    .style(|_| container::Style { background: Some(Color { a: 0.12, ..theme::accent() }.into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }),
+            );
+        }
+        body = body.push(container(scrollable(self.notes_panel()).height(Length::Shrink)).max_height(560));
+        if self.notes.len() > 1 && self.notes_group.is_none() {
+            body = body.push(row![
+                Space::new().width(Length::Fill),
+                button(text("Clear all").size(small).color(theme::accent())).padding([2, 6]).on_press(Message::NotesClear).style(|_, st| button::Style {
+                    background: matches!(st, button::Status::Hovered).then(|| theme::surface2().into()),
+                    border: Border { radius: 6.0.into(), ..Default::default() },
+                    ..Default::default()
+                }),
+            ]);
+        }
+        self.popup(body.into(), 400.0, Message::CloseNotesMenu)
     }
 
     fn view_clip_menu(&self) -> Element<'_, Message> {

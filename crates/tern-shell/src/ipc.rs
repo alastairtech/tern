@@ -43,6 +43,7 @@ pub enum Command {
     BluetoothClose,
     CalendarToggle,
     ClipboardToggle,
+    NotificationsToggle,
     ScreenshotToggle,
     /// Start recording (the screen, the window or an area), or stop if a recording is going.
     Record(crate::screenshot::Kind),
@@ -88,6 +89,7 @@ fn parse(line: &str) -> Option<Command> {
         ("bluetooth", "close") => Some(Command::BluetoothClose),
         ("calendar", "toggle") => Some(Command::CalendarToggle),
         ("clipboard", "toggle") => Some(Command::ClipboardToggle),
+        ("notifications", "toggle") => Some(Command::NotificationsToggle),
         ("screenshot", "toggle") => Some(Command::ScreenshotToggle),
         ("record", "screen" | "toggle") => Some(Command::Record(crate::screenshot::Kind::Screen)),
         ("record", "window") => Some(Command::Record(crate::screenshot::Kind::Window)),

@@ -281,6 +281,8 @@ pub enum BarItem {
     Screenshot,
     /// What you've copied.
     Clipboard,
+    /// Notifications you've had, and do not disturb.
+    Notifications,
     /// Removable drives, while one is plugged in.
     Drives,
     /// Show or hide the on-screen keyboard.
@@ -289,7 +291,7 @@ pub enum BarItem {
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 14] = [
+    pub const ALL: [BarItem; 15] = [
         BarItem::Workspaces,
         BarItem::Search,
         BarItem::Tray,
@@ -302,6 +304,7 @@ impl BarItem {
         BarItem::Weather,
         BarItem::Volume,
         BarItem::Battery,
+        BarItem::Notifications,
         BarItem::Clock,
         BarItem::Power,
     ];
@@ -320,6 +323,7 @@ impl BarItem {
             BarItem::Tray => "Tray",
             BarItem::Screenshot => "Screenshot",
             BarItem::Clipboard => "Clipboard",
+            BarItem::Notifications => "Notifications",
             BarItem::Drives => "Drives",
             BarItem::Keyboard => "Keyboard",
         }
@@ -334,6 +338,7 @@ impl BarItem {
             BarItem::Tray => "Apps' icons; right-click one for its menu",
             BarItem::Screenshot => "Screen, window or area, and the latest screenshots",
             BarItem::Clipboard => "What you've copied; click one to copy it again (Super+V)",
+            BarItem::Notifications => "A bell, or a moon with do not disturb on; click for your notifications",
             BarItem::Drives => "USB drives and SD cards, while one is plugged in; click to open or remove one",
             BarItem::Keyboard => "The on-screen keyboard, for a touchscreen: tap to show or hide it",
             _ => "",
@@ -352,6 +357,7 @@ impl BarItem {
             BarItem::Battery => Some("Charge percentage"),
             BarItem::Clock => Some("Date and time"),
             BarItem::Drives => Some("Drive name"),
+            BarItem::Notifications => Some("How many there are"),
             BarItem::Power | BarItem::Tray | BarItem::Screenshot | BarItem::Clipboard | BarItem::Keyboard => None,
         }
     }
@@ -864,6 +870,7 @@ impl Config {
                 let at = match item {
                     BarItem::Bluetooth => out.iter().position(|o| o.item == BarItem::Network).map_or(out.len(), |i| i + 1),
                     BarItem::Weather => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
+                    BarItem::Notifications => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
                     // added later: just before the status icons
                     BarItem::Tray => out.iter().position(|o| o.item == BarItem::Search).map_or(out.len(), |i| i + 1),
                     BarItem::Screenshot => out.iter().position(|o| o.item == BarItem::Tray).map_or(out.len(), |i| i + 1),
@@ -936,18 +943,19 @@ mod tests {
         assert!(!old.item(BarItem::Volume).show && old.item(BarItem::Battery).show);
         let new: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\ntext = false\n[[bar_items]]\nitem = \"search\"\n").unwrap();
         let order: Vec<BarItem> = new.items().iter().map(|i| i.item).collect();
-        // Weather (newer than a saved order) goes just before the clock, hidden until turned on
-        assert_eq!(order[..3], [BarItem::Weather, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 14);
-        assert_eq!(order[13], BarItem::Power);
+        // Weather and notifications (newer than a saved order) go just before the clock, the
+        // weather hidden until turned on
+        assert_eq!(order[..4], [BarItem::Weather, BarItem::Notifications, BarItem::Clock, BarItem::Search]);
+        assert_eq!(order.len(), 15);
+        assert_eq!(order[14], BarItem::Power);
         // the tray, screenshots, clipboard, drives and keyboard (newer too) go just after the
         // search, before the status icons
-        assert_eq!(order[3..8], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives, BarItem::Keyboard]);
-        assert!(!new.item(BarItem::Weather).show);
+        assert_eq!(order[4..9], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives, BarItem::Keyboard]);
+        assert!(!new.item(BarItem::Weather).show && new.item(BarItem::Notifications).show);
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();
         let order: Vec<BarItem> = saved.items().iter().map(|i| i.item).collect();
-        assert_eq!(order[..5], [BarItem::Weather, BarItem::Clock, BarItem::Network, BarItem::Bluetooth, BarItem::Power]);
+        assert_eq!(order[..6], [BarItem::Weather, BarItem::Notifications, BarItem::Clock, BarItem::Network, BarItem::Bluetooth, BarItem::Power]);
         assert!(saved.item(BarItem::Bluetooth).show && !saved.item(BarItem::Bluetooth).text);
         assert!(!new.item(BarItem::Clock).text && new.item(BarItem::Clock).show);
         assert!(!toml::to_string(&new).unwrap().contains("show_volume"));
