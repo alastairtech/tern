@@ -29,6 +29,7 @@ mod network;
 mod niri;
 mod wall_tiles;
 mod wall_strip;
+mod fit;
 mod power;
 mod ipc;
 mod pane;
@@ -6009,28 +6010,34 @@ impl Shell {
             content = content.extend(cards.remove(&c.card));
         }
         let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::panel() };
-        mouse_area(
+        // shrunk to fit the panel's height (Overview settings), or scrolling
+        let body: Element<'_, Message> = if self.config.switcher_panel_fit {
+            fit::shrink_to_fit(container(content).padding(iced::Padding { right: 10.0, ..Default::default() })).into()
+        } else {
             // the scrollbar beside the content, not over it, and thin
-            container(
-                scrollable(content)
-                    .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(8)))
-                    .style(|t, st| {
-                        let mut s = scrollable::default(t, st);
-                        s.vertical_rail.background = None;
-                        s.vertical_rail.border = Border::default();
-                        s.vertical_rail.scroller.border = Border { radius: 2.0.into(), ..Default::default() };
-                        s.vertical_rail.scroller.background = theme::line().into();
-                        s
-                    }),
-            )
-            .padding(iced::Padding { top: 28.0, left: 24.0, right: 14.0, bottom: 24.0 })
-            .width(Length::FillPortion(self.panel_width()))
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(panel.into()),
-                border: Border { color: theme::line(), width: 1.0, radius: 0.0.into() },
-                ..Default::default()
-            }),
+            scrollable(content)
+                .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).spacing(8)))
+                .style(|t, st| {
+                    let mut s = scrollable::default(t, st);
+                    s.vertical_rail.background = None;
+                    s.vertical_rail.border = Border::default();
+                    s.vertical_rail.scroller.border = Border { radius: 2.0.into(), ..Default::default() };
+                    s.vertical_rail.scroller.background = theme::line().into();
+                    s
+                })
+                .into()
+        };
+        mouse_area(
+            container(body)
+                .clip(true)
+                .padding(iced::Padding { top: 28.0, left: 24.0, right: 14.0, bottom: 24.0 })
+                .width(Length::FillPortion(self.panel_width()))
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(panel.into()),
+                    border: Border { color: theme::line(), width: 1.0, radius: 0.0.into() },
+                    ..Default::default()
+                }),
         )
         .on_press(Message::Noop)
         .into()

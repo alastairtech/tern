@@ -66,6 +66,8 @@ pub enum Msg {
     /// Super+Tab as the grid or a carousel.
     Style(SwitcherStyle),
     PanelWidth(u32),
+    /// Shrink the side panel to fit instead of scrolling.
+    PanelFit(bool),
     /// The animation slider moved; saved on release.
     Anim(f32),
     /// The side panel's cards: shown or hidden, and dragged into order.
@@ -170,6 +172,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         Msg::Monitors(v) => c.overview_monitors = v,
         Msg::HotCorner(v) => c.hot_corner = v,
         Msg::PanelWidth(w) => c.switcher_panel_width = w,
+        Msg::PanelFit(b) => c.switcher_panel_fit = b,
         Msg::Anim(v) => {
             c.switcher_anim_ms = (v / 20.0).round() as u32 * 20;
             return false;
@@ -214,6 +217,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_hide_lone_ws = d.switcher_hide_lone_ws;
             c.switcher_style = d.switcher_style;
             c.switcher_panel_width = d.switcher_panel_width;
+            c.switcher_panel_fit = d.switcher_panel_fit;
             c.switcher_anim_ms = d.switcher_anim_ms;
             c.panel_cards = d.panel_cards;
             c.panel_gpu = d.panel_gpu;
@@ -457,6 +461,13 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
             "Side panel width",
             "Its share of the screen; the windows get the rest",
             [("20%", 20), ("25%", 25), ("30%", 30), ("35%", 35), ("40%", 40), ("45%", 45), ("50%", 50)].into_iter().map(|(n, w)| (n, c.switcher_panel_width == w, m(Msg::PanelWidth(w)))).collect(),
+        ),
+        ui::divider(),
+        ui::toggle_row(
+            "Shrink the side panel to fit",
+            "When its cards are taller than the screen, draw them smaller so they all show without scrolling (down to 60%)",
+            c.switcher_panel_fit,
+            |b| m(Msg::PanelFit(b)),
         ),
         ui::divider(),
         ui::slider_row("Side panel opacity", c.switcher_panel_opacity, 0.0..=100.0, " %", |x| m(Msg::PanelOpacity(x)), m(Msg::Save)),

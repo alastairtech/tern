@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 chrono = "0.4.45"
 freedesktop-desktop-entry = "0.8"
 freedesktop-icons = "0.4.0"
-iced = { version = "0.14", features = ["canvas", "image", "svg", "tokio"] }
+iced = { version = "0.14", features = ["advanced", "canvas", "image", "svg", "tokio"] }
 iced_layershell = "0.19.1"
 iced_runtime = "0.14"
 serde = { version = "1.0.229", features = ["derive"] }

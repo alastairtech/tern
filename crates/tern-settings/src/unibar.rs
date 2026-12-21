@@ -182,6 +182,7 @@ impl UniBar {
                     switcher_hide_lone_ws: old.switcher_hide_lone_ws,
                     switcher_style: old.switcher_style,
                     switcher_panel_width: old.switcher_panel_width,
+                    switcher_panel_fit: old.switcher_panel_fit,
                     switcher_anim_ms: old.switcher_anim_ms,
                     switcher_hidden_apps: old.switcher_hidden_apps.clone(),
                     panel_cards: old.panel_cards.clone(),

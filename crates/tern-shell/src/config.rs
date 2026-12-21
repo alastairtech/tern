@@ -584,6 +584,8 @@ pub struct Config {
     pub switcher_style: SwitcherStyle,
     /// The overview's side panel's share of the screen width, in percent (20 to 50).
     pub switcher_panel_width: u32,
+    /// Shrink the side panel's cards to fit its height instead of scrolling (down to 60%).
+    pub switcher_panel_fit: bool,
     /// How long the overview takes to open and close (ms): windows zoom between their place on
     /// the screen and the grid, and the side panel slides in. 0: no animation.
     pub switcher_anim_ms: u32,
@@ -717,6 +719,7 @@ impl Default for Config {
             switcher_hide_lone_ws: true,
             switcher_style: SwitcherStyle::Grid,
             switcher_panel_width: 40,
+            switcher_panel_fit: false,
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),
             panel_cards: Vec::new(),
