@@ -1,0 +1,86 @@
+# What's new in Tern Desktop
+
+<!-- An entry can end with a "see:" note naming where its change shows on the desktop (settings PAGE, shell COMMAND, osk show or emoji, app updates or settings). Software Update's Changelog gives it a "See the change" button that opens that place. -->
+
+Every change to Tern since 9 December 2026, newest first, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
+
+## 21 December 2026
+
+- **A changelog in Software Update.** A new Changelog button in Software Update shows what's changed in Tern in plain words, newest first. Where a change shows somewhere on your desktop, a "See the change" button takes you there. <!-- see: app updates -->
+
+## 19 December 2026
+
+- **A tidier side panel.** Now playing shows the app's icon when a song has no cover art. The volume and brightness sliders use your accent colour. The battery bar is split into ten segments and turns yellow when low and red near empty. The battery now shows its real charge everywhere: if you limit charging to 80%, it says 80%, not 100%. The system graphs are smoother, with a choice of a history line or a simple bar for how busy things are right now. You can also set one screen brightness for when you're plugged in and another for when you're on battery. <!-- see: shell switcher show -->
+
+## 18 December 2026
+
+- **Fixed: fingerprint unlock giving up.** If you came back to the lock screen after a few minutes away, the fingerprint reader often stopped responding until you typed your password. The reader now rests between tries and wakes up when you touch a key, the mouse or the screen, or when the computer wakes from sleep.
+- **A Network page in Settings.** See and change your Wi-Fi, wired connections, VPNs and hotspot in one place. You can forget saved networks, add a VPN from a file, share your connection as a hotspot, and set your own address and DNS if you need to. <!-- see: settings network -->
+- **Screenshot or Record, one set of buttons.** The capture menu now has a simple Screenshot / Record switch above one row of Screen, Window and Area buttons. While recording, that row shows the time and a Stop button. <!-- see: shell screenshot toggle -->
+- **Screen recording.** Record the whole screen, one window or an area you draw, with or without sound. A red dot and timer show in the bar while it records, and you get a notification with Play and Show in folder when it's saved. Ctrl+Alt+Shift+R records the screen and Shift+Print records an area. <!-- see: shell screenshot toggle -->
+- **Wallpaper slideshow transitions, and no more black flash.** Slideshows can crossfade, slide, wipe, open like blinds and more, quickly or slowly. Wallpapers are also prepared ahead of time, so the overview no longer opens black for a moment with very large pictures. <!-- see: settings wallpaper -->
+- **Easier window picking in the overview, and lock screen fixes.** Choose whether Enter, Space or either switches to the window you've selected. Super+Escape closes the overview, and Super+Up and Super+Down move between workspaces. Search gained a Software Update button. Fixed: a lock screen that had crashed could stop a new one from appearing. <!-- see: settings overview -->
+- **Tern's own updates in Software Update.** Software Update now tells you when there's a new version of Tern, shows what changed, and updates it along with everything else. <!-- see: app updates -->
+- **Send all your sound to a speaker or TV.** Cast everything your computer plays to a Chromecast, Google TV, Nest speaker or Sonos, from Settings → Sound. The music visualizer keeps working while you cast, and stays in time with the speaker. <!-- see: settings sound -->
+
+## 17 December 2026
+
+- **Double tap Super for the overview.** Choose whether one tap, two taps or no tap of the Super key opens the overview. Fixed: tapping Super to open the overview hadn't been working at all. <!-- see: settings overview -->
+- **More visualizer scenes.** Four new styles (Polygon, Prism, Swarm and Terrain). The visualizer can move to a new style every minute on its own, or pick one at random. Its Now playing box has previous, play/pause and next buttons. <!-- see: shell switcher show -->
+
+## 16 December 2026
+
+- **A livelier visualizer.** It adjusts to the loudness of each song so quiet tracks still fill the screen, and every style kicks on the beat while the colours drift and jump with the music. <!-- see: shell switcher show -->
+- **A fullscreen music visualizer.** A button on the Now playing card opens what's playing as a fullscreen light show, in seven styles built around your accent colour. Press Space or click for the next style. <!-- see: shell switcher show -->
+- **A Sound page with an equalizer.** Settings → Sound covers your speakers and microphone, each app's volume, sound card settings and system sounds. It includes a ten-band equalizer with presets, drawn over a live picture of what's playing. The overview gained new looks too: a carousel and a deck of cards for Super+Tab, and your choice of colours for the windows. <!-- see: settings sound -->
+
+## 14 December 2026
+
+- **Choose where search opens.** With more than one monitor, search can open on all of them, on your main one, or on the one you're using. <!-- see: settings unibar -->
+
+## 13 December 2026
+
+- **A calculator in search.** Type a sum such as `200 * 15%` or `sqrt(2)` and the answer appears first. Press Enter to copy it. <!-- see: shell search query 12*12 -->
+- **Fixed: some settings undoing themselves.** On some setups, changes on several Settings pages were quietly reverted. They now stick.
+- **Touchscreen gestures.** A new Settings page for swipes in from each edge of the screen, and for three- and four-finger swipes and taps. Out of the box, swiping up from the bottom shows the keyboard, three fingers move between workspaces, and four fingers up opens the overview. <!-- see: settings gestures -->
+- **The login screen's keyboard starts hidden.** On a touchscreen, its button is still there to show it.
+- **Fixed: settings refused right after an update.** Until you logged out and back in after an update, the new swipe gesture could stop all your settings from loading. Tern now waits until you've logged back in before turning it on.
+- **Swipe up from the bottom edge, anywhere.** Swiping up from the bottom of the screen opens the on-screen keyboard wherever UniBar is, and windows glide up smoothly to make room. <!-- see: settings gestures -->
+- **Swipe up on UniBar for the keyboard.** A first version of the swipe gesture, for when UniBar is at the bottom of the screen. <!-- see: settings gestures -->
+- **Shortcut keys on the on-screen keyboard.** Four keys along the top open search, the overview, a key combination or a command of your choice, each with an icon you pick. <!-- see: osk show -->
+- **The on-screen keyboard on the lock and login screens.** So you can type your password on a touchscreen without a physical keyboard.
+- **Choose whether windows move up for the keyboard.** Windows can move up out of its way, or stay where they are with the keyboard over them. <!-- see: settings input -->
+- **On-screen keyboard see-through background.** Set how see-through it is, and see changes straight away, even while it's open. <!-- see: settings input -->
+- **The on-screen keyboard slides in and out.** It now appears straight away and slides smoothly, without a strip of wallpaper flashing as windows resize. <!-- see: osk show -->
+- **Emoji, Super and arrow keys on the on-screen keyboard.** An emoji picker that remembers your recent ones, a Super key, and up and down arrows. <!-- see: osk emoji -->
+- **Tern's own on-screen keyboard.** It types in your keyboard layout, opens when you tap a text field on a touchscreen (with a number pad for numbers), and has a button on UniBar. <!-- see: osk show -->
+- **Removed the Dynamic power profile.** Testing showed it used more energy than the standard Balanced and Power saver profiles, not less, so it's gone. Your computer's built-in power management already does this job well.
+
+## 12 December 2026
+
+- **Dynamic power profile tuning.** Changes to the experimental Dynamic profile after testing showed it using more energy than Balanced. It was later removed (see 13 December).
+- **A power profile comparison test.** A tool that runs the same work under each power profile and reports how much energy each one used.
+- **Tried out: a Dynamic power profile.** An experimental profile that tried to match the processor's speed to what you were doing. It was removed the next day after testing (see 13 December).
+- **Updates keep the login screen current.** Updating Tern now rebuilds Tern's login screen too, if you use it.
+- **Tern's login screen for new installs.** The installer now sets up Tern's own login screen. If you already use a different one, it asks before switching.
+- **Fixed: logging in went straight back to the login screen.** A mistake in how the login screen started your session sent you straight back to it.
+- **Tern's own login screen.** Your clock in your accent colour, your photo and password, buttons for other people, and Wi-Fi, keyboard layout and power along the bottom. Fingerprint login works too, and it remembers who logged in last.
+- **A Language & region page.** Choose your language and how dates, times, numbers, money and measurements look. Changes apply the next time you log in. <!-- see: settings region -->
+- **A hot corner for the overview.** Push the pointer into the top-left corner to open the overview. Pick a different corner or turn it off in Settings. It won't trigger while a game or video is fullscreen. <!-- see: settings overview -->
+- **A Software Update app.** See and install updates for system packages and Flatpak apps in one place, with a notification when new ones arrive. If an update needs a restart, it offers one. <!-- see: app updates -->
+- **A Printers page.** See your printers and what's printing, set a default, print a test page, and add printers found on your network. <!-- see: settings printers -->
+- **Night light: a simple on and off.** A new Manual setting makes the night light switch just mean "warmer now" until you turn it off. It's the new default. <!-- see: settings displays -->
+- **Fixed: uneven side panel tiles.** Long labels made some tiles taller than their neighbours. Fixed too: updating Tern while the night light was on didn't restart the bar. <!-- see: shell switcher show -->
+- **Night light and Mode tiles in the side panel.** Turn the night light on, set its schedule and warmth, or switch between light, dim and dark, straight from the overview. <!-- see: shell switcher show -->
+- **A tidier night light section.** Night light has its own clear section on the Displays page, so it no longer looks like it waits for the Apply button. <!-- see: settings displays -->
+- **Night light.** Make the screen warmer in the evening, on a sunset-to-sunrise schedule or at times you choose, with a slider for how warm. <!-- see: settings displays -->
+- **Light, dim and dark modes, and saved themes.** Pick a light, dim or dark look for Tern, and apps that follow your system's light or dark setting change with it. Save your favourite combination of colours, icons, fonts and cursor as a theme to come back to. <!-- see: settings theme -->
+
+## 10 December 2026
+
+- **More icons, fonts and cursors.** Three new icon sets for the bar, a download button for 35 cursor themes, and an installer option for a collection of fonts. <!-- see: settings theme -->
+
+## 9 December 2026
+
+- **A fresh look for the side panel.** A big clock and the date at the top with the weather beside them, then one rounded card for each section. Notifications have a Do not disturb switch, and small text is easier to read. <!-- see: shell switcher show -->
+- **Getting the latest Tern from GitHub.** A new `tern pull` command downloads the newest version of Tern and installs it, listing what's new as it goes.

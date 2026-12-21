@@ -3,12 +3,14 @@
 //!   tern-update          the app: what can be updated, and updating it
 //!   tern-update settings the app, at its settings: how often to check, and notifications
 //!   tern-update changes  the app, at what's new in Tern
+//!   tern-update changelog the app, with the changelog open
 //!   tern-update daemon   check every few hours and notify about new updates (tern-update.service)
 //!   tern-update check    check now and print what's found
 
 #[path = "../../tern-shell/src/config.rs"]
 #[allow(dead_code)]
 mod config;
+mod changelog;
 mod daemon;
 #[path = "../../tern-shell/src/fonts.rs"]
 #[allow(dead_code)]
@@ -19,8 +21,8 @@ mod ui;
 mod updates;
 
 use iced::futures::SinkExt;
-use iced::widget::{Space, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Length, Subscription, Task};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, row, scrollable, stack, text};
+use iced::{Alignment, Border, Color, Element, Length, Subscription, Task};
 
 use ui::El;
 use updates::{Found, Settings};
@@ -69,6 +71,10 @@ enum Message {
     Open(String),
     /// Show a change to Tern, by its hash.
     Change(String),
+    /// Open or close the Changelog dialog.
+    Changelog(bool),
+    /// Open the place on the desktop a change in the changelog can be seen.
+    SeeChange(changelog::See),
     Notify(bool),
     Every(u32),
     Terminal(Step),
@@ -100,6 +106,8 @@ struct App {
     /// On the Changes page: the change shown (None: the newest).
     change: Option<String>,
     settings: Settings,
+    /// The Changelog dialog is open.
+    changelog: bool,
 }
 
 /// Changes to Tern listed before "Show all".
@@ -128,6 +136,7 @@ impl App {
             show_changes: false,
             change: None,
             settings: Settings::load(),
+            changelog: std::env::args().nth(1).as_deref() == Some("changelog"),
         };
         (app, Task::done(Message::Check))
     }
@@ -196,6 +205,25 @@ impl App {
                 }
             }
             Message::Change(hash) => self.change = Some(hash),
+            Message::Changelog(open) => self.changelog = open,
+            Message::SeeChange(see) => {
+                use changelog::See;
+                let run = |prog: &str, args: &[&str]| {
+                    if let Err(e) = std::process::Command::new(prog).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                        eprintln!("tern-update: couldn't run {prog}: {e}");
+                    }
+                };
+                match see {
+                    See::Settings(page) => run("tern-settings", &[&page]),
+                    See::Shell(args) => run("tern-shell", &[&["msg"], &args.iter().map(String::as_str).collect::<Vec<_>>()[..]].concat()),
+                    See::Osk(cmd) => run("tern-osk", &[&cmd]),
+                    // here in this app: the dialog makes way for the page
+                    See::App(v) => {
+                        self.changelog = false;
+                        self.view = if v == "settings" { View::Settings } else { View::Updates };
+                    }
+                }
+            }
             Message::ShowAll(b) => self.show_all = b,
             Message::ShowChanges(b) => self.show_changes = b,
             Message::Open(url) => {
@@ -254,12 +282,20 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let bg = |_: &iced::Theme| container::Style { background: Some(ui::panel().into()), ..Default::default() };
-        let page = match self.view {
-            View::Updates => self.updates_page(),
-            View::Settings => self.settings_page(),
+        let page: Element<'_, Message> = match self.view {
+            View::Updates => self.scrolling(self.updates_page()),
+            View::Settings => self.scrolling(self.settings_page()),
             // two panes that scroll on their own
-            View::Changes => return container(self.changes_page()).padding([24, 28]).style(bg).width(Length::Fill).height(Length::Fill).into(),
+            View::Changes => container(self.changes_page()).padding([24, 28]).style(bg).width(Length::Fill).height(Length::Fill).into(),
         };
+        if !self.changelog {
+            return page;
+        }
+        stack![page, changelog_dialog()].into()
+    }
+
+    /// A page in the middle, scrolling.
+    fn scrolling<'a>(&self, page: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
         let body = container(page.padding([24, 28]).max_width(820)).center_x(Length::Fill);
         container(scrollable(body)).style(|_| container::Style { background: Some(ui::panel().into()), ..Default::default() }).width(Length::Fill).height(Length::Fill).into()
     }
@@ -328,6 +364,7 @@ impl App {
         let header = ui::card(
             row![
                 column![text(headline).size(ui::SIZE + 9.0).color(ui::text_colour()), text(sub).size(ui::SIZE - 1.0).color(ui::dim())].spacing(4).width(Length::Fill),
+                ui::action("Changelog", Some(Message::Changelog(true))),
                 ui::action("Settings", Some(Message::Show(View::Settings))),
                 ui::action("Check now", (!self.busy()).then_some(Message::Check)),
                 update_all,
@@ -520,8 +557,59 @@ impl App {
 
     fn subscription(&self) -> Subscription<Message> {
         // "checked 5 minutes ago" moves on
-        iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick)
+        let tick = iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::Tick);
+        if !self.changelog {
+            return tick;
+        }
+        // Escape closes the changelog
+        let escape = iced::keyboard::listen().filter_map(|e| match e {
+            iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. } => Some(Message::Changelog(false)),
+            _ => None,
+        });
+        Subscription::batch([tick, escape])
     }
+}
+
+/// The Changelog dialog over the page: what's changed in Tern, in plain words, newest first.
+/// A click outside it, its X or Escape closes it.
+fn changelog_dialog() -> Element<'static, Message> {
+    let close = button(text("✕").size(ui::SIZE + 3.0).color(ui::text_colour()).center())
+        .width(32)
+        .height(32)
+        .padding(0)
+        .on_press(Message::Changelog(false))
+        .style(|_, st| button::Style {
+            background: matches!(st, button::Status::Hovered | button::Status::Pressed).then(|| ui::surface2().into()),
+            border: Border { radius: 8.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+    let head = row![
+        column![
+            text(changelog::title()).size(ui::SIZE + 7.0).color(ui::text_colour()),
+            text("The latest changes to Tern Desktop, newest first").size(ui::SIZE - 1.0).color(ui::dim()),
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+        close,
+    ]
+    .align_y(Alignment::Center);
+    let body = scrollable(container(changelog::view()).padding(iced::Padding { right: 14.0, bottom: 8.0, ..Default::default() }))
+        .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4)))
+        .height(Length::Fill);
+    let dialog = container(column![head, ui::divider(), body].spacing(14))
+        .padding([20, 24])
+        .max_width(680)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(ui::surface().into()),
+            border: Border { color: ui::line(), width: 1.0, radius: 14.0.into() },
+            shadow: iced::Shadow { color: Color { a: 0.35, ..Color::BLACK }, offset: iced::Vector::new(0.0, 8.0), blur_radius: 28.0 },
+            ..Default::default()
+        });
+    // the page dimmed behind it; a click there closes it
+    let backdrop = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(Color { a: 0.45, ..Color::BLACK })))
+        .on_press(Message::Changelog(false));
+    stack![opaque(backdrop), container(opaque(dialog)).center_x(Length::Fill).height(Length::Fill).padding([36, 28])].into()
 }
 
 /// "in 3 hours", "in 20 minutes", or "soon" for one that's due.
