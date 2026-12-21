@@ -30,6 +30,7 @@ mod niri;
 mod wall_tiles;
 mod wall_strip;
 mod fit;
+mod weather_anim;
 mod power;
 mod ipc;
 mod pane;
@@ -1036,6 +1037,14 @@ fn switcher_rects(n: usize, size: iced::Size, aspect: f32) -> Option<Vec<iced::R
     )
 }
 
+/// Seconds since the shell started, for drawings that move.
+fn anim_clock() -> f32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    // starting again each hour keeps the seconds precise as a float (days of them would make the
+    // motion jerky); the cost is one small jump an hour
+    (START.get_or_init(Instant::now).elapsed().as_secs_f64() % 3600.0) as f32
+}
+
 /// Ease out (cubic), for `t` from 0 to 1.
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
@@ -1507,6 +1516,8 @@ enum Message {
     AudioSettled,
     /// A frame of the spectrum behind the Now playing card.
     PanelVisFrame,
+    /// A frame of the side panel's moving weather.
+    WeatherFrame,
     /// The fullscreen visualizer: open (from the Now playing card), close, a frame, a style
     /// that many on, and what's playing shown or hidden.
     VisOpen,
@@ -1604,6 +1615,11 @@ impl Shell {
             iced::time::every(sysmon::EVERY).map(|_| Message::SysSample),
             if self.panel_vis.running() || self.panel_bars.moving() {
                 iced::time::every(Duration::from_millis(33)).map(|_| Message::PanelVisFrame)
+            } else {
+                Subscription::none()
+            },
+            if self.weather_scene().is_some_and(weather_anim::Scene::moves) {
+                iced::time::every(Duration::from_millis(33)).map(|_| Message::WeatherFrame)
             } else {
                 Subscription::none()
             },
@@ -3154,6 +3170,7 @@ impl Shell {
                 self.config.save();
                 self.config_modified = config_modified();
             }
+            Message::WeatherFrame => {}
             Message::PanelVisFrame => {
                 let b = self.panel_vis.bands();
                 self.panel_bars.step(&b);
@@ -6081,10 +6098,20 @@ impl Shell {
         .into()
     }
 
+    /// The weather the side panel is showing now, drawn moving (None while it isn't showing).
+    fn weather_scene(&self) -> Option<weather_anim::Scene> {
+        let c = &self.weather_cfg;
+        let shown = self.switcher.is_some() && c.enabled && c.place.is_some() && self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);
+        match &self.weather {
+            Some(Ok(w)) if shown => Some(weather_anim::Scene::of(w.code, w.is_day)),
+            _ => None,
+        }
+    }
+
     /// The top of the side panel: the date and a big clock, and the weather beside them (click it
     /// for the next days).
     fn panel_header(&self, weather: bool) -> Element<'_, Message> {
-        use tern_common::weather::{describe, symbol};
+        use tern_common::weather::describe;
         let now = chrono::Local::now();
         let clock = column![
             text(now.format("%A %-d %B").to_string()).color(theme::dim()),
@@ -6105,7 +6132,8 @@ impl Shell {
                     button(
                         column![
                             row![
-                                text(symbol(w.code, w.is_day)).size(22).color(theme::accent()),
+                                // drawn moving, on one clock so it carries on smoothly from frame to frame
+                                iced::widget::canvas(weather_anim::Icon { scene: weather_anim::Scene::of(w.code, w.is_day), t: anim_clock() }).width(42).height(36),
                                 text(format!("{:.0}{}", w.temperature, c.temp_symbol())).size(26).color(theme::text()),
                             ]
                             .spacing(8)

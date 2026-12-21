@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.3 · 21 December 2026
+
+- **Weather that moves.** The weather in the overview's side panel is now a little animation: the sun's rays turn, stars twinkle beside the moon, clouds drift, rain and snow fall, lightning flashes and fog rolls by. It only moves while the overview is open. <!-- see: shell switcher show -->
+
 ## v0.1.2 · 21 December 2026
 
 - **Notifications on UniBar.** A new bell on the bar shows how many notifications you have, or a moon while Do not disturb is on. Click it to see them, switch Do not disturb, or clear them all, without opening the overview. Show, hide or move it in Settings → UniBar. <!-- see: shell notifications toggle -->
