@@ -76,8 +76,19 @@ pub struct Users {
     status: Option<Result<String, String>>,
 }
 
+/// Ask fprintd what's enrolled. Starting fprintd can take 20 seconds while it probes the reader,
+/// so it runs as a child that's killed if the window closes first: a blocking thread here would
+/// keep Settings open, window and all, until fprintd answered.
 fn load_fingers(user: String) -> Task<Message> {
-    Task::perform(async move { tokio::task::spawn_blocking(move || account::fingerprints(&user)).await.unwrap_or_default() }, |f| m(Msg::Fingers(f)))
+    Task::perform(
+        async move {
+            match tokio::process::Command::new("fprintd-list").arg(&user).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output().await {
+                Ok(o) => account::parse_fprintd_list(&String::from_utf8_lossy(&o.stdout)),
+                Err(_) => account::Fingerprints::default(),
+            }
+        },
+        |f| m(Msg::Fingers(f)),
+    )
 }
 
 fn has_fprintd_line(file: &str) -> bool {

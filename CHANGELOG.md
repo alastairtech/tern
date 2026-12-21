@@ -6,6 +6,7 @@ Every change to Tern since 9 December 2026, newest first, written for people who
 
 ## 21 December 2026
 
+- **Fixed: Settings slow to close.** Tern Settings could take up to 20 seconds to close with Super+Q while it waited for the fingerprint reader or the printer service to answer. It now closes straight away.
 - **Fit the side panel without scrolling.** A new setting shrinks the overview's side panel to fit your screen when its cards are too tall, so you don't have to scroll. Turn it on in Settings → Overview. <!-- see: settings overview -->
 - **Fixed: the weather getting stuck.** After the laptop had been asleep, the bar and side panel could keep showing the temperature from hours earlier. The weather now updates as soon as it's due after waking, and tries again within a minute if the network isn't back yet.
 - **A wallpaper picker in the side panel.** A new Wallpaper card in the overview shows six pictures from your wallpaper folder at a time on a curved strip. Use the arrows or scroll to glide through them, and click one to make it your wallpaper. <!-- see: shell switcher show -->

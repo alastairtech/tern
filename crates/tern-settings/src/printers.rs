@@ -128,7 +128,7 @@ impl Printers {
 
     /// Read CUPS again (on opening the page, and every few seconds while it's open).
     pub fn refresh(&self) -> Task<Message> {
-        Task::perform(async { tokio::task::spawn_blocking(read).await.unwrap_or_default() }, |s| m(Msg::Loaded(Box::new(s))))
+        Task::perform(read(), |s| m(Msg::Loaded(Box::new(s))))
     }
 
     /// On opening the page: read CUPS and look for network printers.
@@ -147,7 +147,7 @@ impl Printers {
                     return Task::none();
                 }
                 self.finding = true;
-                return Task::perform(async { tokio::task::spawn_blocking(find).await.unwrap_or_default() }, |f| m(Msg::Found(f)));
+                return Task::perform(find(), |f| m(Msg::Found(f)));
             }
             Msg::Found(f) => {
                 self.finding = false;
@@ -403,33 +403,39 @@ fn has(cmd: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
-/// A CUPS tool's output, in English whatever the language (so it can be read).
-fn out(prog: &str, args: &[&str]) -> Option<String> {
-    let o = std::process::Command::new(prog).args(args).env("LC_ALL", "C").output().ok()?;
+/// A CUPS tool's output, in English whatever the language (so it can be read). Killed if the
+/// window closes first, so a slow CUPS doesn't hold Settings open after it's closed.
+async fn out(prog: &str, args: &[&str]) -> Option<String> {
+    let o = tokio::process::Command::new(prog).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).kill_on_drop(true).output().await.ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// What CUPS says now (blocking: run off the UI thread).
-fn read() -> Snapshot {
-    let avahi = std::process::Command::new("systemctl").args(["is-active", "--quiet", "avahi-daemon.service"]).status().is_ok_and(|s| s.success());
+/// What CUPS says now.
+async fn read() -> Snapshot {
+    let avahi = tokio::process::Command::new("systemctl")
+        .args(["is-active", "--quiet", "avahi-daemon.service"])
+        .kill_on_drop(true)
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
     if !has("lpstat") {
         return Snapshot { avahi, ..Default::default() };
     }
-    let running = out("lpstat", &["-r"]).is_some_and(|t| t.contains("is running"));
+    let running = out("lpstat", &["-r"]).await.is_some_and(|t| t.contains("is running"));
     if !running {
         return Snapshot { installed: true, avahi, ..Default::default() };
     }
-    let mut printers = parse_printers(&out("lpstat", &["-p"]).unwrap_or_default());
-    let uris = parse_uris(&out("lpstat", &["-v"]).unwrap_or_default());
+    let mut printers = parse_printers(&out("lpstat", &["-p"]).await.unwrap_or_default());
+    let uris = parse_uris(&out("lpstat", &["-v"]).await.unwrap_or_default());
     for p in &mut printers {
         p.uri = uris.iter().find(|(n, _)| *n == p.name).map(|(_, u)| u.clone()).unwrap_or_default();
-        let opts = parse_options(&out("lpoptions", &["-p", &p.name]).unwrap_or_default());
+        let opts = parse_options(&out("lpoptions", &["-p", &p.name]).await.unwrap_or_default());
         let get = |k: &str| opts.iter().find(|(o, _)| o == k).map(|(_, v)| v.clone()).unwrap_or_default();
         p.model = get("printer-make-and-model");
         p.location = get("printer-location");
     }
-    let default = out("lpstat", &["-d"]).and_then(|t| t.split_once("destination:").map(|(_, d)| d.trim().to_string())).filter(|d| !d.is_empty());
-    let jobs = parse_jobs(&out("lpstat", &["-o"]).unwrap_or_default());
+    let default = out("lpstat", &["-d"]).await.and_then(|t| t.split_once("destination:").map(|(_, d)| d.trim().to_string())).filter(|d| !d.is_empty());
+    let jobs = parse_jobs(&out("lpstat", &["-o"]).await.unwrap_or_default());
     Snapshot { installed: true, running, printers, default, jobs, avahi }
 }
 
@@ -524,13 +530,13 @@ fn parse_jobs(t: &str) -> Vec<Job> {
 }
 
 /// Driverless printers on the network, through avahi-browse (blocking).
-fn find() -> Vec<Found> {
+async fn find() -> Vec<Found> {
     if !has("avahi-browse") {
         return vec![];
     }
     let mut found = vec![];
     for kind in ["_ipp._tcp", "_ipps._tcp"] {
-        if let Some(t) = out("avahi-browse", &["-rtp", kind]) {
+        if let Some(t) = out("avahi-browse", &["-rtp", kind]).await {
             for f in parse_browse(&t, kind) {
                 if !found.iter().any(|x: &Found| x.name == f.name) {
                     found.push(f);
