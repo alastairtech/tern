@@ -207,6 +207,7 @@ pub const SETTINGS: &[Setting] = &[
     s("overview", "Window cards", "Selected window colour", "highlight selection accent custom colour color opacity shading cards"),
     s("overview", "Background", "Wallpaper behind the overview", "blur"),
     s("overview", "Side panel", "Overview side panel", "gpu network graphs width opacity"),
+    s("overview", "Side panel", "Wallpaper card", "background picture picker strip carousel"),
     s("overview", "Search", "Type to search in the overview", "launcher"),
     s("overview", "Picking a window", "Switch with Enter or Space", "spacebar space bar return select choose key"),
     s("overview", "Side panel", "System graphs: history or bars", "cpu memory ram gpu network usage meter chart line bar graph"),

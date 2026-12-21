@@ -28,6 +28,7 @@ mod locker;
 mod network;
 mod niri;
 mod wall_tiles;
+mod wall_strip;
 mod power;
 mod ipc;
 mod pane;
@@ -364,6 +365,8 @@ struct Shell {
     sw_bg: Option<SwitcherBg>,
     /// CPU and memory use over the last five minutes, for the side panel.
     sysmon: sysmon::SysMon,
+    /// The side panel's Wallpaper card: the pictures to pick from and where its strip is.
+    walls: wall_strip::WallStrip,
     /// Where niri has the overview's windows (by Tern's id), for zooming between there and the grid.
     sw_place: HashMap<u32, niri::Placed>,
     /// The output's workspaces and its size, for the previews down the overview's left edge.
@@ -1452,6 +1455,14 @@ enum Message {
     SetMode(config::Mode),
     /// Open Tern Settings on a page ("displays", "theme").
     OpenSettingsPage(&'static str),
+    /// The side panel's Wallpaper card: the folder listed, a thumbnail made, the strip moved
+    /// on, the pointer over a segment (or off one), and a picture picked as the wallpaper.
+    WallsRead(wall_strip::Listing),
+    WallThumb(PathBuf, Option<PathBuf>),
+    WallStep(i32),
+    WallHover(Option<usize>),
+    WallUnhover(usize),
+    WallPick(PathBuf),
     /// The volume, read alone straight after a sound event.
     VolumeNow(Option<(u8, bool)>),
     /// Show or hide the forecast in the side panel.
@@ -1535,8 +1546,9 @@ impl Shell {
         shell.apply_source_brightness();
         let bg = shell.refresh_switcher_bg();
         let shots = Task::perform(screenshot::recent(SHOTS), Message::ShotsRead);
+        let walls = Shell::read_walls();
         let corners = shell.sync_hot_corners(Some(screen_names()));
-        (shell, Task::batch([apps, bg, shots, corners, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
+        (shell, Task::batch([apps, bg, shots, walls, corners, Task::perform(status::read(), Message::Status), Task::perform(bluetooth::quick(), Message::BtStatus)]))
     }
 
     fn style(&self, _: &iced::Theme) -> iced::theme::Style {
@@ -1585,7 +1597,7 @@ impl Shell {
             } else {
                 Subscription::none()
             },
-            if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() {
+            if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() || (self.switcher.is_some() && self.walls.moving()) {
                 iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimFrame)
             } else {
                 Subscription::none()
@@ -1717,6 +1729,9 @@ impl Shell {
                     self.sw_reflow = None;
                 }
                 self.sw_fading.retain(|f| f.at.elapsed() < SW_REFLOW);
+                if self.walls.moving() {
+                    self.walls.frame();
+                }
                 // the workspace previews slide toward where they're going
                 let now = Instant::now();
                 let dt = self.sw_slide_at.map_or(0.016, |t| (now - t).as_secs_f32()).min(0.05);
@@ -2304,6 +2319,28 @@ impl Shell {
                 return Task::batch([close, close_overview, Task::perform(screenshot::take(kind, Duration::from_millis(delay)), |_| Message::Noop)]);
             }
             Message::ShotsRead(shots) => self.shots = shots,
+            Message::WallsRead(l) => {
+                self.walls.set(l);
+                return self.wall_thumbs();
+            }
+            Message::WallThumb(src, thumb) => self.walls.thumb(src, thumb),
+            Message::WallStep(d) => {
+                self.walls.step(d);
+                return self.wall_thumbs();
+            }
+            Message::WallHover(i) => self.walls.hover(i),
+            Message::WallUnhover(i) => self.walls.unhover(i),
+            Message::WallPick(p) => {
+                use tern_common::wallpaper::{Source, Wallpaper};
+                let mut w = Wallpaper::load();
+                w.desktop.source = Source::Image;
+                w.desktop.image = p.to_string_lossy().into_owned();
+                match w.save() {
+                    // tern-wallpaper and the overview's background notice the file change
+                    Ok(()) => self.walls.picked(p),
+                    Err(e) => eprintln!("tern: couldn't save the wallpaper: {e}"),
+                }
+            }
             Message::Record(kind) => {
                 if self.recording.is_some() {
                     return self.update(Message::RecordStop);
@@ -3466,7 +3503,7 @@ impl Shell {
                 let mut wall = Task::none();
                 if lm != self.wallpaper_modified || due || (self.sw_bg_ready.is_none() && !self.sw_bg_loading) {
                     self.wallpaper_modified = lm;
-                    wall = self.refresh_switcher_bg();
+                    wall = Task::batch([self.refresh_switcher_bg(), Shell::read_walls()]);
                 }
                 let wm = tern_common::weather::Settings::modified();
                 let mut weather = Task::none();
@@ -4322,6 +4359,25 @@ impl Shell {
 
     /// Work out the overview's wallpaper again, in the background, keeping the decoded picture
     /// if it hasn't changed.
+    /// List the wallpaper's folder for the side panel's Wallpaper card.
+    fn read_walls() -> Task<Message> {
+        Task::perform(async { tokio::task::spawn_blocking(wall_strip::list).await.unwrap_or_default() }, Message::WallsRead)
+    }
+
+    /// Make the thumbnails the Wallpaper card's strip shows next (cached once made).
+    fn wall_thumbs(&mut self) -> Task<Message> {
+        Task::batch(self.walls.wanted().into_iter().map(|p| {
+            Task::perform(
+                async move {
+                    let src = p.clone();
+                    let t = tokio::task::spawn_blocking(move || tern_common::wallpaper::thumbnail(&src)).await.ok().flatten();
+                    (p, t)
+                },
+                |(p, t)| Message::WallThumb(p, t),
+            )
+        }))
+    }
+
     fn refresh_switcher_bg(&mut self) -> Task<Message> {
         if self.sw_bg_loading || !self.config.switcher_wallpaper {
             return Task::none();
@@ -5925,6 +5981,17 @@ impl Shell {
         cards.insert(
             config::PanelCard::System,
             panel_card(column![row![section_head(glyphs.activity, "SYSTEM"), Space::new().width(Length::Fill), text("last 5 min").size(theme::SIZE - 1.0).color(theme::dim())].align_y(Alignment::Center), self.sys_cards()].spacing(12)),
+        );
+
+        cards.insert(
+            config::PanelCard::Wallpaper,
+            panel_card(
+                column![
+                    row![section_head(wall_strip::IMAGE_SVG, "WALLPAPER"), settings_link("More in Settings", "wallpaper")].align_y(Alignment::Center),
+                    self.walls.view(Message::WallPick, Message::WallStep, Message::WallHover, Message::WallUnhover),
+                ]
+                .spacing(12),
+            ),
         );
 
         let show_weather = self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);

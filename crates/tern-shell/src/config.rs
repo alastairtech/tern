@@ -363,6 +363,7 @@ impl BarItem {
 pub enum PanelCard {
     Notifications,
     NowPlaying,
+    Wallpaper,
     Weather,
     Battery,
     Settings,
@@ -371,12 +372,13 @@ pub enum PanelCard {
 
 impl PanelCard {
     /// The default order.
-    pub const ALL: [PanelCard; 6] = [PanelCard::Notifications, PanelCard::NowPlaying, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings, PanelCard::System];
+    pub const ALL: [PanelCard; 7] = [PanelCard::Notifications, PanelCard::NowPlaying, PanelCard::Wallpaper, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings, PanelCard::System];
 
     pub fn name(self) -> &'static str {
         match self {
             PanelCard::Notifications => "Notifications",
             PanelCard::NowPlaying => "Now playing",
+            PanelCard::Wallpaper => "Wallpaper",
             PanelCard::Weather => "Weather",
             PanelCard::Battery => "Battery",
             PanelCard::Settings => "Settings",
@@ -388,6 +390,7 @@ impl PanelCard {
         match self {
             PanelCard::Notifications => "Notifications you've had, and do not disturb",
             PanelCard::NowPlaying => "The music or video playing, with its controls",
+            PanelCard::Wallpaper => "The pictures in your wallpaper's folder, six at a time: click one to use it",
             PanelCard::Weather => "Beside the clock at the top; click it for the next days (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
             PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, volume and brightness",
@@ -956,7 +959,7 @@ mod tests {
         // cards missing from a saved order go back after the one before them by default
         assert_eq!(
             cards.iter().map(|c| c.card).collect::<Vec<_>>(),
-            [PanelCard::Notifications, PanelCard::System, PanelCard::NowPlaying, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings]
+            [PanelCard::Notifications, PanelCard::System, PanelCard::NowPlaying, PanelCard::Wallpaper, PanelCard::Weather, PanelCard::Battery, PanelCard::Settings]
         );
         assert!(!cards[2].show && cards[1].show);
     }
