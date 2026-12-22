@@ -207,6 +207,8 @@ pub const SETTINGS: &[Setting] = &[
     s("overview", "Window cards", "Selected window colour", "highlight selection accent custom colour color opacity shading cards"),
     s("overview", "Background", "Wallpaper behind the overview", "blur"),
     s("overview", "Side panel", "Overview side panel", "gpu network graphs width opacity"),
+    s("overview", "Background", "Side panel background", "picture image photo wallpaper custom colour color opacity transparency transparent"),
+    s("overview", "Background", "Fade the side panel from the left", "gradient opacity transparency transparent"),
     s("overview", "Side panel", "Shrink the side panel to fit", "scale auto fit no scrolling smaller zoom height"),
     s("overview", "Side panel", "Wallpaper card", "background picture picker strip carousel"),
     s("overview", "Search", "Type to search in the overview", "launcher"),

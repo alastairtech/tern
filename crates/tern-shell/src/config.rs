@@ -154,6 +154,16 @@ pub enum OverviewColour {
     Custom,
 }
 
+/// What the overview's side panel is drawn on: the theme's colour, one of your own, or a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelBackground {
+    #[default]
+    Theme,
+    Colour,
+    Picture,
+}
+
 /// How Super+Tab shows the windows beside the side panel: the overview's grid, a carousel
 /// (a ring of them turning in perspective), or a deck of 3D cards flipped through one by one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -635,6 +645,13 @@ pub struct Config {
     pub hot_corner: HotCorner,
     /// Opacity of the overview's side panel (notifications, media, quick settings), in percent.
     pub switcher_panel_opacity: u32,
+    /// What it's drawn on, with the colour (`#rrggbb`) and the picture's file for those choices.
+    pub switcher_panel_background: PanelBackground,
+    pub switcher_panel_colour: String,
+    pub switcher_panel_picture: String,
+    /// The background fades in from clear at the panel's left edge over this share of its width,
+    /// in percent. 0: no fade.
+    pub switcher_panel_fade: u32,
     /// How strongly the overview's window cards are shaded in the accent colour, in percent
     /// (the selected card a little more).
     pub switcher_card_opacity: u32,
@@ -785,6 +802,10 @@ impl Default for Config {
             bar_monitors: BarMonitors::All,
             main_monitor: String::new(),
             switcher_panel_opacity: 95,
+            switcher_panel_background: PanelBackground::Theme,
+            switcher_panel_colour: "#1b2430".into(),
+            switcher_panel_picture: String::new(),
+            switcher_panel_fade: 0,
             switcher_card_opacity: 20,
             switcher_card_colour: OverviewColour::Accent,
             switcher_card_custom: "#000000".into(),

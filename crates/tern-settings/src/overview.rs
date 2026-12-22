@@ -3,10 +3,10 @@
 //! change up on its own.
 
 use iced::widget::{button, column, container, mouse_area, row, svg, text};
-use iced::{Alignment, Border, Color, Length};
+use iced::{Alignment, Border, Color, Length, Task};
 
 use crate::Message;
-use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, PanelSetting, SwitcherStyle, SysGraphs};
+use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelBackground, PanelCard, PanelSetting, SwitcherStyle, SysGraphs};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -17,6 +17,8 @@ pub struct State {
     open: Option<PanelCard>,
     gpus: Vec<crate::hw::Gpu>,
     nets: Vec<String>,
+    /// Why the file dialog for the panel's picture didn't open.
+    picture_error: Option<String>,
 }
 
 /// A choice in a list: what's saved, and what's shown.
@@ -51,6 +53,14 @@ pub enum Msg {
     HotCorner(HotCorner),
     /// The panel opacity slider moved; saved on release.
     PanelOpacity(f32),
+    /// What the side panel is drawn on, and its own colour as typed.
+    PanelBackground(PanelBackground),
+    PanelHex(String),
+    /// Ask for the panel's picture, and the answer.
+    ChoosePanelPicture,
+    ChosePanelPicture(Result<Option<std::path::PathBuf>, String>),
+    /// The fade slider moved; saved on release.
+    PanelFade(f32),
     /// The window card shading slider moved; saved on release.
     CardOpacity(f32),
     /// The other windows' cards: accent or custom, and the custom colour as typed.
@@ -113,6 +123,12 @@ fn m(msg: Msg) -> Message {
 /// Write binds.kdl again, adding or taking out the Super tap (after the settings are saved).
 pub fn rebind() -> Result<(), String> {
     crate::niri::commit(&[(crate::keys::kdl_path(), crate::keys::binds_kdl(&crate::keys::Overrides::load()))])
+}
+
+/// Ask for the side panel's picture, starting beside the one in use.
+pub fn choose_panel_picture(c: &Config) -> Task<Message> {
+    let start = std::path::Path::new(&c.switcher_panel_picture).parent().map(|p| p.to_path_buf());
+    Task::perform(crate::portal::pick_image_titled("Choose the side panel's background", start), |r| m(Msg::ChosePanelPicture(r)))
 }
 
 /// Apply a change; true when the settings should be saved now.
@@ -189,6 +205,28 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_panel_opacity = v.round().clamp(0.0, 100.0) as u32;
             return false;
         }
+        Msg::PanelBackground(b) => c.switcher_panel_background = b,
+        Msg::PanelHex(t) => c.switcher_panel_colour = t.trim().to_string(),
+        // opens the dialog, in main.rs
+        Msg::ChoosePanelPicture => return false,
+        Msg::ChosePanelPicture(r) => {
+            st.picture_error = None;
+            match r {
+                Ok(Some(p)) => {
+                    c.switcher_panel_picture = p.to_string_lossy().into_owned();
+                    c.switcher_panel_background = PanelBackground::Picture;
+                }
+                Ok(None) => return false,
+                Err(e) => {
+                    st.picture_error = Some(e);
+                    return false;
+                }
+            }
+        }
+        Msg::PanelFade(v) => {
+            c.switcher_panel_fade = v.round().clamp(0.0, 100.0) as u32;
+            return false;
+        }
         Msg::CardOpacity(v) => {
             c.switcher_card_opacity = v.round().clamp(0.0, 100.0) as u32;
             return false;
@@ -216,6 +254,10 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.overview_pick_key = d.overview_pick_key;
             c.switcher_wallpaper = d.switcher_wallpaper;
             c.switcher_panel_opacity = d.switcher_panel_opacity;
+            c.switcher_panel_background = d.switcher_panel_background;
+            c.switcher_panel_colour = d.switcher_panel_colour;
+            c.switcher_panel_picture = d.switcher_panel_picture;
+            c.switcher_panel_fade = d.switcher_panel_fade;
             c.switcher_card_opacity = d.switcher_card_opacity;
             c.switcher_card_colour = d.switcher_card_colour;
             c.switcher_card_custom = d.switcher_card_custom;
@@ -369,6 +411,34 @@ fn system_settings(c: &Config, st: &State) -> El {
         .into()
 }
 
+/// What the side panel is drawn on, with the colour or the picture under it.
+fn panel_background(c: &Config, st: &State) -> El {
+    let chosen = c.switcher_panel_background;
+    let mut col = column![ui::choice(
+        "Side panel background",
+        "The theme's colour, one of your own, or a picture",
+        [("Theme", PanelBackground::Theme), ("Colour", PanelBackground::Colour), ("Picture", PanelBackground::Picture)].into_iter().map(|(n, v)| (n, chosen == v, m(Msg::PanelBackground(v)))).collect(),
+    )];
+    match chosen {
+        PanelBackground::Theme => {}
+        PanelBackground::Colour => col = col.push(ui::hex_row("Panel colour", "Hex, like #1b2430", &c.switcher_panel_colour, |t| m(Msg::PanelHex(t)))),
+        PanelBackground::Picture => {
+            let p = std::path::Path::new(&c.switcher_panel_picture);
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+            let hint = match &name {
+                None => "None chosen yet, so the panel keeps the theme's colour",
+                Some(_) if !p.is_file() => "This file is gone, so the panel keeps the theme's colour",
+                Some(_) => "Cropped to fill the panel",
+            };
+            col = col.push(ui::row_with(name.as_deref().unwrap_or("Panel picture"), hint, ui::action("Choose…", Some(m(Msg::ChoosePanelPicture)))));
+            if let Some(e) = &st.picture_error {
+                col = col.push(text(format!("Couldn't open the file dialog: {e}")).size(ui::SIZE - 1.0).color(ui::error()));
+            }
+        }
+    }
+    col.into()
+}
+
 /// Accent or Custom for a card colour, with the hex field under it when it's Custom.
 fn colour_choice(title: &str, hint: &str, chosen: OverviewColour, hex: &str, pick: fn(OverviewColour) -> Msg, typed: fn(String) -> Msg) -> El {
     let mut col = column![ui::choice(
@@ -486,8 +556,15 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
             |b| m(Msg::PanelFit(b)),
         ),
         ui::divider(),
+        panel_background(c, st),
+        ui::divider(),
         ui::slider_row("Side panel opacity", c.switcher_panel_opacity, 0.0..=100.0, " %", |x| m(Msg::PanelOpacity(x)), m(Msg::Save)),
-        text("The panel with notifications, what's playing and quick settings. Lower lets the background show through; its cards stay solid")
+        text("The panel with notifications, what's playing and quick settings. Lower lets what's behind it show through its colour or picture; its cards stay solid")
+            .size(ui::SIZE - 2.0)
+            .color(ui::dim()),
+        ui::divider(),
+        ui::slider_row("Fade from the left", c.switcher_panel_fade, 0.0..=100.0, " %", |x| m(Msg::PanelFade(x)), m(Msg::Save)),
+        text("The side panel's background starts clear at its left edge and fades in over this much of its width. 0 turns it off")
             .size(ui::SIZE - 2.0)
             .color(ui::dim()),
         ui::divider(),

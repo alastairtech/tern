@@ -367,6 +367,7 @@ impl Settings {
             Message::TimeWeather(m) => return self.timeweather.update(m),
             Message::Users(m) => return self.users.update(m),
             Message::Privacy(m) => return self.privacy.update(m),
+            Message::Overview(overview::Msg::ChoosePanelPicture) => return overview::choose_panel_picture(&self.bar.cfg),
             Message::Overview(m) => {
                 let binds = (self.bar.cfg.overview_on_super, self.bar.cfg.switcher_super_q, self.bar.cfg.overview_super_double);
                 if overview::update(&mut self.bar.cfg, &mut self.overview, m) {

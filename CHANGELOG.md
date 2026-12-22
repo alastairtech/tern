@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.8 · 22 December 2026
+
+- **Your own background for the side panel.** In Settings → Overview, draw the overview's side panel on a colour of your own or a picture instead of the theme's colour. Side panel opacity sets how see-through it is, and the new "Fade from the left" fades it in from clear at its left edge. The clock and weather get a card of their own over it, so they stay easy to read. <!-- see: settings overview -->
+
 ## v0.1.7 · 22 December 2026
 
 - **The week ahead, or hour by hour.** Click the weather in the overview's side panel and choose Week for the next seven days, or Hourly for the next twelve hours. Tern remembers which you picked, and every symbol in the forecast now moves like the one beside the clock. <!-- see: shell switcher show -->

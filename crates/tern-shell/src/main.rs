@@ -35,6 +35,7 @@ mod weather_anim;
 mod power;
 mod ipc;
 mod pane;
+mod panel_bg;
 mod calc;
 mod search;
 mod status;
@@ -403,6 +404,9 @@ struct Shell {
     sw_bg_ready: Option<BgReady>,
     /// It is being worked out again.
     sw_bg_loading: bool,
+    /// The side panel's own picture (Overview settings), ready to draw, and whether it's being made.
+    panel_bg: Option<panel_bg::Ready>,
+    panel_bg_loading: bool,
     /// When the wallpaper's settings last changed, to work it out again when they do.
     wallpaper_modified: Option<std::time::SystemTime>,
     /// Windows closed from the overview that the compositor still lists (so they aren't re-added).
@@ -1445,6 +1449,8 @@ enum Message {
     SwitcherCloseWindow(usize),
     /// What to draw behind the overview, once worked out.
     SwitcherBg(BgReady),
+    /// The side panel's picture is ready.
+    PanelBg(panel_bg::Ready),
     /// Where niri has the windows and its workspaces, for the overview's zoom and previews.
     SwitcherPlaced(niri::Snapshot),
     /// A card pressed (a click or the start of a drag), the pointer moved, the button let go.
@@ -3014,6 +3020,10 @@ impl Shell {
                     t.close(w.id);
                 }
             }
+            Message::PanelBg(ready) => {
+                self.panel_bg_loading = false;
+                self.panel_bg = Some(ready);
+            }
             Message::SwitcherBg(ready) => {
                 self.sw_bg_loading = false;
                 if self.switcher.is_some() && self.config.switcher_wallpaper {
@@ -3124,7 +3134,11 @@ impl Shell {
                         self.sw_placed = true;
                         self.sw_start_anim();
                     }
-                    return Task::batch([self.sw_open_extra(), refresh]);
+                    // and the side panel's picture, likewise
+                    let width = self.panel_width();
+                    let missing = self.panel_bg.as_ref().is_some_and(|b| self.sw_screens.iter().any(|sc| !b.has(sc.size, sc.scale, width)));
+                    let panel = self.panel_bg_due(missing);
+                    return Task::batch([self.sw_open_extra(), refresh, panel]);
                 }
             }
             Message::SwDragStart(i) => {
@@ -3776,6 +3790,7 @@ impl Shell {
                 tasks.push(weather);
                 tasks.push(wall);
                 tasks.push(self.update(Message::ConfigCheckBar));
+                tasks.push(self.panel_bg_due(false));
                 // on just the main monitor: start again on it when that changes (set, or plugged
                 // in or out); and on all of them again when set back
                 let now = BAR_TARGET.get().cloned().flatten();
@@ -4724,6 +4739,20 @@ impl Shell {
                 |(p, t)| Message::WallThumb(p, t),
             )
         }))
+    }
+
+    /// Make the side panel's picture again when what it's made from has changed (or `again`).
+    fn panel_bg_due(&mut self, again: bool) -> Task<Message> {
+        let Some(want) = panel_bg::Key::of(&self.config, self.panel_width()) else {
+            self.panel_bg = None;
+            return Task::none();
+        };
+        if self.panel_bg_loading || (!again && self.panel_bg.as_ref().is_some_and(|b| b.key == want)) {
+            return Task::none();
+        }
+        self.panel_bg_loading = true;
+        let failed = panel_bg::Ready { key: want.clone(), pictures: None };
+        Task::perform(async move { tokio::task::spawn_blocking(move || panel_bg::make(want)).await.unwrap_or(failed) }, Message::PanelBg)
     }
 
     fn refresh_switcher_bg(&mut self) -> Task<Message> {
@@ -6378,7 +6407,10 @@ impl Shell {
 
         let show_weather = self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);
         // the forecast slides open under the heading, the gap above it with it
-        let mut head = column![self.panel_header(show_weather)];
+        let header = self.panel_header(show_weather);
+        // on its own card over a picture, a colour or a fade, which its text might not read on
+        let header = if self.panel_plain() { header } else { panel_card(header) };
+        let mut head = column![header];
         if show_weather && self.weather_slide.visible() {
             head = head.extend(self.weather_more().map(|w| -> Element<'_, Message> { reveal::reveal(container(w).padding(iced::padding::top(12)), self.weather_slide.shown()).into() }));
         }
@@ -6386,7 +6418,6 @@ impl Shell {
         for c in self.config.cards().into_iter().filter(|c| c.show) {
             content = content.extend(cards.remove(&c.card));
         }
-        let panel = Color { a: self.config.switcher_panel_opacity.min(100) as f32 / 100.0, ..theme::panel() };
         // shrunk to fit the panel's height (Overview settings), or scrolling
         let body: Element<'_, Message> = if self.config.switcher_panel_fit {
             fit::shrink_to_fit(container(content).padding(iced::Padding { right: 10.0, ..Default::default() })).into()
@@ -6405,16 +6436,9 @@ impl Shell {
                 .into()
         };
         mouse_area(
-            container(body)
-                .clip(true)
-                .padding(iced::Padding { top: 28.0, left: 24.0, right: 14.0, bottom: 24.0 })
+            container(self.panel_backed(container(body).clip(true).padding(iced::Padding { top: 28.0, left: 24.0, right: 14.0, bottom: 24.0 }).width(Length::Fill).height(Length::Fill)))
                 .width(Length::FillPortion(self.panel_width()))
-                .height(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(panel.into()),
-                    border: Border { color: theme::line(), width: 1.0, radius: 0.0.into() },
-                    ..Default::default()
-                }),
+                .height(Length::Fill),
         )
         .on_press(Message::Noop)
         .into()
