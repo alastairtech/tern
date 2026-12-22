@@ -212,6 +212,7 @@ pub const SETTINGS: &[Setting] = &[
     s("overview", "Search", "Type to search in the overview", "launcher"),
     s("overview", "Picking a window", "Switch with Enter or Space", "spacebar space bar return select choose key"),
     s("overview", "Side panel", "System graphs: history or bars", "cpu memory ram gpu network usage meter chart line bar graph"),
+    s("overview", "Side panel", "What's on the Settings card", "tiles quick settings toggles hide show wifi bluetooth night light mode screenshot clipboard wallpaper volume brightness cog"),
     s("overview", "Side panel", "Spectrum behind Now playing", "visualizer visualiser music audio bars equalizer animation media"),
     s("overview", "Mouse", "Hot corner", "mouse pointer corner top left open overview"),
     s("overview", "Monitors", "Overview on each monitor", "multiple monitors displays screens per monitor each active only side panel"),

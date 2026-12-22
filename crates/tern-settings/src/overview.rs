@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, svg, text};
 use iced::{Alignment, Border, Color, Length};
 
 use crate::Message;
-use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, SwitcherStyle, SysGraphs};
+use crate::config::{Config, HotCorner, OverviewColour, OverviewMonitors, OverviewPickKey, PanelCard, PanelSetting, SwitcherStyle, SysGraphs};
 use crate::ui::{self, El};
 
 /// The side panel list's own state: the card being dragged, and the one whose settings (its
@@ -82,6 +82,8 @@ pub enum Msg {
     PanelNet(String),
     /// The Now playing card's spectrum behind it.
     PanelSpectrum(bool),
+    /// An item on the Settings card shown or hidden.
+    PanelSettingShow(PanelSetting, bool),
     Save,
     Reset,
 }
@@ -129,6 +131,12 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
         Msg::PanelNet(v) => c.panel_net = v,
         Msg::PanelGraphs(g) => c.panel_graphs = g,
         Msg::PanelSpectrum(b) => c.panel_spectrum = b,
+        Msg::PanelSettingShow(item, show) => {
+            c.panel_settings_hidden.retain(|h| *h != item);
+            if !show {
+                c.panel_settings_hidden.push(item);
+            }
+        }
         Msg::CardShow(card, b) => {
             let mut v = c.cards();
             v.iter_mut().filter(|x| x.card == card).for_each(|x| x.show = b);
@@ -220,6 +228,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_panel_fit = d.switcher_panel_fit;
             c.switcher_anim_ms = d.switcher_anim_ms;
             c.panel_cards = d.panel_cards;
+            c.panel_settings_hidden = d.panel_settings_hidden;
             c.panel_gpu = d.panel_gpu;
             c.panel_net = d.panel_net;
             c.panel_graphs = d.panel_graphs;
@@ -262,7 +271,7 @@ fn cards(c: &Config, st: &State) -> El {
         .spacing(8)
         .align_y(Alignment::Center)
         .padding([8, 8]);
-        if matches!(card, PanelCard::System | PanelCard::NowPlaying) {
+        if matches!(card, PanelCard::System | PanelCard::NowPlaying | PanelCard::Settings) {
             let open = st.open == Some(card);
             let cog = svg(svg::Handle::from_memory(crate::icons::of(c.icons).settings))
                 .width(16)
@@ -294,6 +303,13 @@ fn cards(c: &Config, st: &State) -> El {
         );
         if card == PanelCard::System && st.open == Some(card) {
             rows = rows.push(system_settings(c, st));
+        }
+        if card == PanelCard::Settings && st.open == Some(card) {
+            let mut items = column![].spacing(2);
+            for item in PanelSetting::ALL {
+                items = items.push(ui::toggle_row(item.name(), item.about(), c.shows(item), move |b| m(Msg::PanelSettingShow(item, b))));
+            }
+            rows = rows.push(container(items).padding(iced::Padding { top: 0.0, right: 12.0, bottom: 4.0, left: 34.0 }).width(Length::Fill));
         }
         if card == PanelCard::NowPlaying && st.open == Some(card) {
             rows = rows.push(

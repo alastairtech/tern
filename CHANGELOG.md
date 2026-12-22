@@ -4,6 +4,12 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.5 · 22 December 2026
+
+- **Change the wallpaper in one click.** A new Wallpaper tile sits under the other settings in the overview's side panel. Each click moves on to the next picture in your wallpaper's folder, and the tile shows the name of the one you're on. <!-- see: shell switcher show -->
+- **Choose what's on the Settings card.** In Settings → Overview, the side panel's Settings card now has a cog: open it to show or hide any of the card's tiles and sliders. The tiles left close up into rows of two, and with everything hidden the card is left out. <!-- see: settings overview -->
+- **Smooth opening and closing.** The options under the side panel's tiles, the weather forecast and UniBar's menus now slide open and shut instead of appearing and vanishing. Menus slide out of the bar, down from a bar at the top or up from one at the bottom. <!-- see: shell switcher show -->
+
 ## v0.1.4 · 21 December 2026
 
 - **A new look out of the box.** New installs of Tern start with a new theme: dim mode, a blue accent, Material icons and the Adwaita fonts. Windows have thin purple borders, gentle gaps and rounded corners, with the BreezeX cursor. "Tern default" in Saved themes brings this look back any time. <!-- see: settings theme -->

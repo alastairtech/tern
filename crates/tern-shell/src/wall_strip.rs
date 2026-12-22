@@ -201,6 +201,23 @@ impl WallStrip {
         self.current = Some(p);
     }
 
+    /// The picture after the current one in the folder (the first, if none is current or the
+    /// current one is from elsewhere), with the strip gliding to it. `None`: no pictures.
+    pub fn cycle(&mut self) -> Option<PathBuf> {
+        let n = self.images.len();
+        if n == 0 {
+            return None;
+        }
+        let i = self.current.as_ref().and_then(|c| self.images.iter().position(|p| p == c)).map_or(0, |i| (i + 1) % n);
+        self.target = self.centred(i, self.target);
+        Some(self.images[i].clone())
+    }
+
+    /// The current picture's file name, for the side panel's Wallpaper tile.
+    pub fn current_name(&self) -> Option<String> {
+        self.current.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned())
+    }
+
     pub fn hover(&mut self, i: Option<usize>) {
         self.hover = i;
     }

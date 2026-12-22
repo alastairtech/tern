@@ -363,6 +363,70 @@ impl BarItem {
     }
 }
 
+/// An item in the side panel's Settings card: a tile or a slider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelSetting {
+    Wifi,
+    Bluetooth,
+    NightLight,
+    Mode,
+    Screenshot,
+    Clipboard,
+    Wallpaper,
+    Volume,
+    Brightness,
+}
+
+impl PanelSetting {
+    /// In the card's order.
+    pub const ALL: [PanelSetting; 9] = [
+        PanelSetting::Wifi,
+        PanelSetting::Bluetooth,
+        PanelSetting::NightLight,
+        PanelSetting::Mode,
+        PanelSetting::Screenshot,
+        PanelSetting::Clipboard,
+        PanelSetting::Wallpaper,
+        PanelSetting::Volume,
+        PanelSetting::Brightness,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PanelSetting::Wifi => "Wi-Fi",
+            PanelSetting::Bluetooth => "Bluetooth",
+            PanelSetting::NightLight => "Night light",
+            PanelSetting::Mode => "Mode",
+            PanelSetting::Screenshot => "Screenshot",
+            PanelSetting::Clipboard => "Clipboard",
+            PanelSetting::Wallpaper => "Wallpaper",
+            PanelSetting::Volume => "Volume",
+            PanelSetting::Brightness => "Brightness",
+        }
+    }
+
+    /// What it is, for its switch in Settings → Overview.
+    pub fn about(self) -> &'static str {
+        match self {
+            PanelSetting::Wifi => "Turn Wi-Fi on or off, and pick a network",
+            PanelSetting::Bluetooth => "Turn Bluetooth on or off, and connect devices",
+            PanelSetting::NightLight => "Warmer colours at night, and when",
+            PanelSetting::Mode => "Light, dim or dark",
+            PanelSetting::Screenshot => "Take a screenshot or recording, and see recent ones",
+            PanelSetting::Clipboard => "What you've copied lately",
+            PanelSetting::Wallpaper => "Click for the next picture in your wallpaper's folder",
+            PanelSetting::Volume => "The volume slider",
+            PanelSetting::Brightness => "The screen brightness slider",
+        }
+    }
+
+    /// A tile (the rest are sliders).
+    pub fn is_tile(self) -> bool {
+        !matches!(self, PanelSetting::Volume | PanelSetting::Brightness)
+    }
+}
+
 /// A card in the overview's side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -399,7 +463,7 @@ impl PanelCard {
             PanelCard::Wallpaper => "The pictures in your wallpaper's folder, six at a time: click one to use it",
             PanelCard::Weather => "Beside the clock at the top; click it for the next days (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
-            PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, volume and brightness",
+            PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, wallpaper, volume and brightness: the cog chooses which",
             PanelCard::System => "CPU, memory, GPU and network over the last five minutes",
         }
     }
@@ -599,6 +663,8 @@ pub struct Config {
     pub switcher_hidden_apps: Vec<String>,
     /// The side panel's cards in order, and which show (Overview page); see [`Config::cards`].
     pub panel_cards: Vec<PanelCardCfg>,
+    /// The Settings card's items hidden with its cog (new items show until hidden).
+    pub panel_settings_hidden: Vec<PanelSetting>,
     /// The GPU the System card shows, by PCI address: empty for the one drawing the desktop,
     /// "none" to leave it out.
     pub panel_gpu: String,
@@ -730,6 +796,7 @@ impl Default for Config {
             switcher_anim_ms: 260,
             switcher_hidden_apps: Vec::new(),
             panel_cards: Vec::new(),
+            panel_settings_hidden: Vec::new(),
             panel_gpu: String::new(),
             panel_net: String::new(),
             notify_position: NotifyPosition::TopRight,
@@ -840,6 +907,11 @@ impl Config {
     }
 
     /// Every side panel card once, in the order set; missing ones go where they are by default.
+    /// Whether the Settings card shows `s`.
+    pub fn shows(&self, s: PanelSetting) -> bool {
+        !self.panel_settings_hidden.contains(&s)
+    }
+
     pub fn cards(&self) -> Vec<PanelCardCfg> {
         let mut out: Vec<PanelCardCfg> = Vec::new();
         for c in &self.panel_cards {

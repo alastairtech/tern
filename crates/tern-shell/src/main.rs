@@ -30,6 +30,7 @@ mod niri;
 mod wall_tiles;
 mod wall_strip;
 mod fit;
+mod reveal;
 mod weather_anim;
 mod power;
 mod ipc;
@@ -427,6 +428,16 @@ struct Shell {
     pane: pane::Pane,
     /// The list open under the side panel's Wi-Fi and Bluetooth tiles.
     pane_open: Option<PaneSection>,
+    /// UniBar's menus: when each one's window opened (it slides out from the bar from then),
+    /// and the ones sliding back in before their windows go.
+    popup_opened: HashMap<window::Id, Instant>,
+    popup_closing: Vec<ClosingMenu>,
+    /// The window `view` is drawing, so a menu knows how far it's slid.
+    drawing: std::cell::Cell<Option<window::Id>>,
+    /// The open tile's options sliding open: since when, and how much showed then. And a tile's
+    /// sliding shut, likewise.
+    pane_open_at: Option<(Instant, f32)>,
+    pane_closing: Option<(PaneSection, Instant, f32)>,
     bt: bluetooth::Bluetooth,
     bt_scanning: bool,
     bt_busy: Option<String>,
@@ -462,6 +473,8 @@ struct Shell {
     weather_failed: bool,
     /// The side panel's forecast is showing.
     weather_open: bool,
+    /// The forecast sliding open and shut under the heading.
+    weather_slide: reveal::Slide,
     /// You, for the top of the search: name, user@host, and your photo (bytes, picture), read
     /// when the search opens.
     me: Option<(String, String, Option<(Vec<u8>, image::Handle)>)>,
@@ -694,6 +707,33 @@ fn battery_state(b: &power::Battery) -> (&str, Option<String>) {
     }
 }
 
+/// UniBar's menus, each in its own window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Power,
+    Volume,
+    Network,
+    Bluetooth,
+    Calendar,
+    Session,
+    Tray,
+    Clip,
+    Notes,
+    Shot,
+    Drives,
+}
+
+/// A menu sliding back into the bar: its window, which menu, since when and how much showed
+/// then. A tray menu keeps its entries to draw, as they're cleared at once.
+#[derive(Debug, Clone)]
+struct ClosingMenu {
+    id: window::Id,
+    menu: Menu,
+    at: Instant,
+    from: f32,
+    tray: Option<(String, String, Option<Vec<tray::MenuEntry>>)>,
+}
+
 /// The lists that open under the side panel's tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneSection {
@@ -703,6 +743,28 @@ pub enum PaneSection {
     Mode,
     Screenshot,
     Clipboard,
+}
+
+impl PaneSection {
+    /// The Settings card item it's the tile of.
+    fn item(self) -> config::PanelSetting {
+        match self {
+            PaneSection::Wifi => config::PanelSetting::Wifi,
+            PaneSection::Bluetooth => config::PanelSetting::Bluetooth,
+            PaneSection::NightLight => config::PanelSetting::NightLight,
+            PaneSection::Mode => config::PanelSetting::Mode,
+            PaneSection::Screenshot => config::PanelSetting::Screenshot,
+            PaneSection::Clipboard => config::PanelSetting::Clipboard,
+        }
+    }
+}
+
+/// How long a tile's options take to slide open or shut.
+const PANE_SLIDE: Duration = reveal::SLIDE;
+
+/// How far through its slide (0 to 1) something that started at `at` is.
+fn pane_slide(at: Instant) -> f32 {
+    (at.elapsed().as_secs_f32() / PANE_SLIDE.as_secs_f32()).min(1.0)
 }
 
 /// A tile in the side panel's settings: click it for its options; its pill (Wi-Fi and Bluetooth
@@ -728,6 +790,34 @@ fn tile(icon: &'static [u8], label: &'static str, sub: String, power: Option<(Op
     }
     line = line.push(text(if open { "▴" } else { "▾" }).color(if open { theme::accent() } else { theme::dim() }));
     tile_button(line.into(), on, open, section)
+}
+
+/// A tile that does one thing when clicked rather than opening options (the Wallpaper tile: on
+/// to the next picture), with a ↻ where the others have their ▾.
+fn action_tile(icon: &'static [u8], label: &'static str, sub: String, press: Message) -> Element<'static, Message> {
+    let line = row![
+        svg(svg::Handle::from_memory(icon)).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::dim()) }),
+        column![
+            text(label).color(theme::text()).wrapping(iced::widget::text::Wrapping::None),
+            text(truncate(&sub, 24)).size(theme::SIZE - 2.0).color(theme::dim()).wrapping(iced::widget::text::Wrapping::None)
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        text("↻").color(theme::dim()),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    button(line)
+        .padding([10, 12])
+        .width(Length::FillPortion(1))
+        .on_press(press)
+        .style(|_, s| button::Style {
+            background: Some(if matches!(s, button::Status::Hovered | button::Status::Pressed) { theme::surface2() } else { theme::surface() }.into()),
+            text_color: theme::text(),
+            border: Border { color: theme::line(), width: 1.0, radius: 10.0.into() },
+            ..Default::default()
+        })
+        .into()
 }
 
 /// At or under this percent, on battery, the battery is critical (red); under the low threshold
@@ -1482,6 +1572,10 @@ enum Message {
     WallHover(Option<usize>),
     WallUnhover(usize),
     WallPick(PathBuf),
+    /// A UniBar menu has slid back in: its window can go.
+    PopupGone(window::Id),
+    /// The side panel's Wallpaper tile: on to the next picture in the folder.
+    WallCycle,
     /// The volume, read alone straight after a sound event.
     VolumeNow(Option<(u8, bool)>),
     /// Show or hide the forecast in the side panel.
@@ -1623,7 +1717,7 @@ impl Shell {
             } else {
                 Subscription::none()
             },
-            if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() || (self.switcher.is_some() && self.walls.moving()) {
+            if self.search_anim.is_some() || self.redraw_until.is_some() || self.sw_animating() || (self.switcher.is_some() && (self.walls.moving() || self.pane_sliding() || self.weather_slide.moving())) || self.popup_sliding() {
                 iced::time::every(Duration::from_millis(8)).map(|_| Message::AnimFrame)
             } else {
                 Subscription::none()
@@ -1733,6 +1827,12 @@ impl Shell {
             Message::Ipc(ipc::Command::SearchOpen(q)) => return self.update(Message::OpenSearch(q)),
             Message::Ipc(ipc::Command::SearchClose) => return self.update(Message::CloseSearch),
             Message::AnimFrame => {
+                if self.pane_open_at.is_some_and(|(t, _)| t.elapsed() >= PANE_SLIDE) {
+                    self.pane_open_at = None;
+                }
+                if self.pane_closing.is_some_and(|(_, t, _)| t.elapsed() >= PANE_SLIDE) {
+                    self.pane_closing = None;
+                }
                 if self.search_anim.is_some_and(|t| t.elapsed() >= self.search_anim_len()) {
                     self.search_anim = None;
                 }
@@ -1826,7 +1926,7 @@ impl Shell {
             }
             Message::ClosePower => {
                 if let Some(id) = self.power_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Power);
                 }
             }
             Message::PowerRead(p) => self.power = p,
@@ -1877,7 +1977,7 @@ impl Shell {
             Message::CloseSession => {
                 self.session_confirm = None;
                 if let Some(id) = self.session_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Session);
                 }
             }
             Message::CanHibernate(b) => self.can_hibernate = b,
@@ -1931,7 +2031,7 @@ impl Shell {
             }
             Message::CloseCalendar => {
                 if let Some(id) = self.calendar_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Calendar);
                 }
             }
             Message::CalShift(n) => {
@@ -1967,7 +2067,7 @@ impl Shell {
             }
             Message::CloseNetwork => {
                 if let Some(id) = self.network_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Network);
                 }
             }
             Message::NetRead(d) => {
@@ -2091,10 +2191,16 @@ impl Shell {
                 return Task::batch([picked, self.update(Message::CloseTrayMenu)]);
             }
             Message::CloseTrayMenu => {
+                let task = match self.tray_menu.take() {
+                    Some(id) => self.close_popup(id, Menu::Tray),
+                    None => Task::none(),
+                };
                 self.tray_menu_data = None;
-                if let Some(id) = self.tray_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
-                }
+                return task;
+            }
+            Message::PopupGone(id) => {
+                self.popup_closing.retain(|c| c.id != id);
+                return Task::done(Message::RemoveWindow(id));
             }
             Message::TraySecondary(key) => {
                 if let Some(t) = self.tray.clone() {
@@ -2268,7 +2374,7 @@ impl Shell {
             }
             Message::CloseClipMenu => {
                 if let Some(id) = self.clip_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Clip);
                 }
             }
             Message::ToggleNotesMenu => {
@@ -2282,7 +2388,7 @@ impl Shell {
             }
             Message::CloseNotesMenu => {
                 if let Some(id) = self.notes_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Notes);
                 }
             }
             Message::ToggleShotMenu => {
@@ -2296,7 +2402,7 @@ impl Shell {
             }
             Message::CloseShotMenu => {
                 if let Some(id) = self.shot_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Shot);
                 }
             }
             Message::Drives(e) => return self.on_drives(e),
@@ -2312,7 +2418,7 @@ impl Shell {
             }
             Message::CloseDrivesMenu => {
                 if let Some(id) = self.drives_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Drives);
                 }
             }
             Message::DriveOpen(at) => {
@@ -2370,6 +2476,12 @@ impl Shell {
             }
             Message::WallHover(i) => self.walls.hover(i),
             Message::WallUnhover(i) => self.walls.unhover(i),
+            Message::WallCycle => {
+                if let Some(p) = self.walls.cycle() {
+                    let thumbs = self.wall_thumbs();
+                    return Task::batch([self.update(Message::WallPick(p)), thumbs]);
+                }
+            }
             Message::WallPick(p) => {
                 use tern_common::wallpaper::{Source, Wallpaper};
                 let mut w = Wallpaper::load();
@@ -2463,7 +2575,7 @@ impl Shell {
             }
             Message::CloseVolume => {
                 if let Some(id) = self.volume_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Volume);
                 }
             }
             Message::AudioRead(a) => self.audio = a,
@@ -2534,6 +2646,8 @@ impl Shell {
             Message::WindowOpened(id) => {
                 let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.notes_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
                 if menu {
+                    // it slides out from the bar from now, when it's really there
+                    self.popup_opened.insert(id, Instant::now());
                     // iced_layershell can skip a new surface's first frame when the data it shows
                     // arrived before the surface was configured; keep redrawing briefly so it appears
                     self.redraw_until = Some(Instant::now() + Duration::from_millis(400));
@@ -3236,7 +3350,20 @@ impl Shell {
                 spawn(&["tern-shell", "brightness", &v.to_string()]);
             }
             Message::PaneExpand(section) => {
-                self.pane_open = section;
+                let now = Instant::now();
+                let was = std::mem::replace(&mut self.pane_open, section);
+                match (was, section) {
+                    // another tile in the same row: its options take the place straight away
+                    (Some(a), Some(b)) if self.pane_row(a) == self.pane_row(b) => {}
+                    _ => {
+                        // each slide starts from however much showed, so a quick second click
+                        // doesn't jump
+                        let open_shown = self.pane_open_shown();
+                        let closing_shown = self.pane_closing.filter(|c| Some(c.0) == section).map_or(0.0, |_| self.pane_closing_shown());
+                        self.pane_closing = was.map(|w| (w, now, open_shown));
+                        self.pane_open_at = section.map(|_| (now, closing_shown));
+                    }
+                }
                 self.net_password_for = None;
                 self.net_password.clear();
                 match section {
@@ -3273,7 +3400,10 @@ impl Shell {
                 self.bt_status = q;
                 return task;
             }
-            Message::WeatherExpand(b) => self.weather_open = b,
+            Message::WeatherExpand(b) => {
+                self.weather_open = b;
+                self.weather_slide.set(b);
+            }
             Message::Notify(e) => return toasts::on_event(self, e),
             // from the bar's menu: it closes, then the click goes on as usual
             Message::ToastClick(id) if self.notes_menu.is_some() => return Task::batch([self.update(Message::CloseNotesMenu), self.update(Message::ToastClick(id))]),
@@ -3407,7 +3537,7 @@ impl Shell {
             }
             Message::CloseBluetoothMenu => {
                 if let Some(id) = self.bluetooth_menu.take() {
-                    return Task::done(Message::RemoveWindow(id));
+                    return self.close_popup(id, Menu::Bluetooth);
                 }
             }
             Message::Ipc(ipc::Command::BluetoothToggle) => return self.update(Message::ToggleBluetoothMenu),
@@ -4138,6 +4268,8 @@ impl Shell {
             c.watch(self.sw_wants());
         }
         self.pane_open = None;
+        self.pane_open_at = None;
+        self.pane_closing = None;
         self.bt_busy = None;
         self.bt_error = None;
         self.net_password_for = None;
@@ -4203,6 +4335,82 @@ impl Shell {
     }
 
     /// The overview is opening or closing (or waiting to open), so frames are needed.
+    /// Slide a UniBar menu back into the bar, its window going once it has.
+    fn close_popup(&mut self, id: window::Id, menu: Menu) -> Task<Message> {
+        let from = self.popup_shown(id);
+        self.popup_opened.remove(&id);
+        if from < 0.01 {
+            return Task::done(Message::RemoveWindow(id));
+        }
+        let tray = (menu == Menu::Tray).then(|| self.tray_menu_data.clone()).flatten();
+        self.popup_closing.push(ClosingMenu { id, menu, at: Instant::now(), from, tray });
+        Task::perform(tokio::time::sleep(reveal::SLIDE), move |_| Message::PopupGone(id))
+    }
+
+    /// How much of the menu in window `id` shows: sliding out once its window has opened,
+    /// sliding back in when it's closing.
+    fn popup_shown(&self, id: window::Id) -> f32 {
+        let slide = |t: Instant| reveal::ease_out(t.elapsed().as_secs_f32() / reveal::SLIDE.as_secs_f32());
+        if let Some(c) = self.popup_closing.iter().find(|c| c.id == id) {
+            return c.from * (1.0 - slide(c.at));
+        }
+        self.popup_opened.get(&id).map_or(0.0, |t| slide(*t))
+    }
+
+    /// A UniBar menu sliding out or in.
+    fn popup_sliding(&self) -> bool {
+        !self.popup_closing.is_empty() || self.popup_opened.values().any(|t| t.elapsed() < reveal::SLIDE)
+    }
+
+    /// A closing menu, drawn as it was while it slides in.
+    fn view_menu<'a>(&'a self, c: &'a ClosingMenu) -> Element<'a, Message> {
+        match c.menu {
+            Menu::Power => self.view_power(),
+            Menu::Volume => self.view_volume(),
+            Menu::Network => self.view_network(),
+            Menu::Bluetooth => self.view_bluetooth(),
+            Menu::Calendar => self.view_calendar(),
+            Menu::Session => self.view_session(),
+            Menu::Tray => self.view_tray_entries(c.tray.as_ref()),
+            Menu::Clip => self.view_clip_menu(),
+            Menu::Notes => self.view_notes_menu(),
+            Menu::Shot => self.view_shot_menu(),
+            Menu::Drives => self.view_drives_menu(),
+        }
+    }
+
+    /// Which row of the Settings card's tiles `s` is in (two to a row, of those showing), if
+    /// it shows.
+    fn pane_row(&self, s: PaneSection) -> Option<u8> {
+        let shown = config::PanelSetting::ALL.into_iter().filter(|i| i.is_tile() && self.config.shows(*i));
+        shown.into_iter().position(|i| i == s.item()).map(|p| (p / 2) as u8)
+    }
+
+    /// A tile's options sliding open or shut.
+    fn pane_sliding(&self) -> bool {
+        self.pane_open_at.is_some() || self.pane_closing.is_some()
+    }
+
+    /// How much of the open tile's options shows (1 once they've slid open).
+    fn pane_open_shown(&self) -> f32 {
+        self.pane_open_at.map_or(1.0, |(t, from)| from + (1.0 - from) * ease_out(pane_slide(t)))
+    }
+
+    /// How much of the closing tile's options still shows.
+    fn pane_closing_shown(&self) -> f32 {
+        self.pane_closing.map_or(0.0, |(_, t, from)| from * (1.0 - ease_out(pane_slide(t))))
+    }
+
+    /// The options to show under row `r` of tiles, and how much of them: the open tile's (sliding
+    /// open), else a tile's sliding shut.
+    fn pane_under(&self, r: u8) -> Option<(PaneSection, f32)> {
+        if let Some(s) = self.pane_open.filter(|s| self.pane_row(*s) == Some(r)) {
+            return Some((s, self.pane_open_shown()));
+        }
+        let (s, _, _) = self.pane_closing.filter(|(s, t, _)| self.pane_row(*s) == Some(r) && t.elapsed() < PANE_SLIDE)?;
+        Some((s, self.pane_closing_shown()))
+    }
+
     fn sw_animating(&self) -> bool {
         self.switcher.is_some()
             && (self.sw_anim_at.is_some()
@@ -4469,6 +4677,7 @@ impl Shell {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
+        self.drawing.set(Some(id));
         if let Some(v) = self.toast_view(id) {
             v
         } else if Some(id) == self.overlay || self.search_extra.contains(&id) {
@@ -4504,6 +4713,8 @@ impl Shell {
             self.view_shot_menu()
         } else if Some(id) == self.drives_menu {
             self.view_drives_menu()
+        } else if let Some(c) = self.popup_closing.iter().find(|c| c.id == id) {
+            self.view_menu(c)
         } else if Some(id) == self.pk_window {
             self.view_polkit()
         } else if Some(id) == self.access_window {
@@ -5915,11 +6126,8 @@ impl Shell {
             Some(true) => glyphs.bluetooth,
             _ => glyphs.bluetooth_off,
         };
-        let toggles = row![
-            tile(wifi_icon, "Wi-Fi", wifi_sub, Some((Some(wifi_on), Message::NetCmd(network::Cmd::Radio(!wifi_on)))), open == Some(PaneSection::Wifi), PaneSection::Wifi),
-            tile(bt_icon, "Bluetooth", bt_sub, Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))), open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth),
-        ]
-        .spacing(8);
+        let wifi_tile = tile(wifi_icon, "Wi-Fi", wifi_sub, Some((Some(wifi_on), Message::NetCmd(network::Cmd::Radio(!wifi_on)))), open == Some(PaneSection::Wifi), PaneSection::Wifi);
+        let bt_tile = tile(bt_icon, "Bluetooth", bt_sub, Some((bt_on, Message::BtCmd(bluetooth::Cmd::Power(!bt_on.unwrap_or(false))))), open == Some(PaneSection::Bluetooth), PaneSection::Bluetooth);
         let c = &self.config;
         let hhmm = |s: &str| config::Config::parse_hhmm(s).map_or_else(|| s.to_string(), |v| format!("{:02}:{:02}", v / 60, v % 60));
         let times = format!("{}–{}", hhmm(&c.night_light_from), hhmm(&c.night_light_to));
@@ -5930,25 +6138,37 @@ impl Shell {
             (true, config::NightSchedule::Sun, Some(_)) => "Sunset–sunrise".to_string(),
             (true, _, _) => times.clone(),
         };
-        let toggles_look = row![
-            tile(glyphs.suspend, "Night light", night_sub, Some((Some(c.night_light), Message::NightToggle)), open == Some(PaneSection::NightLight), PaneSection::NightLight),
-            tile(glyphs.contrast, "Mode", c.mode.name().to_string(), None, open == Some(PaneSection::Mode), PaneSection::Mode),
-        ]
-        .spacing(8);
+        let night_tile = tile(glyphs.suspend, "Night light", night_sub, Some((Some(c.night_light), Message::NightToggle)), open == Some(PaneSection::NightLight), PaneSection::NightLight);
+        let mode_tile = tile(glyphs.contrast, "Mode", c.mode.name().to_string(), None, open == Some(PaneSection::Mode), PaneSection::Mode);
         let clip_sub = match self.clips.len() {
             0 => "Empty".to_string(),
             1 => "1 item".to_string(),
             n => format!("{n} items"),
         };
-        let toggles2 = row![
-            tile(glyphs.camera, "Screenshot", "Pictures and recordings".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot),
-            tile(glyphs.clipboard, "Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard),
-        ]
-        .spacing(8);
-        let section: Option<Element<'_, Message>> = match open {
-            Some(PaneSection::Wifi) => Some(self.pane_wifi()),
-            Some(PaneSection::Bluetooth) => Some(self.pane_bluetooth()),
-            Some(PaneSection::NightLight) => {
+        let shot_tile = tile(glyphs.camera, "Screenshot", "Pictures and recordings".into(), None, open == Some(PaneSection::Screenshot), PaneSection::Screenshot);
+        let clip_tile = tile(glyphs.clipboard, "Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard);
+        let wall_sub = self.walls.current_name().unwrap_or_else(|| "Next picture".into());
+        let wall_tile = action_tile(wall_strip::IMAGE_SVG, "Wallpaper", wall_sub, Message::WallCycle);
+        // the tiles showing, in their order, two to a row
+        let mut shown_tiles: Vec<Element<'static, Message>> = Vec::new();
+        for (it, t) in [
+            (config::PanelSetting::Wifi, wifi_tile),
+            (config::PanelSetting::Bluetooth, bt_tile),
+            (config::PanelSetting::NightLight, night_tile),
+            (config::PanelSetting::Mode, mode_tile),
+            (config::PanelSetting::Screenshot, shot_tile),
+            (config::PanelSetting::Clipboard, clip_tile),
+            (config::PanelSetting::Wallpaper, wall_tile),
+        ] {
+            if c.shows(it) {
+                shown_tiles.push(t);
+            }
+        }
+        let section_for = |s: PaneSection| -> Element<'_, Message> {
+            let body: Element<'_, Message> = match s {
+            PaneSection::Wifi => self.pane_wifi(),
+            PaneSection::Bluetooth => self.pane_bluetooth(),
+            PaneSection::NightLight => {
                 let schedule = c.night_light_schedule;
                 let when = match (schedule, &place) {
                     (config::NightSchedule::Manual, _) => "Warmer while it's on, until you turn it off".to_string(),
@@ -5966,8 +6186,7 @@ impl Shell {
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center);
-                Some(
-                    column![
+                column![
                         segmented(vec![
                             ("Manual", schedule == config::NightSchedule::Manual, Message::NightSchedule(config::NightSchedule::Manual)),
                             ("Sunset–sunrise", schedule == config::NightSchedule::Sun, Message::NightSchedule(config::NightSchedule::Sun)),
@@ -5978,40 +6197,51 @@ impl Shell {
                         settings_link("Times and more in Settings", "displays"),
                     ]
                     .spacing(10)
-                    .into(),
-                )
+                    .into()
             }
-            Some(PaneSection::Mode) => Some(
-                column![
+            PaneSection::Mode => column![
                     segmented(config::Mode::ALL.iter().map(|&v| (v.name(), c.mode == v, Message::SetMode(v))).collect()),
                     text("UniBar, its panels and Tern Settings, and apps that follow light or dark").size(theme::SIZE - 2.0).color(theme::soft()),
                     settings_link("Saved themes in Settings", "theme"),
                 ]
                 .spacing(10)
                 .into(),
-            ),
-            Some(PaneSection::Screenshot) => Some(self.shot_panel(true)),
-            Some(PaneSection::Clipboard) => {
+            PaneSection::Screenshot => self.shot_panel(true),
+            PaneSection::Clipboard => {
                 let mut c = column![self.clip_list(6)].spacing(6);
                 if !self.clips.is_empty() {
                     c = c.push(row![Space::new().width(Length::Fill), link("Clear all", Message::ClipClear)]);
                 }
-                Some(c.into())
+                c.into()
             }
-            None => None,
+            };
+            container(body).padding([12, 14]).width(Length::Fill).style(pane_card).into()
         };
-        // the open tile's options go under its row
-        let mut section = section.map(|s| -> Element<'_, Message> { container(s).padding([12, 14]).width(Length::Fill).style(pane_card).into() });
-        let mut tiles = column![toggles].spacing(8);
-        if matches!(open, Some(PaneSection::Wifi | PaneSection::Bluetooth)) {
-            tiles = tiles.extend(section.take());
+        // the open tile's options go under its row, sliding open (and a closing one shut); the
+        // gap above each goes with it so nothing jumps
+        let under = |r: u8| -> Option<Element<'_, Message>> {
+            let (s, shown) = self.pane_under(r)?;
+            Some(reveal::reveal(container(section_for(s)).padding(iced::padding::top(8)), shown).into())
+        };
+        let mut tiles = column![];
+        let mut it = shown_tiles.into_iter();
+        let mut r: u8 = 0;
+        while let Some(first) = it.next() {
+            let pair = row![first].extend(it.next()).spacing(8);
+            tiles = tiles.push(if r == 0 { Element::from(pair) } else { container(pair).padding(iced::padding::top(8)).into() }).extend(under(r));
+            r += 1;
         }
-        tiles = tiles.push(toggles_look);
-        if matches!(open, Some(PaneSection::NightLight | PaneSection::Mode)) {
-            tiles = tiles.extend(section.take());
+        let mut items = column![].spacing(14);
+        if r > 0 {
+            items = items.push(tiles);
         }
-        tiles = tiles.push(toggles2).extend(section);
-        let settings = column![tiles, vol, bri].spacing(14);
+        if c.shows(config::PanelSetting::Volume) {
+            items = items.push(vol);
+        }
+        if c.shows(config::PanelSetting::Brightness) {
+            items = items.push(bri);
+        }
+        let any = r > 0 || c.shows(config::PanelSetting::Volume) || c.shows(config::PanelSetting::Brightness);
 
         // each card, then the cards in the order chosen (Overview settings); the weather is in
         // the heading, beside the clock
@@ -6039,7 +6269,10 @@ impl Shell {
             .spacing(12);
             cards.insert(config::PanelCard::Battery, panel_card(card));
         }
-        cards.insert(config::PanelCard::Settings, panel_card(settings));
+        // with everything on it hidden (Overview settings), the card is left out
+        if any {
+            cards.insert(config::PanelCard::Settings, panel_card(items));
+        }
         cards.insert(
             config::PanelCard::System,
             panel_card(column![row![section_head(glyphs.activity, "SYSTEM"), Space::new().width(Length::Fill), text("last 5 min").size(theme::SIZE - 1.0).color(theme::dim())].align_y(Alignment::Center), self.sys_cards()].spacing(12)),
@@ -6057,10 +6290,12 @@ impl Shell {
         );
 
         let show_weather = self.config.cards().iter().any(|c| c.card == config::PanelCard::Weather && c.show);
-        let mut content = column![self.panel_header(show_weather)].spacing(12);
-        if show_weather && self.weather_open {
-            content = content.extend(self.weather_more());
+        // the forecast slides open under the heading, the gap above it with it
+        let mut head = column![self.panel_header(show_weather)];
+        if show_weather && self.weather_slide.visible() {
+            head = head.extend(self.weather_more().map(|w| -> Element<'_, Message> { reveal::reveal(container(w).padding(iced::padding::top(12)), self.weather_slide.shown()).into() }));
         }
+        let mut content = column![head].spacing(12);
         for c in self.config.cards().into_iter().filter(|c| c.show) {
             content = content.extend(cards.remove(&c.card));
         }
@@ -7438,8 +7673,13 @@ impl Shell {
     }
 
     fn view_tray_menu(&self) -> Element<'_, Message> {
+        self.view_tray_entries(self.tray_menu_data.as_ref())
+    }
+
+    /// A tray menu from its app's entries (the open one's, or a closing one's kept to draw).
+    fn view_tray_entries<'a>(&'a self, data: Option<&'a (String, String, Option<Vec<tray::MenuEntry>>)>) -> Element<'a, Message> {
         let small = theme::SIZE - 2.0;
-        let Some((key, _, entries)) = &self.tray_menu_data else {
+        let Some((key, _, entries)) = data else {
             return self.popup(Space::new().into(), 300.0, Message::CloseTrayMenu);
         };
         let title = self.tray_items.iter().find(|t| &t.key == key).map(|t| t.title.clone()).unwrap_or_default();
@@ -7628,6 +7868,9 @@ impl Shell {
         }))
         .on_press(Message::Noop);
         let top = self.config.bar_position == config::BarPosition::Top;
+        // sliding out from the bar (down from a bar at the top, up from one at the bottom)
+        let shown = self.drawing.get().map_or(1.0, |id| self.popup_shown(id));
+        let card = reveal::reveal(card, shown).from_bottom(!top);
         let gap = theme::bar_height() as f32 + 8.0;
         // in Fit, a box as wide as the centred bar panel with the card at its right end
         let line: Element<'a, Message> = if self.config.bar_width == config::BarWidth::Fit && self.fit_panel_w > 0.0 {
