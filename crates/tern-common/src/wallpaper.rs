@@ -199,16 +199,38 @@ pub struct Wallpaper {
     pub folders: Vec<String>,
 }
 
+/// Tern's own wallpapers (assets/wallpapers): where `tern update` puts them, then where a
+/// distribution's package does.
+pub fn tern_wallpaper_dirs() -> [PathBuf; 2] {
+    [crate::data_dir().join("wallpapers"), PathBuf::from("/usr/share/backgrounds/tern")]
+}
+
+/// The wallpaper Tern starts with.
+pub const TERN_DEFAULT_WALLPAPER: &str = "tern-01-migration.webp";
+
+/// Tern's default wallpaper, from the first place it's installed.
+fn tern_default_wallpaper() -> Option<String> {
+    tern_wallpaper_dirs()
+        .into_iter()
+        .map(|d| d.join(TERN_DEFAULT_WALLPAPER))
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 impl Wallpaper {
-    /// Folders to pick from: ~/Pictures/wallpapers and friends that exist, then the added ones.
+    /// Folders to pick from: ~/Pictures/wallpapers and friends that exist, Tern's own, then the
+    /// added ones.
     pub fn picker_folders(&self) -> Vec<PathBuf> {
         let home = crate::home();
         let mut out: Vec<PathBuf> = Vec::new();
+        let [tern_user, tern_system] = tern_wallpaper_dirs();
         let candidates = [
             home.join("Pictures/Wallpapers"),
             home.join("Pictures/wallpapers"),
             home.join("Pictures/wallhaven"),
             home.join("Pictures"),
+            tern_user,
+            tern_system,
             PathBuf::from("/usr/share/backgrounds"),
         ];
         for p in candidates.into_iter().chain(self.folders.iter().map(PathBuf::from)) {
@@ -225,7 +247,7 @@ pub fn path() -> PathBuf {
 }
 
 impl Wallpaper {
-    /// The saved settings; the first time, DMS's wallpaper if there is one.
+    /// The saved settings; the first time, DMS's wallpaper if there is one, else Tern's own.
     pub fn load() -> Wallpaper {
         match std::fs::read_to_string(path()) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
@@ -234,7 +256,7 @@ impl Wallpaper {
             }),
             Err(_) => {
                 let mut w = Wallpaper::default();
-                if let Some(p) = dms_wallpaper() {
+                if let Some(p) = dms_wallpaper().or_else(tern_default_wallpaper) {
                     w.desktop.image = p;
                 }
                 w

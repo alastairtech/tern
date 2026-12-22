@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.6 · 22 December 2026
+
+- **Tern's own wallpapers.** Eight new wallpapers come with Tern, and new installs start with the first, Migration. Pick another in Settings → Wallpaper, where they have a folder of their own, or click through them with the side panel's Wallpaper tile. If you already chose a wallpaper, it stays. <!-- see: settings wallpaper -->
+
 ## v0.1.5 · 22 December 2026
 
 - **Change the wallpaper in one click.** A new Wallpaper tile sits under the other settings in the overview's side panel. Each click moves on to the next picture in your wallpaper's folder, and the tile shows the name of the one you're on. <!-- see: shell switcher show -->

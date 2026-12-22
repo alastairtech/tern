@@ -217,6 +217,10 @@ install_files() {
         install -Dm644 "$REPO/assets/logo/tern-$n.png" "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/${n}x${n}/apps/tern.png"
     done
     command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor" 2>/dev/null || true
+    # Tern's wallpapers (assets/wallpapers, CC BY-SA 4.0): Tern starts with the first
+    local wallpapers="${XDG_DATA_HOME:-$HOME/.local/share}/tern/wallpapers"
+    rm -f "$wallpapers"/*.webp
+    install -Dm644 -t "$wallpapers" "$REPO"/assets/wallpapers/*.webp "$REPO/assets/wallpapers/LICENSE"
     install -Dm755 "$REPO/session/tern-session" "$BIN/tern-session"
     ln -sf "$REPO/bin/tern" "$BIN/tern"
     install -Dm644 "$REPO/session/tern.service" "$UNITS/tern.service"

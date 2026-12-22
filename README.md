@@ -221,4 +221,5 @@ niri checkout stays clean. `tern update` builds niri again when they change.
 
 Tern is released under the [GNU General Public License v3.0 or later](LICENSE). `tern-comp` is based on
 Smithay's `smallvil` example (MIT). Tern Settings → About lists the projects and crates Tern uses, with
-their licences.
+their licences. The wallpapers in `assets/wallpapers` are by Alastair Ling, under
+[CC BY-SA 4.0](assets/wallpapers/LICENSE).
