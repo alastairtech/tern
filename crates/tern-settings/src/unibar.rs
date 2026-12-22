@@ -215,6 +215,7 @@ impl UniBar {
                     panel_spectrum: old.panel_spectrum,
                     visualizer_style: old.visualizer_style,
                     visualizer_info: old.visualizer_info,
+                    weather_hourly: old.weather_hourly,
                     visualizer_cycle: old.visualizer_cycle,
                     visualizer_random: old.visualizer_random,
                     ..config::Config::default()

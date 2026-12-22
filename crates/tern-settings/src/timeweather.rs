@@ -20,6 +20,7 @@ pub enum Msg {
     Temp(TempUnit),
     Wind(WindUnit),
     Refresh(u32),
+    Notify(bool),
     Preview(Result<weather::Weather, String>),
     PickZone(String),
     SetZone(String),
@@ -138,6 +139,10 @@ impl TimeWeather {
                 self.cfg.refresh_min = n;
                 return self.save();
             }
+            Msg::Notify(b) => {
+                self.cfg.notify = b;
+                return self.save();
+            }
             Msg::Preview(r) => self.preview = Some(r),
             Msg::PickZone(z) => self.zone = Some(z),
             Msg::SetZone(z) => self.status = Some(set_zone(&z)),
@@ -242,7 +247,9 @@ impl TimeWeather {
                 "Update every",
                 "",
                 [("15 min", 15), ("30 min", 30), ("1 hour", 60), ("3 hours", 180)].into_iter().map(|(n, v)| (n, c.refresh_min == v, m(Msg::Refresh(v)))).collect(),
-            ));
+            ))
+            .push(ui::divider())
+            .push(ui::toggle_row("Notify when the weather updates", "A notification with the weather now and today's forecast, each time it updates", c.notify, |b| m(Msg::Notify(b))));
         let now: String = match (&c.place, &self.preview) {
             (None, _) => "Choose a location to see the weather".into(),
             (Some(_), None) => "Getting the weather…".into(),

@@ -85,11 +85,13 @@ pub struct Settings {
     pub refresh_min: u32,
     /// Show the weather in the overview's side panel and the calendar.
     pub enabled: bool,
+    /// Show a notification with the weather each time it updates.
+    pub notify: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { place: None, temperature: TempUnit::Celsius, wind: WindUnit::Kmh, refresh_min: 30, enabled: true }
+        Settings { place: None, temperature: TempUnit::Celsius, wind: WindUnit::Kmh, refresh_min: 30, enabled: true, notify: false }
     }
 }
 
@@ -132,6 +134,18 @@ pub struct Day {
     pub precip_chance: Option<u8>,
 }
 
+/// An hour of the forecast.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hour {
+    /// `YYYY-MM-DDTHH:MM`, in the place's timezone.
+    pub time: String,
+    pub code: u8,
+    pub is_day: bool,
+    pub temperature: f32,
+    /// Chance of rain or snow, in percent.
+    pub precip_chance: Option<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Weather {
     pub temperature: f32,
@@ -142,6 +156,34 @@ pub struct Weather {
     pub is_day: bool,
     /// Today first.
     pub days: Vec<Day>,
+    /// From the hour it was asked for on.
+    pub hours: Vec<Hour>,
+    /// The place's timezone, in seconds ahead of UTC.
+    pub utc_offset: i32,
+}
+
+impl Weather {
+    /// The hours from `now` on (`YYYY-MM-DDTHH:MM` in the place's timezone), the one under way
+    /// first: an older forecast's first hours may have passed.
+    pub fn hours_from<'a>(&'a self, now: &str) -> impl Iterator<Item = &'a Hour> {
+        // the times sort as text; up to the hour, so the one under way counts
+        let hour = now.get(..13).unwrap_or(now).to_string();
+        self.hours.iter().filter(move |h| h.time.get(..13).is_some_and(|t| t >= hour.as_str()))
+    }
+
+    /// The weather in a few words, for a notification: a heading and a line under it.
+    pub fn summary(&self, s: &Settings) -> (String, String) {
+        let place = s.place.as_ref().map(|p| format!("{}: ", p.name)).unwrap_or_default();
+        let title = format!("{place}{:.0}{}, {}", self.temperature, s.temp_symbol(), describe(self.code).to_lowercase());
+        let mut body = format!("Feels like {:.0}°", self.feels_like);
+        if let Some(d) = self.days.first() {
+            body.push_str(&format!(" · today {:.0}° to {:.0}°", d.min, d.max));
+            if let Some(p) = d.precip_chance.filter(|p| *p >= 20) {
+                body.push_str(&format!(" · {p}% chance of rain or snow"));
+            }
+        }
+        (title, body)
+    }
 }
 
 /// A WMO weather code in words.
@@ -233,7 +275,8 @@ pub fn fetch(s: &Settings) -> Result<Weather, String> {
         "https://api.open-meteo.com/v1/forecast?latitude={:.4}&longitude={:.4}\
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max\
-         &timezone=auto&forecast_days=5&temperature_unit={unit}&wind_speed_unit={}",
+         &hourly=temperature_2m,weather_code,precipitation_probability,is_day\
+         &timezone=auto&forecast_days=7&forecast_hours=24&temperature_unit={unit}&wind_speed_unit={}",
         p.latitude,
         p.longitude,
         s.wind.api()
@@ -262,6 +305,22 @@ pub fn parse_forecast(body: &str) -> Result<Weather, String> {
             })
         })
         .collect();
+    let h = &v["hourly"];
+    let hours = h["time"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(i, time)| {
+            Some(Hour {
+                time: time.as_str()?.to_string(),
+                code: h["weather_code"][i].as_u64()? as u8,
+                is_day: h["is_day"][i].as_u64() != Some(0),
+                temperature: f(&h["temperature_2m"][i])?,
+                precip_chance: h["precipitation_probability"][i].as_u64().map(|n| n as u8),
+            })
+        })
+        .collect();
     Ok(Weather {
         temperature: f(&c["temperature_2m"]).ok_or("No current weather")?,
         feels_like: f(&c["apparent_temperature"]).unwrap_or_default(),
@@ -270,6 +329,8 @@ pub fn parse_forecast(body: &str) -> Result<Weather, String> {
         code: c["weather_code"].as_u64().unwrap_or(0) as u8,
         is_day: c["is_day"].as_u64() != Some(0),
         days,
+        hours,
+        utc_offset: v["utc_offset_seconds"].as_i64().unwrap_or(0) as i32,
     })
 }
 
@@ -304,13 +365,25 @@ mod tests {
         assert_eq!(places[1].timezone, "");
         assert!(parse_places(r#"{"generationtime_ms":0.1}"#).unwrap().is_empty());
         let w = parse_forecast(
-            r#"{"current":{"temperature_2m":18.4,"apparent_temperature":17.1,"relative_humidity_2m":62,"weather_code":2,"wind_speed_10m":14.2,"is_day":1},
+            r#"{"utc_offset_seconds":39600,
+                "hourly":{"time":["2026-12-06T14:00","2026-12-06T15:00","2026-12-06T16:00"],"weather_code":[2,3,null],"temperature_2m":[18.4,19.0,19.5],"precipitation_probability":[5,null,10],"is_day":[1,0,1]},
+                "current":{"temperature_2m":18.4,"apparent_temperature":17.1,"relative_humidity_2m":62,"weather_code":2,"wind_speed_10m":14.2,"is_day":1},
                 "daily":{"time":["2026-12-06","2026-12-07"],"weather_code":[2,61],"temperature_2m_max":[22.1,19.0],"temperature_2m_min":[12.3,11.8],"precipitation_probability_max":[10,80]}}"#,
         )
         .unwrap();
         assert_eq!(w.code, 2);
         assert_eq!(w.days.len(), 2);
         assert_eq!(w.days[1].precip_chance, Some(80));
+        assert_eq!(w.utc_offset, 39600);
+        // an hour with no weather is left out
+        assert_eq!(w.hours.len(), 2);
+        assert!(w.hours[0].is_day && !w.hours[1].is_day);
+        assert_eq!(w.hours[1].precip_chance, None);
+        // the hour under way still counts, and passed ones don't
+        assert_eq!(w.hours_from("2026-12-06T14:59").count(), 2);
+        assert_eq!(w.hours_from("2026-12-06T15:10").next().unwrap().temperature, 19.0);
+        let s = Settings { place: Some(places[0].clone()), ..Default::default() };
+        assert_eq!(w.summary(&s), ("Melbourne: 18°C, partly cloudy".into(), "Feels like 17° · today 12° to 22°".into()));
         assert_eq!(describe(61), "Light rain");
         assert!(parse_forecast(r#"{"error":true,"reason":"Latitude must be in range"}"#).is_err());
     }

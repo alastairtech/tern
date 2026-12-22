@@ -261,6 +261,7 @@ pub const SETTINGS: &[Setting] = &[
     s("time", "Weather", "Show the weather", "forecast"),
     s("time", "Weather", "Temperature units", "celsius fahrenheit"),
     s("time", "Weather", "Wind speed units", "km/h mph"),
+    s("time", "Weather", "Notify when the weather updates", "notification forecast alert"),
 ];
 
 pub fn page(arg: &str) -> Option<&'static Page> {

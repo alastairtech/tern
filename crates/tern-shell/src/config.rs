@@ -461,7 +461,7 @@ impl PanelCard {
             PanelCard::Notifications => "Notifications you've had, and do not disturb",
             PanelCard::NowPlaying => "The music or video playing, with its controls",
             PanelCard::Wallpaper => "The pictures in your wallpaper's folder, six at a time: click one to use it",
-            PanelCard::Weather => "Beside the clock at the top; click it for the next days (set the place on the Time & weather page)",
+            PanelCard::Weather => "Beside the clock at the top; click it for the week or the next hours (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
             PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, wallpaper, volume and brightness: the cog chooses which",
             PanelCard::System => "CPU, memory, GPU and network over the last five minutes",
@@ -729,6 +729,8 @@ pub struct Config {
     /// The fullscreen visualizer: the style last shown, and whether what's playing shows (T).
     pub visualizer_style: u32,
     pub visualizer_info: bool,
+    /// The side panel's forecast shows the next hours rather than the week.
+    pub weather_hourly: bool,
     /// Moving on to the next style every minute, crossfading (C).
     pub visualizer_cycle: bool,
     /// The next style picked at random (R).
@@ -832,6 +834,7 @@ impl Default for Config {
             panel_graphs: SysGraphs::History,
             visualizer_style: 0,
             visualizer_info: false,
+            weather_hourly: false,
             visualizer_cycle: false,
             visualizer_random: false,
         }

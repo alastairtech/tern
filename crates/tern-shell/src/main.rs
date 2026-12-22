@@ -475,6 +475,8 @@ struct Shell {
     weather_open: bool,
     /// The forecast sliding open and shut under the heading.
     weather_slide: reveal::Slide,
+    /// Don't notify about the next update: it's only the weather settings having changed.
+    weather_quiet: bool,
     /// You, for the top of the search: name, user@host, and your photo (bytes, picture), read
     /// when the search opens.
     me: Option<(String, String, Option<(Vec<u8>, image::Handle)>)>,
@@ -880,6 +882,33 @@ fn segmented(options: Vec<(&'static str, bool, Message)>) -> Element<'static, Me
         .width(Length::Fill)
         .style(|_| container::Style { background: Some(theme::panel().into()), border: Border { color: theme::card_line(), width: 1.0, radius: 9.0.into() }, ..Default::default() })
         .into()
+}
+
+/// A forecast day's name: "Today", then "Wed" and so on. `date` is `YYYY-MM-DD`.
+fn day_name(i: usize, date: &str) -> String {
+    use chrono::Datelike;
+    if i == 0 {
+        return "Today".into();
+    }
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map(|x| x.weekday().to_string()).unwrap_or_default()
+}
+
+/// One day or hour of the side panel's forecast, a share of its row: a name, the weather drawn
+/// moving, the temperature and the chance of rain when there's much of one. `i` is its place in
+/// the forecast, so neighbours with the same weather don't move in step.
+fn forecast_cell<'a>(name: String, code: u8, is_day: bool, i: usize, temps: Element<'a, Message>, chance: Option<u8>) -> Element<'a, Message> {
+    let small = theme::SIZE - 1.0;
+    let mut col = column![
+        text(name).size(small).color(theme::dim()).wrapping(iced::widget::text::Wrapping::None),
+        iced::widget::canvas(weather_anim::Icon { scene: weather_anim::Scene::of(code, is_day), t: anim_clock() + i as f32 * 0.77 }).width(34).height(30),
+        temps,
+    ]
+    .spacing(6)
+    .align_x(Alignment::Center);
+    if let Some(p) = chance.filter(|p| *p >= 20) {
+        col = col.push(text(format!("☂ {p}%")).size(small - 1.0).color(theme::dim()).wrapping(iced::widget::text::Wrapping::None));
+    }
+    container(col).width(Length::FillPortion(1)).center_x(Length::Fill).into()
 }
 
 /// A quiet link to a Tern Settings page, at the foot of a tile's options.
@@ -1580,6 +1609,8 @@ enum Message {
     VolumeNow(Option<(u8, bool)>),
     /// Show or hide the forecast in the side panel.
     WeatherExpand(bool),
+    /// The side panel's forecast by the hour, or the week's.
+    WeatherHourly(bool),
     /// The UniBar part of the settings check.
     ConfigCheckBar,
     ToggleSession,
@@ -1712,7 +1743,8 @@ impl Shell {
             } else {
                 Subscription::none()
             },
-            if self.weather_scene().is_some_and(weather_anim::Scene::moves) {
+            // the forecast's symbols move too, while it's open
+            if self.weather_scene().is_some_and(|s| s.moves() || self.weather_slide.visible()) {
                 iced::time::every(Duration::from_millis(33)).map(|_| Message::WeatherFrame)
             } else {
                 Subscription::none()
@@ -3404,6 +3436,11 @@ impl Shell {
                 self.weather_open = b;
                 self.weather_slide.set(b);
             }
+            Message::WeatherHourly(b) => {
+                self.config.weather_hourly = b;
+                self.config.save();
+                self.config_modified = config_modified();
+            }
             Message::Notify(e) => return toasts::on_event(self, e),
             // from the bar's menu: it closes, then the click goes on as usual
             Message::ToastClick(id) if self.notes_menu.is_some() => return Task::batch([self.update(Message::CloseNotesMenu), self.update(Message::ToastClick(id))]),
@@ -3516,6 +3553,13 @@ impl Shell {
                 self.weather_failed = r.is_err();
                 if r.is_ok() || !matches!(self.weather, Some(Ok(_))) {
                     self.weather = Some(r);
+                }
+                if !self.weather_failed {
+                    let quiet = std::mem::take(&mut self.weather_quiet);
+                    if let (Some(Ok(w)), true) = (&self.weather, self.weather_cfg.notify && !quiet) {
+                        let (title, body) = w.summary(&self.weather_cfg);
+                        return self.tern_toast(title, body, include_bytes!("../icons/weather.svg"));
+                    }
                 }
             }
             Message::ToggleBluetoothMenu => {
@@ -3691,7 +3735,10 @@ impl Shell {
                 let mut weather = Task::none();
                 if wm != self.weather_cfg_modified {
                     self.weather_cfg_modified = wm;
+                    let notified = self.weather_cfg.notify;
                     self.weather_cfg = tern_common::weather::Settings::load();
+                    // changing the units and so on isn't news; turning notifications on shows one
+                    self.weather_quiet = notified || !self.weather_cfg.notify;
                     self.weather = None;
                     self.weather_at = None;
                     weather = self.weather_due();
@@ -4078,25 +4125,65 @@ impl Shell {
         Task::perform(async move { tokio::task::spawn_blocking(move || tern_common::weather::fetch(&c)).await.unwrap_or_else(|e| Err(e.to_string())) }, Message::WeatherRead)
     }
 
-    /// The next days, each as a short column: day, symbol, high and low. `big` for the side
-    /// panel; the calendar menu is narrower.
-    fn forecast_row(&self, n: usize, big: bool) -> Element<'_, Message> {
-        use chrono::Datelike;
+    /// The week, each day as a short column: day, weather (drawn moving), high over low, and
+    /// the chance of rain. For the side panel.
+    fn forecast_week(&self) -> Element<'_, Message> {
         let Some(Ok(w)) = &self.weather else { return Space::new().into() };
-        let (small, sym, temp) = if big { (theme::SIZE - 1.0, 22.0, theme::SIZE) } else { (theme::SIZE - 2.0, 18.0, theme::SIZE - 2.0) };
+        let mut r = row![].spacing(4);
+        for (i, d) in w.days.iter().take(7).enumerate() {
+            let temps = column![
+                text(format!("{:.0}°", d.max)).font(theme::mono()).color(theme::text()),
+                text(format!("{:.0}°", d.min)).font(theme::mono()).color(theme::dim()),
+            ]
+            .align_x(Alignment::Center);
+            r = r.push(forecast_cell(day_name(i, &d.date), d.code, true, i, temps.into(), d.precip_chance));
+        }
+        r.width(Length::Fill).into()
+    }
+
+    /// The next twelve hours, in two rows of six: hour, weather (drawn moving), temperature and
+    /// the chance of rain. In the place's own time.
+    fn forecast_hours(&self) -> Element<'_, Message> {
+        let Some(Ok(w)) = &self.weather else { return Space::new().into() };
+        let now = (chrono::Utc::now().naive_utc() + chrono::Duration::seconds(w.utc_offset as i64)).format("%Y-%m-%dT%H:%M").to_string();
+        let hours: Vec<_> = w.hours_from(&now).take(12).collect();
+        if hours.is_empty() {
+            return text("No hourly forecast yet").size(theme::SIZE - 1.0).color(theme::dim()).into();
+        }
+        let mut rows = column![].spacing(12);
+        for (j, six) in hours.chunks(6).enumerate() {
+            let mut r = row![].spacing(4);
+            for (i, h) in six.iter().enumerate() {
+                let name = if h.time.get(..13) == now.get(..13) {
+                    "Now".to_string()
+                } else {
+                    let f = if self.config.clock_24h { "%H:%M" } else { "%-I %p" };
+                    chrono::NaiveDateTime::parse_from_str(&h.time, "%Y-%m-%dT%H:%M").map(|t| t.format(f).to_string()).unwrap_or_default()
+                };
+                let temp = text(format!("{:.0}°", h.temperature)).font(theme::mono()).color(theme::text());
+                r = r.push(forecast_cell(name, h.code, h.is_day, j * 6 + i, temp.into(), h.precip_chance));
+            }
+            // a short last row keeps to the same columns
+            for _ in six.len()..6 {
+                r = r.push(Space::new().width(Length::FillPortion(1)));
+            }
+            rows = rows.push(r.width(Length::Fill));
+        }
+        rows.into()
+    }
+
+    /// The next `n` days for the calendar menu, each as a short column: day, symbol, high and low.
+    fn forecast_row(&self, n: usize) -> Element<'_, Message> {
+        let Some(Ok(w)) = &self.weather else { return Space::new().into() };
+        let small = theme::SIZE - 2.0;
         let mut r = row![].spacing(6);
         for (i, d) in w.days.iter().take(n).enumerate() {
-            let name = if i == 0 {
-                "Today".to_string()
-            } else {
-                chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map(|x| x.weekday().to_string()).unwrap_or_default()
-            };
             let mut col = column![
-                text(name).size(small).color(theme::dim()),
-                text(tern_common::weather::symbol(d.code, true)).size(sym).color(theme::accent()),
-                text(format!("{:.0}° {:.0}°", d.max, d.min)).font(theme::mono()).size(temp).color(theme::text()),
+                text(day_name(i, &d.date)).size(small).color(theme::dim()),
+                text(tern_common::weather::symbol(d.code, true)).size(18).color(theme::accent()),
+                text(format!("{:.0}° {:.0}°", d.max, d.min)).font(theme::mono()).size(small).color(theme::text()),
             ]
-            .spacing(if big { 6 } else { 3 })
+            .spacing(3)
             .align_x(Alignment::Center);
             if let Some(p) = d.precip_chance.filter(|p| *p >= 20) {
                 col = col.push(text(format!("☂ {p}%")).size(small - 1.0).color(theme::dim()));
@@ -6344,7 +6431,7 @@ impl Shell {
     }
 
     /// The top of the side panel: the date and a big clock, and the weather beside them (click it
-    /// for the next days).
+    /// for the forecast).
     fn panel_header(&self, weather: bool) -> Element<'_, Message> {
         use tern_common::weather::describe;
         let now = chrono::Local::now();
@@ -6396,7 +6483,7 @@ impl Shell {
     }
 
     /// The weather in more detail, under the side panel's heading: feels like, wind, humidity
-    /// and the next days (or why there's no weather).
+    /// and the week or the next hours, as chosen there (or why there's no weather).
     fn weather_more(&self) -> Option<Element<'_, Message>> {
         let c = &self.weather_cfg;
         if !c.enabled || c.place.is_none() {
@@ -6409,7 +6496,15 @@ impl Shell {
                     info.push_str(&format!(" · humidity {h}%"));
                 }
                 let place = c.place.as_ref().map(|p| p.name.clone()).unwrap_or_default();
-                column![text(place).color(theme::text()), text(info).size(theme::SIZE - 1.0).color(theme::dim()), self.forecast_row(5, true)].spacing(10).into()
+                let hourly = self.config.weather_hourly;
+                column![
+                    text(place).color(theme::text()),
+                    text(info).size(theme::SIZE - 1.0).color(theme::dim()),
+                    segmented(vec![("Week", !hourly, Message::WeatherHourly(false)), ("Hourly", hourly, Message::WeatherHourly(true))]),
+                    if hourly { self.forecast_hours() } else { self.forecast_week() },
+                ]
+                .spacing(10)
+                .into()
             }
             Some(Err(e)) => text(format!("No weather: {e}")).size(theme::SIZE - 1.0).color(theme::dim()).into(),
             None => return None,
@@ -6777,7 +6872,7 @@ impl Shell {
         ]
         .spacing(12);
         let body = match (&self.weather, self.weather_cfg.enabled) {
-            (Some(Ok(_)), true) => body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()))).push(self.forecast_row(5, false)),
+            (Some(Ok(_)), true) => body.push(container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line()))).push(self.forecast_row(5)),
             _ => body,
         };
         self.popup(body.into(), CELL * 7.0 + if weeks { WEEK_COL } else { 0.0 } + 32.0, Message::CloseCalendar)
