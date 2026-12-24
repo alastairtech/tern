@@ -34,7 +34,11 @@ mod reveal;
 mod weather_anim;
 mod power;
 mod ipc;
+// tern-settings uses the rest of it
+#[allow(dead_code)]
+mod kdeconnect;
 mod pane;
+mod phone;
 mod panel_bg;
 mod calc;
 mod search;
@@ -588,6 +592,12 @@ struct Shell {
     /// The drive being mounted, unmounted or powered off, and the last thing that went wrong.
     drives_busy: Option<String>,
     drives_error: Option<String>,
+    /// KDE Connect and its devices, its bar menu, whether something asked of it is under way,
+    /// and what came of the last.
+    kc: kdeconnect::State,
+    kc_menu: Option<window::Id>,
+    kc_busy: bool,
+    kc_said: Option<Result<String, String>>,
 }
 
 /// The password dialog for the request showing.
@@ -727,6 +737,7 @@ enum Menu {
     Notes,
     Shot,
     Drives,
+    KdeConnect,
 }
 
 /// A menu sliding back into the bar: its window, which menu, since when and how much showed
@@ -749,6 +760,7 @@ pub enum PaneSection {
     Mode,
     Screenshot,
     Clipboard,
+    KdeConnect,
 }
 
 impl PaneSection {
@@ -761,6 +773,7 @@ impl PaneSection {
             PaneSection::Mode => config::PanelSetting::Mode,
             PaneSection::Screenshot => config::PanelSetting::Screenshot,
             PaneSection::Clipboard => config::PanelSetting::Clipboard,
+            PaneSection::KdeConnect => config::PanelSetting::KdeConnect,
         }
     }
 }
@@ -1555,6 +1568,14 @@ enum Message {
     Drives(drives::Event),
     ToggleDrivesMenu,
     CloseDrivesMenu,
+    /// KDE Connect's devices now.
+    Kc(kdeconnect::State),
+    ToggleKcMenu,
+    CloseKcMenu,
+    KcRun(kdeconnect::Cmd),
+    KcDone(Result<String, String>),
+    /// Pick files to send to this device.
+    KcFiles(String),
     /// Open a mounted drive's folder.
     DriveOpen(String),
     DriveMount(String),
@@ -1725,6 +1746,7 @@ impl Shell {
             Subscription::run(access::stream).map(Message::Access),
             Subscription::run(clipboard::stream).map(Message::Clipboard),
             Subscription::run(drives::stream).map(Message::Drives),
+            Subscription::run(kdeconnect::stream).map(Message::Kc),
             if self.vis_win.is_some() {
                 iced::time::every(Duration::from_millis(16)).map(|_| Message::VisFrame)
             } else {
@@ -2444,6 +2466,15 @@ impl Shell {
                 }
             }
             Message::Drives(e) => return self.on_drives(e),
+            Message::Kc(s) => return self.on_kc(s),
+            Message::ToggleKcMenu | Message::Ipc(ipc::Command::KdeConnectToggle) => return self.toggle_kc_menu(),
+            Message::CloseKcMenu => return self.close_kc_menu(),
+            Message::KcRun(cmd) => return self.kc_run(cmd),
+            Message::KcFiles(id) => return self.kc_files(&id),
+            Message::KcDone(r) => {
+                self.kc_busy = false;
+                self.kc_said = Some(r);
+            }
             Message::ToggleDrivesMenu => {
                 if self.drives_menu.is_some() {
                     return self.update(Message::CloseDrivesMenu);
@@ -2682,7 +2713,7 @@ impl Shell {
                 return Task::batch(extra);
             }
             Message::WindowOpened(id) => {
-                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.notes_menu, self.shot_menu, self.drives_menu].contains(&Some(id));
+                let menu = [self.power_menu, self.volume_menu, self.network_menu, self.bluetooth_menu, self.calendar_menu, self.session_menu, self.tray_menu, self.clip_menu, self.notes_menu, self.shot_menu, self.drives_menu, self.kc_menu].contains(&Some(id));
                 if menu {
                     // it slides out from the bar from now, when it's really there
                     self.popup_opened.insert(id, Instant::now());
@@ -2819,6 +2850,9 @@ impl Shell {
                 if self.drives_menu == Some(id) {
                     self.drives_menu = None;
                 }
+                if self.kc_menu == Some(id) {
+                    self.kc_menu = None;
+                }
                 self.bars.retain(|b| *b != id);
                 self.sw_extra.retain(|(e, _)| *e != id);
                 if search_closed {
@@ -2896,6 +2930,9 @@ impl Shell {
                 }
                 if Some(id) == self.drives_menu && named == Named::Escape {
                     return self.update(Message::CloseDrivesMenu);
+                }
+                if Some(id) == self.kc_menu && named == Named::Escape {
+                    return self.update(Message::CloseKcMenu);
                 }
                 if Some(id) == self.pk_window && named == Named::Escape {
                     return self.update(Message::PkCancel);
@@ -3419,6 +3456,7 @@ impl Shell {
                         return Task::batch([Task::perform(network::details(false), Message::NetRead), Task::perform(network::details(true), Message::NetScanned)]);
                     }
                     Some(PaneSection::Screenshot) => return Task::perform(screenshot::recent(SHOTS), Message::ShotsRead),
+                    Some(PaneSection::KdeConnect) => self.kc_said = None,
                     Some(PaneSection::Clipboard | PaneSection::NightLight | PaneSection::Mode) => {}
                     Some(PaneSection::Bluetooth) => {
                         self.bt_error = None;
@@ -3519,7 +3557,7 @@ impl Shell {
                 let close = self.update(Message::CloseSearch);
                 // tern-settings focuses its window instead if it is already open
                 spawn(&["tern-settings", page]);
-                return close;
+                return Task::batch([close, self.update(Message::CloseKcMenu)]);
             }
             Message::VolumeNow(v) => {
                 if self.status_seen && v != self.status.volume && self.volume_menu.is_none() && self.switcher.is_none() {
@@ -4478,13 +4516,19 @@ impl Shell {
             Menu::Notes => self.view_notes_menu(),
             Menu::Shot => self.view_shot_menu(),
             Menu::Drives => self.view_drives_menu(),
+            Menu::KdeConnect => self.view_kc_menu(),
         }
+    }
+
+    /// Whether the Settings card has item `i` now: chosen, and for KDE Connect, working.
+    fn pane_shows(&self, i: config::PanelSetting) -> bool {
+        self.config.shows(i) && (i != config::PanelSetting::KdeConnect || self.kc.working())
     }
 
     /// Which row of the Settings card's tiles `s` is in (two to a row, of those showing), if
     /// it shows.
     fn pane_row(&self, s: PaneSection) -> Option<u8> {
-        let shown = config::PanelSetting::ALL.into_iter().filter(|i| i.is_tile() && self.config.shows(*i));
+        let shown = config::PanelSetting::ALL.into_iter().filter(|i| i.is_tile() && self.pane_shows(*i));
         shown.into_iter().position(|i| i == s.item()).map(|p| (p / 2) as u8)
     }
 
@@ -4829,6 +4873,8 @@ impl Shell {
             self.view_shot_menu()
         } else if Some(id) == self.drives_menu {
             self.view_drives_menu()
+        } else if Some(id) == self.kc_menu {
+            self.view_kc_menu()
         } else if let Some(c) = self.popup_closing.iter().find(|c| c.id == id) {
             self.view_menu(c)
         } else if Some(id) == self.pk_window {
@@ -4923,6 +4969,13 @@ impl Shell {
                     });
                     status(glyph, label.map(dim), Message::ToggleBluetoothMenu)
                 }),
+                // only once it's set up; the battery of the device that's connected
+                BarItem::KdeConnect if it.show && self.kc.working() => {
+                    let d = self.kc.connected();
+                    let glyph = icon(glyphs.phone, if d.is_some() { theme::accent() } else { theme::dim() });
+                    let label = d.and_then(|d| d.battery).filter(|_| it.text).map(|(p, _)| dim(format!("{p}%")));
+                    Some(status(glyph, label, Message::ToggleKcMenu))
+                }
                 BarItem::Weather if it.show && self.weather_cfg.enabled => match &self.weather {
                     Some(Ok(w)) => {
                         let glyph: Element<'static, Message> = text(tern_common::weather::symbol(w.code, w.is_day)).size(ts + 2.0).color(theme::accent()).into();
@@ -5028,6 +5081,7 @@ impl Shell {
             self.update(Message::CloseNotesMenu),
             self.update(Message::CloseShotMenu),
             self.update(Message::CloseDrivesMenu),
+            self.update(Message::CloseKcMenu),
         ])
     }
 
@@ -6265,6 +6319,7 @@ impl Shell {
         let clip_tile = tile(glyphs.clipboard, "Clipboard", clip_sub, None, open == Some(PaneSection::Clipboard), PaneSection::Clipboard);
         let wall_sub = self.walls.current_name().unwrap_or_else(|| "Next picture".into());
         let wall_tile = action_tile(wall_strip::IMAGE_SVG, "Wallpaper", wall_sub, Message::WallCycle);
+        let kc_tile = tile(glyphs.phone, "KDE Connect", self.kc_sub(), None, open == Some(PaneSection::KdeConnect), PaneSection::KdeConnect);
         // the tiles showing, in their order, two to a row
         let mut shown_tiles: Vec<Element<'static, Message>> = Vec::new();
         for (it, t) in [
@@ -6275,8 +6330,9 @@ impl Shell {
             (config::PanelSetting::Screenshot, shot_tile),
             (config::PanelSetting::Clipboard, clip_tile),
             (config::PanelSetting::Wallpaper, wall_tile),
+            (config::PanelSetting::KdeConnect, kc_tile),
         ] {
-            if c.shows(it) {
+            if self.pane_shows(it) {
                 shown_tiles.push(t);
             }
         }
@@ -6284,6 +6340,7 @@ impl Shell {
             let body: Element<'_, Message> = match s {
             PaneSection::Wifi => self.pane_wifi(),
             PaneSection::Bluetooth => self.pane_bluetooth(),
+            PaneSection::KdeConnect => self.pane_kdeconnect(),
             PaneSection::NightLight => {
                 let schedule = c.night_light_schedule;
                 let when = match (schedule, &place) {

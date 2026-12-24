@@ -24,6 +24,16 @@ pub async fn pick_image_titled(title: &str, start: Option<PathBuf>) -> Result<Op
     first(req.send().await.map_err(|e| e.to_string())?.response())
 }
 
+/// Ask for any files, as many as you like: their file:// addresses (none when cancelled).
+pub async fn pick_files(title: &str) -> Result<Vec<String>, String> {
+    let req = SelectedFiles::open_file().title(title).accept_label("Send").modal(true).multiple(true);
+    match req.send().await.map_err(|e| e.to_string())?.response() {
+        Ok(files) => Ok(files.uris().iter().map(|u| u.as_str().to_string()).collect()),
+        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Ask for a VPN's file: WireGuard's .conf or OpenVPN's .ovpn.
 pub async fn pick_vpn() -> Result<Option<PathBuf>, String> {
     let req = SelectedFiles::open_file()

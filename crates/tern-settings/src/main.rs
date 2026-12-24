@@ -1,7 +1,8 @@
 //! Tern Settings: wallpaper and lock screen, UniBar, windows, shortcuts, default apps, and credits.
 //!
-//! `tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about]` opens on that page.
+//! `tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|kdeconnect|about]` opens on that page.
 //! `tern-settings --apply-niri` rewrites the Tern session's niri files from the saved choices.
+//! `tern-settings --send-files DEVICE` asks for files and sends them with KDE Connect.
 //! `tern-settings --privacy-prompts on|off` picks Tern's (or GTK's) prompt for apps' permission questions.
 
 #[allow(dead_code)]
@@ -16,6 +17,9 @@ mod hw;
 #[allow(dead_code)]
 #[path = "../../tern-shell/src/icons.rs"]
 mod icons;
+#[path = "../../tern-shell/src/kdeconnect.rs"]
+#[allow(dead_code)]
+mod kdeconnect;
 
 mod apps;
 mod credits;
@@ -43,6 +47,7 @@ mod users;
 mod timeweather;
 mod powerpage;
 mod network;
+mod phones;
 mod printers;
 mod gestures;
 mod region;
@@ -87,6 +92,7 @@ pub enum Page {
     Apps,
     TimeWeather,
     Region,
+    KdeConnect,
     About,
 }
 
@@ -102,6 +108,7 @@ impl Page {
             Page::Gestures => "gestures",
             Page::Power => "power",
             Page::Printers => "printers",
+            Page::KdeConnect => "kdeconnect",
             Page::Network => "network",
             Page::Theme => "theme",
             Page::Wallpaper => "wallpaper",
@@ -155,6 +162,7 @@ impl Page {
             "privacy" | "permissions" | "firewall" => Some(Page::Privacy),
             "shortcuts" | "keys" | "keybindings" | "bindings" | "binds" => Some(Page::Shortcuts),
             "apps" | "default-apps" | "defaults" => Some(Page::Apps),
+            "kdeconnect" | "kde-connect" | "phone" | "phones" => Some(Page::KdeConnect),
             "about" | "credits" => Some(Page::About),
             _ => None,
         }
@@ -169,6 +177,7 @@ pub enum Message {
     Wall(wall::Msg),
     Bar(unibar::Msg),
     Printers(printers::Msg),
+    Phones(phones::Msg),
     Network(network::Msg),
     Region(region::Msg),
     Themes(themes::Msg),
@@ -212,6 +221,7 @@ struct Settings {
     windows: look::Windows,
     themes: themes::Themes,
     printers: printers::Printers,
+    phones: phones::Phones,
     network: network::Network,
     region: region::Region,
     input: input::InputPage,
@@ -259,13 +269,14 @@ impl Settings {
         let (timeweather, tw_task) = timeweather::TimeWeather::new();
         let (users, users_task) = users::Users::new();
         let (displays, displays_task) = displays::Displays::new();
-        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), network: network::Network::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), sound: sound::Sound::new(), show_crates: false, bar_modified: bar_modified() };
+        let mut s = Settings { page, query: String::new(), wall, bar: unibar::UniBar::new(), windows: look::Windows::new(), themes: themes::Themes::new(), printers: printers::Printers::new(), phones: phones::Phones::default(), network: network::Network::new(), region: region::Region::new(), input: input::InputPage::new(), gestures: gestures::Gestures::new(), keys: keys::Keys::new(), power: powerpage::PowerPage::new(), timeweather, users, privacy: privacy::Privacy::new(), system: None, displays, apps: None, apps_status: None, overview_status: None, overview: overview::State::default(), sound: sound::Sound::new(), show_crates: false, bar_modified: bar_modified() };
         let rule = rule.map(|r| s.open_rule(&r)).unwrap_or_else(Task::none);
         let privacy = s.privacy.refresh();
         let focus = if page == Page::Home { iced::widget::operation::focus(home::SEARCH_ID) } else { Task::none() };
         // pages that load when opened, opened from the start (`tern-settings region`)
         let first = match page {
             Page::Printers => s.printers.opened(),
+            Page::KdeConnect => s.phones.opened(),
             Page::Network => s.network.opened(),
             Page::Region => s.region.opened(),
             Page::Sound => s.sound.opened(),
@@ -293,6 +304,7 @@ impl Settings {
             Page::Displays => self.displays.refresh(),
             Page::Privacy => self.privacy.refresh(),
             Page::Printers => self.printers.opened(),
+            Page::KdeConnect => self.phones.opened(),
             Page::Network => self.network.opened(),
             Page::Region => self.region.opened(),
             Page::Sound => self.sound.opened(),
@@ -305,6 +317,7 @@ impl Settings {
             Message::SystemInfo(i) => self.system = Some(i),
             Message::Displays(m) => return self.displays.update(m),
             Message::Printers(m) => return self.printers.update(m),
+            Message::Phones(m) => return self.phones.update(m),
             Message::Network(m) => return self.network.update(m),
             Message::Region(m) => return self.region.update(m),
             Message::Page(p) => {
@@ -469,6 +482,10 @@ impl Settings {
                 // jobs come and go, and setting printing up finishes in a terminal
                 if self.page == Page::Printers {
                     return Task::batch([slide, self.printers.refresh()]);
+                }
+                // devices come and go, and ask to pair
+                if self.page == Page::KdeConnect {
+                    return Task::batch([slide, self.phones.refresh()]);
                 }
                 // cables, VPNs and networks come and go
                 if self.page == Page::Network {
@@ -677,6 +694,7 @@ impl Settings {
             vpn,
             printer,
             print_jobs,
+            phone: self.phones.summary(),
             language,
             region_date,
             displays: self.system.as_ref().map(|i| i.displays.clone()).unwrap_or_default(),
@@ -734,6 +752,7 @@ impl Settings {
             Page::Notifications => notifications::view(&self.bar.cfg),
             Page::Power => self.power.view(),
             Page::Printers => self.printers.view(),
+            Page::KdeConnect => self.phones.view(),
             Page::Network => self.network.view(),
             Page::TimeWeather => self.timeweather.view(),
             Page::Region => self.region.view(),
@@ -814,7 +833,7 @@ fn focus_running() -> bool {
 fn main() -> iced::Result {
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
-        println!("usage: tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
+        println!("usage: tern-settings [home|system|displays|sound|input|power|theme|wallpaper|unibar|windows|overview|notifications|users|privacy|shortcuts|apps|time|kdeconnect|about] | windows --rule APP_ID | --apply-niri | --privacy-prompts on|off");
         return Ok(());
     }
     if arg.as_deref() == Some("--privacy-prompts") {
@@ -827,6 +846,17 @@ fn main() -> iced::Result {
             }
         };
         if let Err(e) = privacy::set_prompts(on) {
+            eprintln!("tern-settings: {e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    if arg.as_deref() == Some("--send-files") {
+        let Some(device) = std::env::args().nth(2) else {
+            eprintln!("usage: tern-settings --send-files DEVICE");
+            std::process::exit(2);
+        };
+        if let Err(e) = phones::send_files(&device) {
             eprintln!("tern-settings: {e}");
             std::process::exit(1);
         }

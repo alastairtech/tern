@@ -41,6 +41,10 @@ pub static GROUPS: &[(&str, &[Credit])] = &[
         ],
     ),
     (
+        "FONTS",
+        &[c("Allo", "A text font that comes with Tern, by Josh Puckett, from Inter", "OFL-1.1", "https://github.com/joshpuckett/allo")],
+    ),
+    (
         "WORKS WITH",
         &[
             c("COSMIC Files", "The files app, and with xdg-desktop-portal-cosmic, file dialogs (System76)", "GPL-3.0-only", "https://github.com/pop-os/cosmic-files"),
@@ -55,6 +59,7 @@ pub static GROUPS: &[(&str, &[Credit])] = &[
             c("fd", "Fast file search in UniBar", "MIT OR Apache-2.0", "https://github.com/sharkdp/fd"),
             c("playerctl", "Media controls", "LGPL-3.0-or-later", "https://github.com/altdesktop/playerctl"),
             c("Open-Meteo", "Weather forecasts and place search", "CC BY 4.0 (data)", "https://open-meteo.com"),
+            c("KDE Connect", "Your phone: files, clipboard, notifications and messages (KDE)", "GPL-2.0-only OR GPL-3.0-only", "https://kdeconnect.kde.org"),
             c("BlueZ", "Bluetooth, through bluetoothctl", "GPL-2.0-or-later", "https://www.bluez.org"),
         ],
     ),

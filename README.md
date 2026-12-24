@@ -25,6 +25,10 @@ else. Tern adds the rest of a desktop around it:
   sound devices and per-app volume, battery details, the calendar, and the power menu. A USB drive or SD card
   mounts when you plug it in (not while the screen is locked) and shows in the bar until you safely remove it. Apps that put an icon in
   the tray (chat apps, Steam, Nextcloud, VPN clients) show up there too; right-click one for its menu.
+- **Your phone, through [KDE Connect](https://kdeconnect.kde.org)** (Tern Settings → KDE Connect): set it up,
+  pair phones and other computers, and choose what each may do. Once one is paired it shows on UniBar with its
+  battery, and beside Wallpaper in the overview's side panel: ring it, send files or the clipboard, browse its
+  files and open its messages.
 - **Screenshots, screen recording and clipboard history**, in the bar and the overview's side panel: take a
   screenshot of the screen, a window or an area, see your latest ones, record any of them to a video (with
   the computer's sound if you like; the bar shows how long, click to stop), and copy anything you copied
@@ -222,4 +226,5 @@ niri checkout stays clean. `tern update` builds niri again when they change.
 Tern is released under the [GNU General Public License v3.0 or later](LICENSE). `tern-comp` is based on
 Smithay's `smallvil` example (MIT). Tern Settings → About lists the projects and crates Tern uses, with
 their licences. The wallpapers in `assets/wallpapers` are by Alastair Ling, under
-[CC BY-SA 4.0](assets/wallpapers/LICENSE).
+[CC BY-SA 4.0](assets/wallpapers/LICENSE). The Allo font in `assets/fonts` is by Josh Puckett, under the
+[SIL Open Font License 1.1](assets/fonts/allo/OFL.txt).

@@ -297,11 +297,13 @@ pub enum BarItem {
     Drives,
     /// Show or hide the on-screen keyboard.
     Keyboard,
+    /// Your phone through KDE Connect, once one is paired.
+    KdeConnect,
 }
 
 impl BarItem {
     /// The default order.
-    pub const ALL: [BarItem; 15] = [
+    pub const ALL: [BarItem; 16] = [
         BarItem::Workspaces,
         BarItem::Search,
         BarItem::Tray,
@@ -311,6 +313,7 @@ impl BarItem {
         BarItem::Keyboard,
         BarItem::Network,
         BarItem::Bluetooth,
+        BarItem::KdeConnect,
         BarItem::Weather,
         BarItem::Volume,
         BarItem::Battery,
@@ -336,6 +339,7 @@ impl BarItem {
             BarItem::Notifications => "Notifications",
             BarItem::Drives => "Drives",
             BarItem::Keyboard => "Keyboard",
+            BarItem::KdeConnect => "KDE Connect",
         }
     }
 
@@ -350,6 +354,7 @@ impl BarItem {
             BarItem::Clipboard => "What you've copied; click one to copy it again (Super+V)",
             BarItem::Notifications => "A bell, or a moon with do not disturb on; click for your notifications",
             BarItem::Drives => "USB drives and SD cards, while one is plugged in; click to open or remove one",
+            BarItem::KdeConnect => "Your phone, once KDE Connect is on with a device paired (set it up on the KDE Connect page)",
             BarItem::Keyboard => "The on-screen keyboard, for a touchscreen: tap to show or hide it",
             _ => "",
         }
@@ -362,6 +367,7 @@ impl BarItem {
             BarItem::Search => Some("\"Search apps, windows, files\""),
             BarItem::Network => Some("Network name"),
             BarItem::Bluetooth => Some("Connected device"),
+            BarItem::KdeConnect => Some("Its battery level"),
             BarItem::Weather => Some("Temperature"),
             BarItem::Volume => Some("Volume level"),
             BarItem::Battery => Some("Charge percentage"),
@@ -384,13 +390,14 @@ pub enum PanelSetting {
     Screenshot,
     Clipboard,
     Wallpaper,
+    KdeConnect,
     Volume,
     Brightness,
 }
 
 impl PanelSetting {
     /// In the card's order.
-    pub const ALL: [PanelSetting; 9] = [
+    pub const ALL: [PanelSetting; 10] = [
         PanelSetting::Wifi,
         PanelSetting::Bluetooth,
         PanelSetting::NightLight,
@@ -398,6 +405,7 @@ impl PanelSetting {
         PanelSetting::Screenshot,
         PanelSetting::Clipboard,
         PanelSetting::Wallpaper,
+        PanelSetting::KdeConnect,
         PanelSetting::Volume,
         PanelSetting::Brightness,
     ];
@@ -411,6 +419,7 @@ impl PanelSetting {
             PanelSetting::Screenshot => "Screenshot",
             PanelSetting::Clipboard => "Clipboard",
             PanelSetting::Wallpaper => "Wallpaper",
+            PanelSetting::KdeConnect => "KDE Connect",
             PanelSetting::Volume => "Volume",
             PanelSetting::Brightness => "Brightness",
         }
@@ -426,6 +435,7 @@ impl PanelSetting {
             PanelSetting::Screenshot => "Take a screenshot or recording, and see recent ones",
             PanelSetting::Clipboard => "What you've copied lately",
             PanelSetting::Wallpaper => "Click for the next picture in your wallpaper's folder",
+            PanelSetting::KdeConnect => "Your phone: ring it, send files and more (once KDE Connect is on with a device paired)",
             PanelSetting::Volume => "The volume slider",
             PanelSetting::Brightness => "The screen brightness slider",
         }
@@ -473,7 +483,7 @@ impl PanelCard {
             PanelCard::Wallpaper => "The pictures in your wallpaper's folder, six at a time: click one to use it",
             PanelCard::Weather => "Beside the clock at the top; click it for the week or the next hours (set the place on the Time & weather page)",
             PanelCard::Battery => "Charge, time left and the power mode (on laptops)",
-            PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, wallpaper, volume and brightness: the cog chooses which",
+            PanelCard::Settings => "Wi-Fi, Bluetooth, night light, light or dark, screenshots, clipboard, wallpaper, KDE Connect, volume and brightness: the cog chooses which",
             PanelCard::System => "CPU, memory, GPU and network over the last five minutes",
         }
     }
@@ -966,6 +976,7 @@ impl Config {
                 // missing items go at the end, except Bluetooth (added later), which goes after Wi-Fi
                 let at = match item {
                     BarItem::Bluetooth => out.iter().position(|o| o.item == BarItem::Network).map_or(out.len(), |i| i + 1),
+                    BarItem::KdeConnect => out.iter().position(|o| o.item == BarItem::Bluetooth).map_or(out.len(), |i| i + 1),
                     BarItem::Weather => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
                     BarItem::Notifications => out.iter().position(|o| o.item == BarItem::Clock).unwrap_or(out.len()),
                     // added later: just before the status icons
@@ -1043,8 +1054,8 @@ mod tests {
         // Weather and notifications (newer than a saved order) go just before the clock, the
         // weather hidden until turned on
         assert_eq!(order[..4], [BarItem::Weather, BarItem::Notifications, BarItem::Clock, BarItem::Search]);
-        assert_eq!(order.len(), 15);
-        assert_eq!(order[14], BarItem::Power);
+        assert_eq!(order.len(), 16);
+        assert_eq!(order[15], BarItem::Power);
         // the tray, screenshots, clipboard, drives and keyboard (newer too) go just after the
         // search, before the status icons
         assert_eq!(order[4..9], [BarItem::Tray, BarItem::Screenshot, BarItem::Clipboard, BarItem::Drives, BarItem::Keyboard]);
@@ -1052,7 +1063,8 @@ mod tests {
         // Bluetooth, newer than a saved order, goes after Wi-Fi as an icon
         let saved: Config = toml::from_str("[[bar_items]]\nitem = \"clock\"\n[[bar_items]]\nitem = \"network\"\n[[bar_items]]\nitem = \"power\"\n").unwrap();
         let order: Vec<BarItem> = saved.items().iter().map(|i| i.item).collect();
-        assert_eq!(order[..6], [BarItem::Weather, BarItem::Notifications, BarItem::Clock, BarItem::Network, BarItem::Bluetooth, BarItem::Power]);
+        // and KDE Connect after that
+        assert_eq!(order[..7], [BarItem::Weather, BarItem::Notifications, BarItem::Clock, BarItem::Network, BarItem::Bluetooth, BarItem::KdeConnect, BarItem::Power]);
         assert!(saved.item(BarItem::Bluetooth).show && !saved.item(BarItem::Bluetooth).text);
         assert!(!new.item(BarItem::Clock).text && new.item(BarItem::Clock).show);
         assert!(!toml::to_string(&new).unwrap().contains("show_volume"));

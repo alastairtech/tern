@@ -55,6 +55,8 @@ pub struct Data {
     /// The default printer (or the first) and its state, and jobs waiting.
     pub printer: Option<(String, String)>,
     pub print_jobs: usize,
+    /// A paired KDE Connect device: its name, how it is, and whether it's connected.
+    pub phone: Option<(String, String, bool)>,
     /// Your language's name, and today's date in your formats.
     pub language: String,
     pub region_date: String,
@@ -195,6 +197,7 @@ impl canvas::Program<Message> for Hero {
             Page::Gestures => gestures(&mut p, d),
             Page::Power => power(&mut p, d),
             Page::Printers => printers(&mut p, d),
+            Page::KdeConnect => phones(&mut p, d),
             Page::Network => network(&mut p, d),
             Page::Theme => theme(&mut p, d),
             Page::Wallpaper => wallpaper(&mut p),
@@ -439,6 +442,35 @@ fn printers(p: &mut Pen, d: &Data) {
         n => format!("{n} jobs"),
     };
     p.label("QUEUE", q, 660.0, 40.0, Alignment::End);
+}
+
+/// This computer and a phone, joined when it's connected.
+fn phones(p: &mut Pen, d: &Data) {
+    let on = d.phone.as_ref().is_some_and(|x| x.2);
+    // the computer
+    p.rect(230.0, 34.0, 130.0, 80.0, 6.0, Some(ui::surface()), Some((ui::line(), 1.5)));
+    p.rect(238.0, 42.0, 114.0, 6.0, 3.0, Some(ui::surface2()), None);
+    p.line(pt(295.0, 114.0), pt(295.0, 126.0), ui::line(), 3.0);
+    p.line(pt(268.0, 127.0), pt(322.0, 127.0), ui::line(), 3.0);
+    // the phone
+    p.rect(438.0, 40.0, 48.0, 88.0, 8.0, Some(ui::surface()), Some((if on { p.accent } else { ui::line() }, 1.5)));
+    p.line(pt(455.0, 120.0), pt(469.0, 120.0), ui::dim(), 2.0);
+    if on {
+        p.line(pt(368.0, 80.0), pt(430.0, 80.0), p.accent, 2.0);
+        for x in [368.0, 399.0, 430.0] {
+            p.circle(x, 80.0, 3.5, Some(p.accent), None);
+        }
+    } else {
+        p.dash(pt(368.0, 80.0), pt(430.0, 80.0), ui::line());
+    }
+    p.label("THIS COMPUTER", if on { "Linked" } else { "Not linked" }, 40.0, 66.0, Alignment::Start);
+    match &d.phone {
+        Some((name, status, _)) => {
+            p.label("DEVICE", short(name, 24), 660.0, 46.0, Alignment::End);
+            p.label("STATE", short(status, 30), 660.0, 96.0, Alignment::End);
+        }
+        None => p.label("DEVICE", "None yet", 660.0, 66.0, Alignment::End),
+    }
 }
 
 /// The accent, the two fonts, the icon set and the cursor.

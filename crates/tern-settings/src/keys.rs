@@ -239,7 +239,8 @@ pub fn binds_kdl(o: &Overrides) -> String {
 }
 
 /// The volume keys as the Sound page sets them: the step, how loud they go, and a click from
-/// the sound theme after each press.
+/// the sound theme after each press. Either key also unmutes, once the volume has changed (so
+/// nothing plays at the old one).
 fn with_volume(binds: &str, cfg: &crate::config::Config) -> String {
     let step = cfg.volume_step.clamp(1, 10);
     let limit = format!("{:.2}", cfg.volume_max.clamp(100, 150) as f32 / 100.0);
@@ -251,11 +252,12 @@ fn with_volume(binds: &str, cfg: &crate::config::Config) -> String {
         let dir = if line.contains("%+\"") { Some('+') } else if line.contains("%-\"") { Some('-') } else { None };
         match (action, dir, line.rfind('}')) {
             (Some(at), Some(dir), Some(end)) if end > at => {
-                let wpctl = format!("wpctl set-volume -l {limit} @DEFAULT_AUDIO_SINK@ {step}%{dir}");
-                let new = match &click {
-                    Some(f) => format!("{{ spawn-sh {}; }}", niri::quote(&format!("{wpctl} && pw-play {}", sh_quote(f)))),
-                    None => format!("{{ spawn {}; }}", wpctl.split(' ').map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ")),
+                let wpctl = format!("wpctl set-volume -l {limit} @DEFAULT_AUDIO_SINK@ {step}%{dir} && wpctl set-mute @DEFAULT_AUDIO_SINK@ 0");
+                let sh = match &click {
+                    Some(f) => format!("{wpctl} && pw-play {}", sh_quote(f)),
+                    None => wpctl,
                 };
+                let new = format!("{{ spawn-sh {}; }}", niri::quote(&sh));
                 out += &line[..at];
                 out += &new;
                 out += &line[end + 1..];
@@ -792,8 +794,8 @@ mod tests {
         let cfg = crate::config::Config { volume_max: 100, volume_step: 5, volume_feedback: false, ..Default::default() };
         let out = with_volume(src, &cfg);
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines[1], "    XF86AudioRaiseVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.00\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }");
-        assert_eq!(lines[2], "    XF86AudioLowerVolume allow-when-locked=true { spawn \"wpctl\" \"set-volume\" \"-l\" \"1.00\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }");
+        assert_eq!(lines[1], "    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh \"wpctl set-volume -l 1.00 @DEFAULT_AUDIO_SINK@ 5%+ && wpctl set-mute @DEFAULT_AUDIO_SINK@ 0\"; }");
+        assert_eq!(lines[2], "    XF86AudioLowerVolume allow-when-locked=true { spawn-sh \"wpctl set-volume -l 1.00 @DEFAULT_AUDIO_SINK@ 5%- && wpctl set-mute @DEFAULT_AUDIO_SINK@ 0\"; }");
         // turned off lines and the player's volume stay as they were
         assert!(lines[3].contains("3%+") && lines[4].contains("playerctl"));
         // still parses as the same keys

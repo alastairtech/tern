@@ -46,6 +46,8 @@ pub struct Glyphs {
     pub terminal: &'static [u8],
     /// Removable drives (bar item and its menu).
     pub drive: &'static [u8],
+    /// KDE Connect's devices (bar item, its menu and the side panel's tile).
+    pub phone: &'static [u8],
     /// Light, dim or dark (the side panel's Mode tile).
     pub contrast: &'static [u8],
 }
@@ -92,6 +94,7 @@ macro_rules! glyphs {
             overview: include_bytes!(concat!("../icons/", $dir, "/overview.svg")),
             terminal: include_bytes!(concat!("../icons/", $dir, "/terminal.svg")),
             drive: include_bytes!(concat!("../icons/", $dir, "/drive.svg")),
+            phone: include_bytes!(concat!("../icons/", $dir, "/phone.svg")),
             contrast: include_bytes!(concat!("../icons/", $dir, "/contrast.svg")),
         }
     };

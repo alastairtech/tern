@@ -4,6 +4,12 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.9 · 25 December 2026
+
+- **Your phone, with KDE Connect.** A new KDE Connect page in Settings sets it up, pairs your phone and other computers, and lets you choose what each may do. Once one is paired, it shows on UniBar with its battery and as a tile in the overview's side panel, where you can ring it, send files or the clipboard, browse its files and open its messages. <!-- see: settings kdeconnect -->
+- **A new font, Allo.** The Allo font now comes with Tern, from thin to black. Pick it in Settings → Theme, or use it in any other app. <!-- see: settings theme -->
+- **Volume keys unmute.** Pressing volume up or down while the sound is muted now turns the sound back on.
+
 ## v0.1.8 · 22 December 2026
 
 - **Your own background for the side panel.** In Settings → Overview, draw the overview's side panel on a colour of your own or a picture instead of the theme's colour. Side panel opacity sets how see-through it is, and the new "Fade from the left" fades it in from clear at its left edge. The clock and weather get a card of their own over it, so they stay easy to read. <!-- see: settings overview -->
