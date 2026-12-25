@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.10 · 25 December 2026
+
+- **Fixed: browsing your phone's files after its connection drops.** If your phone went out of reach while an app still had one of its files open, Browse files could keep failing with an sshfs error. Tern now clears the old connection and tries again by itself. <!-- see: settings kdeconnect -->
+
 ## v0.1.9 · 25 December 2026
 
 - **Your phone, with KDE Connect.** A new KDE Connect page in Settings sets it up, pairs your phone and other computers, and lets you choose what each may do. Once one is paired, it shows on UniBar with its battery and as a tile in the overview's side panel, where you can ring it, send files or the clipboard, browse its files and open its messages. <!-- see: settings kdeconnect -->

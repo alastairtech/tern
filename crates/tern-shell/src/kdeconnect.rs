@@ -350,7 +350,15 @@ pub async fn run(cmd: Cmd) -> Result<String, String> {
         }
         Cmd::Browse(id) => {
             let (path, iface) = (format!("{}/sftp", device_path(&id)), format!("{DEVICE}.sftp"));
-            let ok: bool = call(&conn, &path, &iface, "mountAndWait", &(), 30).await?.body().deserialize().unwrap_or(false);
+            let mount = async || Ok::<bool, String>(call(&conn, &path, &iface, "mountAndWait", &(), 30).await?.body().deserialize().unwrap_or(false));
+            let mut ok = mount().await?;
+            if !ok {
+                // a connection that dropped can leave its mount in the way of a new one
+                let at: Option<String> = call(&conn, &path, &iface, "mountPoint", &(), 5).await.ok().and_then(|m| m.body().deserialize().ok());
+                if let Some(at) = at && clear_dead_mount(&at).await {
+                    ok = mount().await?;
+                }
+            }
             if !ok {
                 let why: String = call(&conn, &path, &iface, "getMountError", &(), 5).await.ok().and_then(|m| m.body().deserialize().ok()).unwrap_or_default();
                 return Err(if why.is_empty() { "Couldn't open its files".into() } else { why });
@@ -366,6 +374,17 @@ pub async fn run(cmd: Cmd) -> Result<String, String> {
             Ok(String::new())
         }
     }
+}
+
+/// Detach the mount at `at` if the sshfs behind it is gone; true when it did. KDE Connect can't
+/// clear it while an app still has one of its files open, so this detaches it lazily (`-z`). A
+/// mount that works, or is only slow to answer, is left alone.
+async fn clear_dead_mount(at: &str) -> bool {
+    let stat = tokio::time::timeout(Duration::from_secs(3), tokio::fs::metadata(at)).await;
+    if !matches!(stat, Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotConnected) {
+        return false;
+    }
+    tokio::process::Command::new("fusermount3").args(["-uz", "--", at]).status().await.is_ok_and(|s| s.success())
 }
 
 /// Browsing a device's files goes through sshfs, which is a package of its own.
@@ -431,6 +450,13 @@ mod tests {
         assert!(s.working() && s.connected().is_none());
         s.running = false;
         assert!(!s.working());
+    }
+
+    #[test]
+    fn only_dead_mounts_are_cleared() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(!rt.block_on(clear_dead_mount(std::env::temp_dir().to_str().unwrap())));
+        assert!(!rt.block_on(clear_dead_mount("/nonexistent/tern")));
     }
 
     #[test]
