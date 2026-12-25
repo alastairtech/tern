@@ -20,15 +20,133 @@ pub enum Group {
 impl Group {
     pub fn label(self) -> &'static str {
         match self {
-            Group::Run => "RUN",
-            Group::Calc => "CALCULATOR",
-            Group::Apps => "APPS",
-            Group::Windows => "RUNNING",
-            Group::Actions => "ACTIONS",
-            Group::Settings => "SETTINGS",
-            Group::RecentFiles => "RECENT FILES",
-            Group::Files => "FILES",
+            Group::Run => "Run",
+            Group::Calc => "Calculator",
+            Group::Apps => "Apps",
+            Group::Windows => "Open now",
+            Group::Actions => "Actions",
+            Group::Settings => "Settings",
+            Group::RecentFiles => "Recent files",
+            Group::Files => "Files",
         }
+    }
+}
+
+/// An outline icon from its path, for the shell to colour.
+macro_rules! outline {
+    ($d:literal) => {
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
+            $d,
+            r##""/></svg>"##
+        )
+        .as_bytes()
+    };
+}
+
+/// Every category at once.
+pub const ALL_ICON: &[u8] = outline!("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z");
+
+/// The kinds of software the search can list, from the main categories in apps' desktop entries
+/// (freedesktop's menu specification). An app can be in several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Internet,
+    Office,
+    Media,
+    Graphics,
+    Games,
+    Code,
+    System,
+    /// Also the apps that name none of the others.
+    Utilities,
+}
+
+impl Category {
+    /// In the order they're shown.
+    pub const ALL: [Category; 8] = [
+        Category::Internet,
+        Category::Office,
+        Category::Media,
+        Category::Graphics,
+        Category::Games,
+        Category::Code,
+        Category::System,
+        Category::Utilities,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::Internet => "Internet",
+            Category::Office => "Office",
+            Category::Media => "Media",
+            Category::Graphics => "Graphics",
+            Category::Games => "Games",
+            Category::Code => "Code",
+            Category::System => "System",
+            Category::Utilities => "Utilities",
+        }
+    }
+
+    /// Its icon, in outline, drawn for Tern.
+    pub fn icon(self) -> &'static [u8] {
+        match self {
+            Category::Internet => outline!("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c4 4 4 14 0 18M12 3c-4 4-4 14 0 18"),
+            Category::Office => outline!("M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"),
+            Category::Media => outline!("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM10 8.5v7l6-3.5z"),
+            Category::Graphics => outline!("M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"),
+            Category::Games => outline!("M7 7h10a4 4 0 0 1 4 4v3a3 3 0 0 1-5.6 1.5L14.5 14h-5l-.9 1.5A3 3 0 0 1 3 14v-3a4 4 0 0 1 4-4zM8 9.500v3M6.500 11h3M16 11h.01"),
+            Category::Code => outline!("M8 7l-5 5 5 5M16 7l5 5-5 5M14 5l-4 14"),
+            Category::System => outline!("M6 6h12v12H6zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"),
+            Category::Utilities => outline!("M4 7h8M16 7h4M4 17h4M12 17h8M14 5v4M10 15v4"),
+        }
+    }
+
+    /// The desktop entry categories it covers.
+    fn names(self) -> &'static [&'static str] {
+        match self {
+            Category::Internet => &["Network"],
+            Category::Office => &["Office"],
+            Category::Media => &["AudioVideo", "Audio", "Video"],
+            Category::Graphics => &["Graphics"],
+            Category::Games => &["Game"],
+            Category::Code => &["Development"],
+            Category::System => &["System", "Settings"],
+            Category::Utilities => &["Utility", "Education", "Science"],
+        }
+    }
+
+    /// Those an app belongs to, from its desktop entry's categories: always at least one.
+    fn of(names: &[&str]) -> Vec<Category> {
+        let mut v: Vec<Category> = Category::ALL.into_iter().filter(|c| c.names().iter().any(|n| names.contains(n))).collect();
+        if v.is_empty() {
+            v.push(Category::Utilities);
+        }
+        v
+    }
+}
+
+/// The categories with apps in them, in order.
+pub fn categories(apps: &[App]) -> Vec<Category> {
+    Category::ALL.into_iter().filter(|c| apps.iter().any(|a| a.categories.contains(c))).collect()
+}
+
+/// Every app in a category, by name (the order `load_apps` leaves them in).
+pub fn in_category(apps: &[App], cat: Category) -> Vec<Item> {
+    apps.iter().filter(|a| a.categories.contains(&cat)).map(|a| app_item(a, 0)).collect()
+}
+
+fn app_item(a: &App, score: i32) -> Item {
+    Item {
+        group: Group::Apps,
+        name: a.name.clone(),
+        sub: a.generic.clone(),
+        icon: a.icon.clone(),
+        glyph: "◆",
+        action: Action::Launch { cmd: a.cmd.clone(), terminal: a.terminal },
+        focused: false,
+        app_id: Some(a.id.clone()),
+        score,
     }
 }
 
@@ -53,7 +171,7 @@ pub struct Item {
     pub action: Action,
     /// The window you were in when the search opened (marked when several are open).
     pub focused: bool,
-    /// For a running app's window, the installed app's desktop id (it can be pinned).
+    /// The installed app's desktop id, for an app or a running app's window (it can be pinned).
     pub app_id: Option<String>,
     score: i32,
 }
@@ -68,6 +186,7 @@ pub struct App {
     pub cmd: String,
     pub terminal: bool,
     pub icon: Option<PathBuf>,
+    pub categories: Vec<Category>,
 }
 
 /// Index installed applications. Blocking; run off the UI thread.
@@ -88,6 +207,7 @@ pub fn load_apps() -> Arc<Vec<App>> {
                 wm_class: e.startup_wm_class().unwrap_or_default().to_string(),
                 cmd: strip_field_codes(e.exec().unwrap_or_default()),
                 terminal: e.terminal(),
+                categories: Category::of(&e.categories().unwrap_or_default()),
                 icon,
                 name,
             })
@@ -305,6 +425,8 @@ pub struct Sources<'a> {
     pub run_prefix: char,
     /// Look through Tern Settings' pages and settings too.
     pub settings: bool,
+    /// List the last few files used in the empty search.
+    pub recent_files: bool,
 }
 
 pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
@@ -362,8 +484,10 @@ pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
             .map(|(i, w)| window_item(w, if Some(w.id) == src.skip_window { -1000 } else { -(i as i32) }))
             .collect();
         push(&mut out, wins, src.running_limit.max(1), i32::MIN);
-        let rec = src.recent.iter().take(4).enumerate().map(|(i, p)| file_item(p, Group::RecentFiles, -(i as i32), &home)).collect();
+        let rec = src.recent.iter().take(if src.recent_files { 4 } else { 0 }).enumerate().map(|(i, p)| file_item(p, Group::RecentFiles, -(i as i32), &home)).collect();
         push(&mut out, rec, 4, i32::MIN);
+        // then every app, to browse
+        out.extend(src.apps.iter().map(|a| app_item(a, 0)));
         return out;
     }
 
@@ -384,20 +508,7 @@ pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
     let apps = src
         .apps
         .iter()
-        .filter_map(|a| {
-            let s = best(&[&a.name, &a.generic, &a.keywords, &a.id], &q)?;
-            Some(Item {
-                group: Group::Apps,
-                name: a.name.clone(),
-                sub: a.generic.clone(),
-                icon: a.icon.clone(),
-                glyph: "◆",
-                action: Action::Launch { cmd: a.cmd.clone(), terminal: a.terminal },
-                focused: false,
-                app_id: None,
-                score: s,
-            })
-        })
+        .filter_map(|a| best(&[&a.name, &a.generic, &a.keywords, &a.id], &q).map(|s| app_item(a, s)))
         .collect();
     push(&mut out, apps, 6, 0);
 
@@ -459,4 +570,35 @@ pub fn query(raw: &str, src: &Sources) -> Vec<Item> {
     }
     push(&mut out, files, 6, i32::MIN);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(name: &str, cats: &[&str]) -> App {
+        App {
+            id: name.into(),
+            name: name.into(),
+            generic: String::new(),
+            keywords: String::new(),
+            wm_class: String::new(),
+            cmd: name.into(),
+            terminal: false,
+            icon: None,
+            categories: Category::of(cats),
+        }
+    }
+
+    #[test]
+    fn apps_by_category() {
+        let apps = [app("Browser", &["GTK", "Network", "WebBrowser"]), app("Player", &["Audio", "Video", "Utility"]), app("Odd", &["GNOME"])];
+        // only those with apps in them, and an app in several shows in each
+        assert_eq!(categories(&apps), [Category::Internet, Category::Media, Category::Utilities]);
+        let names = |c| in_category(&apps, c).into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(Category::Media), ["Player"]);
+        // one that names no known category is a utility
+        assert_eq!(names(Category::Utilities), ["Player", "Odd"]);
+        assert!(names(Category::Games).is_empty());
+    }
 }

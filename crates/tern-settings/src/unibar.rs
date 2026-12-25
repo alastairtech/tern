@@ -4,7 +4,7 @@
 use iced::widget::{Space, button, column, container, mouse_area, row, svg, text, text_input};
 use iced::{Alignment, Border, Color, Length};
 
-use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, Mode, SearchMonitors, SearchPosition, WeekStart};
+use crate::config::{self, Accent, BarItem, BarMonitors, BarPosition, BarWidth, IconSet, Mode, SearchMonitors, SearchPosition, SearchStyle, WeekStart};
 use crate::ui::{self, El};
 use crate::{Message, icons};
 
@@ -20,6 +20,7 @@ pub enum Msg {
     Icons(IconSet),
     SearchBox(bool),
     SearchPosition(SearchPosition),
+    SearchStyle(SearchStyle),
     SearchMonitors(SearchMonitors),
     BarPosition(BarPosition),
     BarWidth(BarWidth),
@@ -43,6 +44,7 @@ pub enum Msg {
     WeekNumbers(bool),
     SearchFiles(bool),
     SearchSettings(bool),
+    SearchCategories(bool),
     RunningLimit(f32),
     RunPrefix(String),
     Reset,
@@ -122,6 +124,7 @@ impl UniBar {
             }
             Msg::SearchBox(b) => c.search_box = b,
             Msg::SearchPosition(p) => c.search_position = p,
+            Msg::SearchStyle(s) => c.search_style = s,
             Msg::SearchMonitors(v) => c.search_monitors = v,
             Msg::BarPosition(p) => c.bar_position = p,
             Msg::BarWidth(w) => c.bar_width = w,
@@ -150,6 +153,7 @@ impl UniBar {
             Msg::WeekNumbers(b) => c.week_numbers = b,
             Msg::SearchFiles(b) => c.search_files = b,
             Msg::SearchSettings(b) => c.search_settings = b,
+            Msg::SearchCategories(b) => c.search_categories = b,
             Msg::RunningLimit(v) => c.running_limit = v.round() as u32,
             // keep the newest non-space character typed; an emptied field keeps the old one
             Msg::RunPrefix(t) => {
@@ -545,20 +549,29 @@ impl UniBar {
         }
 
         let search = ui::card(column![
-            ui::choice(
-                "Position",
-                "Where the search and its list of apps open: over the bar, or in the middle of the screen",
-                vec![
-                    ("With the bar", c.search_position == SearchPosition::Bar, m(Msg::SearchPosition(SearchPosition::Bar))),
-                    ("Middle", c.search_position == SearchPosition::Middle, m(Msg::SearchPosition(SearchPosition::Middle))),
-                ]
-            ),
+            search_styles(c.search_style),
+            ui::divider(),
+            if c.search_style.placed() {
+                ui::choice(
+                    "Position",
+                    "Where the search and its list of apps open: over the bar, or in the middle of the screen",
+                    vec![
+                        ("With the bar", c.search_position == SearchPosition::Bar, m(Msg::SearchPosition(SearchPosition::Bar))),
+                        ("Middle", c.search_position == SearchPosition::Middle, m(Msg::SearchPosition(SearchPosition::Middle))),
+                    ],
+                )
+            } else {
+                let place = if c.search_style == SearchStyle::Shelf { "The shelf always slides out of the bar" } else { "Headline always fills the screen" };
+                ui::row_with("Position", place, iced::widget::Space::new())
+            },
             ui::divider(),
             self.search_monitors_choice(),
             ui::divider(),
             ui::toggle_row("Rounded box", "An accent-bordered box instead of a flat strip", c.search_box, |b| m(Msg::SearchBox(b))),
             ui::divider(),
             slider("Open animation", c.search_anim_ms, 0.0..=600.0, " ms", Msg::SearchAnim),
+            ui::divider(),
+            ui::toggle_row("Software categories", "A row of categories at the top of the search, like Internet or Games: click one to list its apps", c.search_categories, |b| m(Msg::SearchCategories(b))),
             ui::divider(),
             ui::toggle_row("Search files", "Look through file names in your home folder (3+ letters)", c.search_files, |b| m(Msg::SearchFiles(b))),
             ui::divider(),
@@ -659,4 +672,45 @@ impl UniBar {
         .into();
         (page, theme)
     }
+}
+
+/// The search's styles, each a small drawing of how it's laid out.
+fn search_styles(chosen: SearchStyle) -> El {
+    // the field, the categories (the chosen one in the accent colour), then rows or tiles
+    let rows = |x: u32, y: u32, w: u32, n: u32, gap: u32| (0..n).map(|i| format!(r#"<rect class="r" x="{x}" y="{}" width="{w}" height="5" rx="2.5"/>"#, y + i * gap)).collect::<String>();
+    let tiles = |x: u32, y: u32, cols: u32, lines: u32, gap: u32| {
+        (0..cols * lines).map(|i| format!(r#"<rect class="r" x="{}" y="{}" width="9" height="9" rx="3"/>"#, x + i % cols * gap, y + i / cols * 15)).collect::<String>()
+    };
+    let words = |x: u32, y: u32, n: u32| (0..n).map(|i| format!(r#"<rect class="{}" x="{}" y="{y}" width="10" height="3" rx="1.5"/>"#, if i == 0 { "a" } else { "r" }, x + i * 14)).collect::<String>();
+    let side = |x: u32, y: u32, n: u32| (0..n).map(|i| format!(r#"<rect class="{}" x="{x}" y="{}" width="18" height="4" rx="2"/>"#, if i == 0 { "a" } else { "r" }, y + i * 8)).collect::<String>();
+    let all = [
+        (SearchStyle::Slab, "Slab", "Tabs over a list", format!(r#"<rect class="p" x="24" y="10" width="72" height="56" rx="6"/><rect class="r" x="30" y="16" width="34" height="4" rx="2"/>{}{}"#, words(30, 26, 4), rows(30, 35, 60, 3, 9))),
+        (SearchStyle::Grid, "Grid", "Large icons", format!(r#"<rect class="p" x="18" y="8" width="84" height="60" rx="8"/><rect class="r" x="24" y="13" width="72" height="6" rx="3"/>{}{}"#, words(25, 24, 5), tiles(27, 33, 4, 2, 19))),
+        (SearchStyle::Rail, "Rail", "Categories beside", format!(r#"<rect class="p" x="16" y="10" width="88" height="56" rx="6"/>{}<rect class="r" x="48" y="16" width="30" height="4" rx="2"/>{}"#, side(22, 17, 5), rows(48, 27, 50, 4, 9))),
+        (SearchStyle::Shelf, "Shelf", "Out of the bar", format!(r#"<path class="p" d="M0 0h120v44a8 8 0 0 1-8 8H8a8 8 0 0 1-8-8z"/><rect class="r" x="8" y="5" width="40" height="4" rx="2"/>{}{}{}"#, side(8, 17, 4), tiles(38, 17, 3, 2, 16), rows(90, 17, 22, 3, 9))),
+        (SearchStyle::Headline, "Headline", "The whole screen", format!(r#"<rect class="p" x="0" y="0" width="120" height="76"/><rect class="r" x="16" y="11" width="50" height="10" rx="3"/>{}{}"#, words(16, 28, 5), [38, 50, 62].iter().zip([60, 44, 52]).map(|(y, w)| format!(r#"<rect class="r" x="16" y="{y}" width="{w}" height="7" rx="2"/>"#)).collect::<String>())),
+    ];
+    let hex = |c: Color| format!("#{:02x}{:02x}{:02x}", (c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8);
+    let cards = all.into_iter().map(|(style, name, about, drawing)| {
+        let on = style == chosen;
+        let drawing = drawing
+            .replace(r#"class="p""#, &format!(r#"fill="{}""#, hex(ui::panel())))
+            .replace(r#"class="r""#, &format!(r#"fill="{}""#, hex(ui::line())))
+            .replace(r#"class="a""#, &format!(r#"fill="{}""#, hex(ui::accent())));
+        let art = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 76">{drawing}</svg>"#);
+        let picture = container(iced::widget::svg(iced::widget::svg::Handle::from_memory(art.into_bytes())).width(110).height(70))
+            .clip(true)
+            .style(|_| container::Style { background: Some(ui::surface2().into()), border: Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() });
+        let words = column![text(name).color(if on { ui::accent() } else { ui::text_colour() }), text(about).size(ui::SIZE - 2.0).color(ui::dim())].spacing(1);
+        button(column![picture, words].spacing(7).width(110))
+            .padding(7)
+            .on_press(m(Msg::SearchStyle(style)))
+            .style(move |_, st| button::Style {
+                background: matches!(st, button::Status::Hovered).then(|| ui::surface2().into()),
+                border: Border { color: if on { ui::accent() } else { Color::TRANSPARENT }, width: 1.5, radius: 11.0.into() },
+                ..Default::default()
+            })
+            .into()
+    });
+    column![ui::row_with("Style", "How the search looks", iced::widget::Space::new()), row(cards).spacing(4).wrap().vertical_spacing(6)].spacing(4).padding(iced::Padding { bottom: 10.0, ..iced::Padding::ZERO }).into()
 }

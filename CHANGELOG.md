@@ -4,6 +4,12 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.11 · 26 December 2026
+
+- **A new look for the search, in five styles.** Pick one in Settings → UniBar: Slab, a tidy list under tabs; Grid, with large icons; Rail, with categories down the side; Shelf, which slides out of the bar; or Headline, which fills the screen in big type. The search now lists all your apps when it opens, and you can right-click any app to pin it. <!-- see: settings unibar -->
+- **Browse your apps by category.** Click Internet, Games, Office and so on in the search to see just those apps. If you'd rather not have them, turn off "Software categories" in Settings → UniBar. <!-- see: shell search open -->
+- **Get more software from the search.** A new shopping bag button opens Bazaar, the app store, when it's installed. <!-- see: shell search open -->
+
 ## v0.1.10 · 25 December 2026
 
 - **Fixed: browsing your phone's files after its connection drops.** If your phone went out of reach while an app still had one of its files open, Browse files could keep failing with an sshfs error. Tern now clears the old connection and tries again by itself. <!-- see: settings kdeconnect -->

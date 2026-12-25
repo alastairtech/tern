@@ -40,6 +40,8 @@ else. Tern adds the rest of a desktop around it:
   what gets in from the same page.
 - **Search** (`Super+Space`) finds apps, open windows, files and actions, and works out sums as you type
   (`2^10`, `200 * 15%`, `sqrt(2)`): Enter copies the answer. Type `>` then a command to run it.
+  Click a software category, like Internet or Games, to list its apps, or the bag to open Bazaar. It has five
+  looks to pick from in Settings → UniBar: Slab, Grid, Rail, Shelf and Headline.
 - **Tern Settings** (`Super+,`) covers displays, wallpaper, the bar, window borders and gaps, per-app window rules,
   notifications, power and sleep, time and weather, users and fingerprints, privacy, shortcuts and default apps. You
   shouldn't need to edit a config file.

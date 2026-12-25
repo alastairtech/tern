@@ -192,6 +192,34 @@ pub enum SearchPosition {
     Middle,
 }
 
+/// The search's look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchStyle {
+    /// One panel: tabs of categories, a list, and you, your pins and the buttons under it.
+    #[default]
+    Slab,
+    /// Apps as large icons.
+    Grid,
+    /// Categories down the left, results beside them.
+    Rail,
+    /// A full-width shelf out of the bar.
+    Shelf,
+    /// The whole screen, in big type.
+    Headline,
+}
+
+impl SearchStyle {
+    /// Shows apps as tiles, several to a line.
+    pub fn tiles(self) -> bool {
+        matches!(self, SearchStyle::Grid | SearchStyle::Shelf)
+    }
+    /// Opens where `SearchPosition` says; the others have a place of their own.
+    pub fn placed(self) -> bool {
+        !matches!(self, SearchStyle::Shelf | SearchStyle::Headline)
+    }
+}
+
 /// Which monitors the search opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -600,6 +628,7 @@ pub struct Config {
     pub search_anim_ms: u32,
     /// Where the search opens.
     pub search_position: SearchPosition,
+    pub search_style: SearchStyle,
     /// Which monitors the search opens on.
     pub search_monitors: SearchMonitors,
     /// The bar's items in order, with whether each is shown and has its text.
@@ -622,6 +651,8 @@ pub struct Config {
     pub search_files: bool,
     /// The search finds Tern Settings' pages and settings too.
     pub search_settings: bool,
+    /// A row of software categories at the top of the search, each listing its apps.
+    pub search_categories: bool,
     pub running_limit: u32,
     /// Typing this character first in the search runs the rest as a shell command.
     pub run_prefix: String,
@@ -784,6 +815,7 @@ impl Default for Config {
             search_box: true,
             search_anim_ms: 220,
             search_position: SearchPosition::Bar,
+            search_style: SearchStyle::Slab,
             search_monitors: SearchMonitors::Active,
             bar_items: Vec::new(),
             show_workspaces: true,
@@ -796,6 +828,7 @@ impl Default for Config {
             week_numbers: false,
             search_files: true,
             search_settings: true,
+            search_categories: true,
             running_limit: 8,
             run_prefix: ">".into(),
             switcher_sticky: true,

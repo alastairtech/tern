@@ -42,6 +42,7 @@ mod phone;
 mod panel_bg;
 mod calc;
 mod search;
+mod search_ui;
 mod status;
 mod sysmon;
 mod toplevels;
@@ -188,6 +189,8 @@ fn text<'a>(fragment: impl iced::widget::text::IntoFragment<'a>) -> iced::widget
 /// Width of the search box when it starts growing out of the bar's search hint.
 const START_W: f32 = 260.0;
 const INPUT_ID: &str = "tern-search-input";
+/// The search's list of results.
+const SEARCH_LIST_ID: &str = "search-results";
 const WIFI_PW_ID: &str = "tern-wifi-password";
 const PK_INPUT_ID: &str = "tern-polkit-password";
 /// How many of the latest screenshots are shown.
@@ -494,6 +497,8 @@ struct Shell {
     pin_drag: Option<(usize, bool)>,
     /// The search's power button is showing lock, suspend… in place of the results.
     search_power: bool,
+    /// The software category whose apps the search lists; typing goes back to searching.
+    search_category: Option<search::Category>,
     pin_x: f32,
     pin_press_x: f32,
     /// Now Playing: when the media was read (to move the progress bar on), its cover art (url,
@@ -690,6 +695,11 @@ impl SessionAction {
 /// Gear icon (Material Design "settings" glyph, Apache-2.0).
 
 const GEAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>"##;
+
+/// App store icon (Material Design "local_mall" glyph, Apache-2.0).
+const STORE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M19 6h-2c0-2.76-2.24-5-5-5S7 3.24 7 6H5c-1.1 0-1.99.9-1.99 2L3 20c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-7-3c1.66 0 3 1.34 3 3H9c0-1.66 1.34-3 3-3zm0 10c-2.76 0-5-2.24-5-5h2c0 1.66 1.34 3 3 3s3-1.34 3-3h2c0 2.76-2.24 5-5 5z"/></svg>"##;
+/// Bazaar, the app store that button opens (install.sh installs it).
+const STORE_ID: &str = "io.github.kolunmi.Bazaar";
 
 /// Software update icon (Material Design "system_update_alt" glyph, Apache-2.0).
 const UPDATE_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M12 16.5l4-4h-3v-9h-2v9H8l4 4zm9-13h-6v1.99h6v14.03H3V5.49h6V3.5H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2v-14c0-1.1-.9-2-2-2z"/></svg>"##;
@@ -1485,6 +1495,12 @@ enum Message {
     /// Pin or unpin an app at the top of the search (desktop id).
     TogglePin(String),
     LaunchPin(String),
+    /// A software category in the search: list its apps (`None`: everything).
+    SearchCategory(Option<search::Category>),
+    /// Arrow keys in the search: up or down a line of results (a line can hold several tiles).
+    SearchLine(i32),
+    /// An open window picked beside the results.
+    SearchWindow(u32),
     /// Pinned apps: pressed (start a drag or a click), the pointer moved over them, released,
     /// or the pointer left them.
     PinPress(usize),
@@ -1825,8 +1841,13 @@ impl Shell {
             running_limit: self.config.running_limit as usize,
             run_prefix: self.config.run_prefix(),
             settings: self.config.search_settings,
+            // tiles are for apps: no files among them until you search for one
+            recent_files: !self.config.search_style.tiles(),
         };
-        self.results = search::query(&self.query, &src);
+        self.results = match self.search_category {
+            Some(c) => search::in_category(&self.apps, c),
+            None => search::query(&self.query, &src),
+        };
         self.selected = self.selected.min(self.results.len().saturating_sub(1));
         let q = self.query.trim().to_string();
         if self.config.search_files && q.chars().count() >= 3 && !q.starts_with(self.config.run_prefix()) && q != self.fd.0 {
@@ -2671,6 +2692,7 @@ impl Shell {
             }
             Message::OpenSearch(q) => {
                 self.refresh_me();
+                self.search_category = None;
                 self.query = q;
                 self.selected = 0;
                 self.skip_window = self.windows.iter().find(|w| w.activated).map(|w| w.id);
@@ -2705,6 +2727,7 @@ impl Shell {
             }
             Message::CloseSearch => {
                 self.search_power = false;
+                self.search_category = None;
                 let extra = std::mem::take(&mut self.search_extra).into_iter().map(|id| Task::done(Message::RemoveWindow(id)));
                 if let Some(id) = self.overlay.take() {
                     self.query.clear();
@@ -2741,7 +2764,7 @@ impl Shell {
                 if self.overlay == Some(id) {
                     // start growing only once the surface exists: frame ticks sent before it
                     // is configured stop iced_layershell from ever drawing it
-                    self.search_anim = (self.config.search_box && self.config.search_anim_ms > 0).then(Instant::now);
+                    self.search_anim = ((self.config.search_box || self.config.search_style == config::SearchStyle::Shelf) && self.config.search_anim_ms > 0).then(Instant::now);
                     return Task::batch([
                         iced_runtime::widget::operation::focus(INPUT_ID),
                         iced_runtime::widget::operation::move_cursor_to_end(INPUT_ID),
@@ -2779,6 +2802,7 @@ impl Shell {
                     return Task::batch([close, open]);
                 }
                 if self.overlay == Some(id) {
+                    self.search_category = None;
                     self.query.push_str(&t);
                     self.selected = 0;
                     let refresh = self.refresh();
@@ -2863,6 +2887,7 @@ impl Shell {
             Message::Query(q) => {
                 // typing goes back to the results
                 self.search_power = false;
+                self.search_category = None;
                 self.session_confirm = None;
                 self.query = q;
                 self.selected = 0;
@@ -2883,6 +2908,7 @@ impl Shell {
                 if n > 0 {
                     self.selected = ((self.selected as i32 + d).rem_euclid(n)) as usize;
                 }
+                return self.search_follow();
             }
             Message::Pointer(p) => match self.pointer_from {
                 None => self.pointer_from = Some(p),
@@ -2968,8 +2994,11 @@ impl Shell {
                 if Some(id) == self.overlay {
                     return match named {
                         Named::Escape => self.update(Message::CloseSearch),
-                        Named::ArrowDown => self.update(Message::Move(1)),
-                        Named::ArrowUp => self.update(Message::Move(-1)),
+                        Named::ArrowDown => self.update(Message::SearchLine(1)),
+                        Named::ArrowUp => self.update(Message::SearchLine(-1)),
+                        // along a line of tiles; with something typed they move in the field
+                        Named::ArrowRight if self.query.is_empty() && self.config.search_style.tiles() => self.update(Message::Move(1)),
+                        Named::ArrowLeft if self.query.is_empty() && self.config.search_style.tiles() => self.update(Message::Move(-1)),
                         Named::Tab => self.update(Message::Move(if shift { -1 } else { 1 })),
                         _ => Task::none(),
                     };
@@ -3754,6 +3783,28 @@ impl Shell {
                     return close;
                 }
             }
+            Message::SearchCategory(c) => {
+                self.search_category = c;
+                self.search_power = false;
+                self.session_confirm = None;
+                self.query.clear();
+                self.selected = 0;
+                return Task::batch([
+                    self.refresh(),
+                    iced_runtime::widget::operation::snap_to(SEARCH_LIST_ID, scrollable::RelativeOffset::START),
+                    // the click took the keys from the field
+                    iced_runtime::widget::operation::focus(INPUT_ID),
+                ]);
+            }
+            Message::SearchLine(d) => {
+                self.selected = self.search_line(d);
+                return self.search_follow();
+            }
+            Message::SearchWindow(id) => {
+                let close = self.update(Message::CloseSearch);
+                self.run(&Action::Focus(id));
+                return close;
+            }
             Message::SearchPower => {
                 self.search_power = !self.search_power;
                 self.session_confirm = None;
@@ -3906,99 +3957,6 @@ impl Shell {
     /// Where a dragged pin would land, from the pointer's place over the pins.
     fn pin_slot(&self, n: usize) -> usize {
         ((self.pin_x / PIN_SLOT).floor().max(0.0) as usize).min(n.saturating_sub(1))
-    }
-
-    /// The top of the search: you on the left, pinned apps in the middle, power and settings on
-    /// the right.
-    fn search_header(&self) -> Element<'_, Message> {
-        const SIDE: f32 = 210.0;
-        let (name, login, photo) = match &self.me {
-            Some((n, l, p)) => (n.clone(), l.clone(), p.as_ref().map(|p| p.1.clone())),
-            None => (std::env::var("USER").unwrap_or_default(), String::new(), None),
-        };
-        // no photo: Tern's logo stands in
-        let avatar = image(photo.unwrap_or_else(|| TERN_LOGO.clone())).width(38).height(38).border_radius(19.0).content_fit(iced::ContentFit::Cover);
-        let me = row![
-            avatar,
-            column![text(truncate(&name, 22)).color(theme::text()), text(truncate(&login, 26)).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim())].spacing(1),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center)
-        .width(SIDE);
-
-        // pinned apps; while one is dragged, the row shows where it would land
-        let mut order: Vec<String> = self.shown_pins();
-        let any = !order.is_empty();
-        let dragging = self.pin_drag.filter(|(from, moved)| *moved && *from < order.len()).map(|(from, _)| from);
-        let mut shown_index: Vec<usize> = (0..order.len()).collect();
-        if let Some(from) = dragging {
-            let to = self.pin_slot(order.len());
-            let id = order.remove(from);
-            order.insert(to, id);
-            let i = shown_index.remove(from);
-            shown_index.insert(to, i);
-        }
-        let mut pins = row![].spacing(PIN_GAP).align_y(Alignment::Center);
-        for (id, &orig) in order.iter().zip(&shown_index) {
-            let Some(app) = self.apps.iter().find(|a| a.id == *id) else { continue };
-            let icon: Element<'_, Message> = match &app.icon {
-                Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(26).height(26).into(),
-                Some(p) => image(p).width(26).height(26).into(),
-                None => container(text(app.name.chars().next().unwrap_or('?').to_string()).color(theme::accent())).center(26).into(),
-            };
-            let lifted = dragging == Some(orig);
-            let tile = container(icon).padding(6).style(move |_| container::Style {
-                background: lifted.then(|| Color { a: 0.18, ..theme::accent() }.into()),
-                border: Border { color: if lifted { theme::accent() } else { Color::TRANSPARENT }, width: 1.0, radius: 8.0.into() },
-                ..Default::default()
-            });
-            let tile = mouse_area(tile)
-                .on_press(Message::PinPress(orig))
-                .on_right_press(Message::TogglePin(id.clone()))
-                .interaction(if dragging.is_some() { iced::mouse::Interaction::Grabbing } else { iced::mouse::Interaction::Pointer });
-            let tip = container(text(format!("{}  ·  drag to move, right-click to unpin", app.name)).size(theme::SIZE - 1.0).color(theme::text())).padding([4, 8]).style(|_| container::Style {
-                background: Some(theme::surface2().into()),
-                border: Border { color: theme::line(), width: 1.0, radius: 6.0.into() },
-                ..Default::default()
-            });
-            pins = pins.push(tooltip(tile, tip, if dragging.is_some() { tooltip::Position::FollowCursor } else { tooltip::Position::Bottom }).gap(4));
-        }
-        // the pointer's place over the pins (for dragging), and letting go anywhere on them
-        let pins = mouse_area(pins).on_move(|p| Message::PinMove(p.x)).on_release(Message::PinRelease).on_exit(Message::PinLeave);
-        let middle: Element<'_, Message> = if any {
-            scrollable(pins).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(0).scroller_width(0))).into()
-        } else {
-            text("Press + on a running app below to pin it here").size(theme::SIZE - 1.0).color(theme::dim()).into()
-        };
-
-        let icon_btn = |icon: &'static [u8], m: Message, on: bool| {
-            button(svg(svg::Handle::from_memory(icon)).width(17).height(17).style(move |_, st| svg::Style {
-                color: Some(if on || matches!(st, svg::Status::Hovered) { theme::accent() } else { theme::dim() }),
-            }))
-            .padding(8)
-            .on_press(m)
-            .style(move |_, st| button::Style {
-                background: Some(
-                    if on {
-                        Color { a: 0.16, ..theme::accent() }
-                    } else if matches!(st, button::Status::Hovered) {
-                        theme::surface2()
-                    } else {
-                        theme::surface()
-                    }
-                    .into(),
-                ),
-                border: Border { color: if on { theme::accent() } else { theme::line() }, width: 1.0, radius: 8.0.into() },
-                ..Default::default()
-            })
-        };
-        let glyphs = icons::of(self.config.icons);
-        let right = row![Space::new().width(Length::Fill), icon_btn(UPDATE_SVG, Message::SearchUpdates, false), icon_btn(GEAR_SVG, Message::SearchSettings, false), icon_btn(glyphs.power, Message::SearchPower, self.search_power)]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .width(SIDE);
-
-        row![me, container(middle).center_x(Length::Fill), right].spacing(10).align_y(Alignment::Center).padding([4, 6]).into()
     }
 
     /// The battery's charge, the one figure every display shows: the kernel's (as the bar and
@@ -5119,168 +5077,6 @@ impl Shell {
         Duration::from_millis(self.config.search_anim_ms.max(1) as u64)
     }
 
-    fn view_search(&self) -> Element<'_, Message> {
-        let scrim = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_| container::background(theme::scrim())))
-            .on_press(Message::CloseSearch);
-        if self.config.search_position == config::SearchPosition::Middle {
-            return stack![scrim, self.search_middle()].into();
-        }
-        let card = self.search_card();
-        self.search_at_bar(scrim, card)
-    }
-
-    /// The search's results: its header, then the results in their groups (or the power tiles).
-    fn search_card(&self) -> Element<'_, Message> {
-        let first = if self.search_power { "POWER" } else { self.results.first().map(|r| r.group.label()).unwrap_or("NOTHING HERE YET") };
-        let mut list = column![
-            self.search_header(),
-            container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::line())),
-            container(text(first).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim())).padding(iced::Padding { top: 8.0, bottom: 2.0, left: 10.0, right: 0.0 }),
-        ]
-        .spacing(2);
-        let mut last_group = self.results.first().map(|r| r.group);
-        if self.search_power {
-            list = list.push(self.search_power_tiles());
-        }
-        for (i, item) in self.results.iter().enumerate().filter(|_| !self.search_power) {
-            if last_group != Some(item.group) {
-                last_group = Some(item.group);
-                list = list.push(
-                    container(text(item.group.label()).font(theme::mono()).size(theme::SIZE - 2.0).color(theme::dim()))
-                        .padding(iced::Padding { top: if i == 0 { 2.0 } else { 10.0 }, bottom: 4.0, left: 10.0, right: 0.0 }),
-                );
-            }
-            let pinned = item.app_id.as_ref().is_some_and(|id| self.config.search_pins.contains(id));
-            list = list.push(result_row(i, item, i == self.selected, pinned));
-        }
-        mouse_area(
-            container(list)
-                .padding(8)
-                .width(Length::Fill)
-                .max_width(720.0)
-                .style(|_| container::Style {
-                    background: Some(theme::panel().into()),
-                    border: Border { color: theme::line(), width: 1.0, radius: 10.0.into() },
-                    ..Default::default()
-                }),
-        )
-        .on_press(Message::Noop)
-        .into()
-    }
-
-    /// The search field's glyph (⌕, or the run prefix when the query starts with it) and input.
-    fn search_input(&self, size: f32) -> Element<'_, Message> {
-        let prefix = self.config.run_prefix();
-        let placeholder = format!("Search apps, windows, files, actions and settings.   {prefix} runs a command");
-        let glyph = if self.query.trim_start().starts_with(prefix) { prefix.to_string() } else { "⌕".to_string() };
-        let input = text_input(&placeholder, &self.query)
-            .id(INPUT_ID)
-            .on_input(Message::Query)
-            .on_submit(Message::Submit)
-            .font(theme::font())
-            .size(size)
-            .padding(0)
-            .style(|_, _| text_input::Style {
-                background: Color::TRANSPARENT.into(),
-                border: Border::default(),
-                icon: theme::dim(),
-                placeholder: theme::dim(),
-                value: theme::text(),
-                selection: Color { a: 0.4, ..theme::accent() },
-            });
-        row![text(glyph).color(theme::accent()).size(size + 1.0), input].spacing(10).align_y(Alignment::Center).into()
-    }
-
-    /// The search in the middle of the screen: an accent-bordered field with the results under
-    /// it. The field stays put as the results change (it sits where the tallest list would be
-    /// centred); on opening it widens out a little, easing out.
-    fn search_middle(&self) -> Element<'_, Message> {
-        const W: f32 = 720.0;
-        const FIELD_H: f32 = 48.0;
-        const GAP: f32 = 8.0;
-        let t = self.search_anim.map_or(1.0, |at| (at.elapsed().as_secs_f32() / self.search_anim_len().as_secs_f32()).min(1.0));
-        let ease = 1.0 - (1.0 - t).powi(3);
-        responsive(move |size| {
-            let list_h = (size.height * 0.5).clamp(240.0, 560.0).min((size.height - FIELD_H - GAP - 16.0).max(0.0));
-            let top = ((size.height - (FIELD_H + GAP + list_h)) / 2.0).max(8.0);
-            let w = W.min(size.width - 16.0).max(0.0);
-            let field = mouse_area(
-                container(self.search_input(theme::bar_text() + 3.0))
-                    .padding([0, 16])
-                    .center_y(Length::Fixed(FIELD_H))
-                    .width(w * (0.85 + 0.15 * ease))
-                    .style(|_| container::Style {
-                        background: Some(theme::panel().into()),
-                        border: Border { color: theme::accent(), width: 1.5, radius: 12.0.into() },
-                        shadow: iced::Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 },
-                        ..Default::default()
-                    }),
-            )
-            .on_press(Message::Noop);
-            let list = container(self.search_card()).width(w).max_height(list_h).clip(true);
-            column![Space::new().height(top), field, list].spacing(0).width(Length::Fill).align_x(Alignment::Center).into()
-        })
-        .into()
-    }
-
-    /// The search over the bar, with the results under (or over) it on the left.
-    fn search_at_bar<'a>(&'a self, scrim: iced::widget::MouseArea<'a, Message>, card: Element<'a, Message>) -> Element<'a, Message> {
-        // A rounded, accent-bordered box over the bar. On opening it grows out of the bar's
-        // search hint to the full width, easing out.
-        let t = self.search_anim.map_or(1.0, |at| (at.elapsed().as_secs_f32() / self.search_anim_len().as_secs_f32()).min(1.0));
-        let ease = 1.0 - (1.0 - t).powi(3);
-        let bar_h = theme::bar_height() as f32;
-        let box_h = (bar_h - 8.0).max(20.0);
-        let fit = self.config.bar_width == config::BarWidth::Fit;
-        let top = self.config.bar_position == config::BarPosition::Top;
-        let hint_x = self.search_hint_x().map(|x| x - 12.0);
-        let boxed = self.config.search_box;
-        let strip = responsive(move |size| {
-            const MARGIN: f32 = 8.0;
-            let full_w = (size.width - 2.0 * MARGIN).max(0.0);
-            let start_w = START_W.min(full_w);
-            // in Fit the bar is centred, so grow out from the middle
-            let start_x = match (fit, hint_x) {
-                (false, Some(x)) => x,
-                _ => (size.width - start_w) / 2.0,
-            };
-            let x = start_x + (MARGIN - start_x) * ease;
-            let w = start_w + (full_w - start_w) * ease;
-            let (x, w, h) = if boxed { (x, w, box_h) } else { (0.0, size.width, bar_h - 1.0) };
-            let field_box = container(self.search_input(theme::bar_text() + 1.0))
-                .padding([0, if boxed { 12 } else { 14 }])
-                .center_y(Length::Fixed(h))
-                .width(w)
-                .style(move |_| container::Style {
-                    background: Some(theme::panel().into()),
-                    border: if boxed {
-                        Border { color: theme::accent(), width: 1.5, radius: (box_h / 2.0).min(10.0).into() }
-                    } else {
-                        Border::default()
-                    },
-                    ..Default::default()
-                });
-            if !boxed {
-                let line = container(Space::new()).width(Length::Fill).height(1).style(|_| container::background(theme::accent()));
-                return if top { column![field_box, line].into() } else { column![line, field_box].into() };
-            }
-            row![Space::new().width(x.max(0.0)), field_box].height(Length::Fill).align_y(Alignment::Center).into()
-        });
-        let field = mouse_area(
-            container(strip)
-                .width(Length::Fill)
-                .height(Length::Fixed(bar_h))
-                .style(|_| container::background(theme::panel())),
-        )
-        .on_press(Message::Noop);
-
-        let content = if top {
-            column![field, container(card).padding(iced::Padding { left: 14.0, bottom: 0.0, top: 8.0, right: 0.0 }), Space::new().height(Length::Fill)]
-        } else {
-            column![Space::new().height(Length::Fill), container(card).padding(iced::Padding { left: 14.0, bottom: 8.0, top: 0.0, right: 0.0 }), field]
-        };
-        stack![scrim, content].into()
-    }
 }
 
 impl Shell {
@@ -6779,6 +6575,7 @@ impl Shell {
                         text(if asking { format!("{}?", a.label()) } else { a.label().to_string() }).color(colour).center(),
                     ]
                     .spacing(8)
+                    .width(Length::Fill)
                     .align_x(Alignment::Center),
                 )
                 .width(Length::FillPortion(1))
@@ -8061,73 +7858,6 @@ impl Shell {
         };
         stack![catcher, placed].into()
     }
-}
-
-fn result_row(i: usize, item: &Item, selected: bool, pinned: bool) -> Element<'_, Message> {
-    let icon: Element<'_, Message> = match &item.icon {
-        Some(p) if p.extension().is_some_and(|e| e == "svg") => svg(p).width(24).height(24).into(),
-        Some(p) => image(p).width(24).height(24).into(),
-        None => container(text(item.glyph).font(theme::mono()).color(theme::ACCENT2))
-            .center(24)
-            .style(|_| container::Style { background: Some(theme::surface().into()), border: Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() })
-            .into(),
-    };
-    let row = row![
-        icon,
-        container(text(truncate(&item.name, 70)).color(if selected { theme::accent() } else { theme::text() }).size(theme::SIZE + 1.0)).width(Length::Fill),
-        text(truncate_middle(&item.sub, 48)).font(theme::mono()).size(theme::SIZE - 1.0).color(theme::dim()),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-    // apps get a button to pin them to the top of the search (a tick when pinned: click to unpin)
-    let row = match &item.app_id {
-        Some(id) => row.push(
-            button(text(if pinned { "✓" } else { "+" }).size(theme::SIZE + 2.0).color(if pinned { theme::on_accent() } else { theme::dim() }).center())
-                .width(26)
-                .height(26)
-                .padding(0)
-                .on_press(Message::TogglePin(id.clone()))
-                .style(move |_, st| {
-                    let hover = matches!(st, button::Status::Hovered);
-                    button::Style {
-                        background: Some(
-                            if pinned {
-                                theme::accent()
-                            } else if hover {
-                                Color { a: 0.18, ..theme::accent() }
-                            } else {
-                                Color::TRANSPARENT
-                            }
-                            .into(),
-                        ),
-                        border: Border { color: if pinned || hover { theme::accent() } else { theme::line() }, width: 1.0, radius: 13.0.into() },
-                        ..Default::default()
-                    }
-                }),
-        ),
-        None => row,
-    };
-    let area = mouse_area(
-        container(row)
-            .padding([0, 10])
-            .height(38)
-            .center_y(38)
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                // The focused window gets a teal tint; the selected row is drawn on top of that.
-                background: match (selected, item.focused) {
-                    (true, true) => Some(Color { a: 0.28, ..theme::ACCENT2 }.into()),
-                    (false, true) => Some(Color { a: 0.14, ..theme::ACCENT2 }.into()),
-                    (true, false) => Some(theme::surface2().into()),
-                    (false, false) => None,
-                },
-                border: Border { radius: 6.0.into(), ..Default::default() },
-                ..Default::default()
-            }),
-    )
-    .on_press(Message::Activate(i))
-    .on_enter(Message::Hover(i));
-    area.into()
 }
 
 /// A pinned app's width (26 px icon, 6 px padding each side) and the gap between pins.
