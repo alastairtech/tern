@@ -4,6 +4,11 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.12 · 26 December 2026
+
+- **Your Super+Tab style for the overview too.** If Super+Tab shows your windows as a carousel or 3D cards, the overview can now open the same way when you tap Super, use the hot corner or make a gesture. Turn on "Use this style for the overview too" in Settings → Overview. <!-- see: settings overview -->
+- **Fixed: the wrong style after a quick second press.** Pressing Super+Tab again while the overview was still closing brought it back as the grid, whatever style you'd picked.
+
 ## v0.1.11 · 26 December 2026
 
 - **A new look for the search, in five styles.** Pick one in Settings → UniBar: Slab, a tidy list under tabs; Grid, with large icons; Rail, with categories down the side; Shelf, which slides out of the bar; or Headline, which fills the screen in big type. The search now lists all your apps when it opens, and you can right-click any app to pin it. <!-- see: settings unibar -->

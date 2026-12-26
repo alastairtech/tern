@@ -366,7 +366,7 @@ struct Shell {
     sw_cycled: bool,
     /// A Super tap opens the sticky overview, so Super+Tab is a plain switcher.
     sw_super_tap: bool,
-    /// How this opening shows the windows: the grid, or (opened by Super+Tab so set) the
+    /// How this opening shows the windows: the grid, or (as the Overview page says) the
     /// carousel ring or the deck of 3D cards.
     sw_style: config::SwitcherStyle,
     /// Where the ring or deck is turned to (a place in the list, eased toward the selected one).
@@ -3056,7 +3056,8 @@ impl Shell {
                 }
             }
             Message::Ipc(ipc::Command::SwitcherShow) => {
-                let t = self.switcher_open_or_step(1);
+                let style = if self.config.overview_uses_style { self.config.switcher_style } else { config::SwitcherStyle::Grid };
+                let t = self.switcher_open_or_step(1, style);
                 self.sw_sticky = true;
                 return t;
             }
@@ -4265,26 +4266,19 @@ impl Shell {
 
     /// Super+Tab (or Super+Shift+Tab) pressed: open, or step and note that this hold cycled.
     fn switcher_press(&mut self, d: i32) -> Task<Message> {
+        let style = self.config.switcher_style;
         if self.switcher.is_some() {
             self.sw_cycled = true;
             // (Super may have been let go and pressed again without the overview seeing it)
             self.sw_super_down = true;
             self.sw_hold_start.get_or_insert_with(Instant::now);
-            return self.switcher_open_or_step(d);
         }
-        let style = self.config.switcher_style;
-        let t = self.switcher_open_or_step(d);
-        if style != config::SwitcherStyle::Grid && self.switcher.is_some() {
-            self.sw_style = style;
-            self.sw_car_pos = self.sw_sel as f32;
-            // nothing zooms from the windows' places: start as soon as the surface is up
-            self.sw_placed = true;
-        }
-        t
+        self.switcher_open_or_step(d, style)
     }
 
-    /// Super+Tab: open the grid on the previous window, or move the selection if it is open.
-    fn switcher_open_or_step(&mut self, d: i32) -> Task<Message> {
+    /// Open in `style` on the previous window, or move the selection if it is open (which keeps
+    /// the style it opened in).
+    fn switcher_open_or_step(&mut self, d: i32, style: config::SwitcherStyle) -> Task<Message> {
         // pressed again while it zooms out: finish that, and open afresh
         let mut leave = Task::none();
         if self.sw_leaving.is_some() {
@@ -4297,7 +4291,7 @@ impl Shell {
             let _ = self.update(Message::CloseSearch);
         }
         self.sw_sticky = false;
-        self.sw_style = config::SwitcherStyle::Grid;
+        self.sw_style = style;
         self.sw_car_at = None;
         self.sw_super_down = true;
         self.sw_hold_start = Some(Instant::now());
@@ -4314,6 +4308,7 @@ impl Shell {
             _ if d < 0 => n - 1,
             _ => 1,
         };
+        self.sw_car_pos = self.sw_sel as f32;
         self.pointer_from = None;
         self.hover_armed = false;
         let (id, open) = Message::layershell_open(NewLayerShellSettings {
@@ -4331,7 +4326,8 @@ impl Shell {
         self.sw_main_output = None;
         self.sw_place.clear();
         self.sw_opened = false;
-        self.sw_placed = false;
+        // in a 3D style nothing zooms from the windows' places: start as soon as the surface is up
+        self.sw_placed = self.sw_flow();
         self.sw_anim_at = None;
         self.sw_leaving = None;
         self.sw_leave_activate = None;

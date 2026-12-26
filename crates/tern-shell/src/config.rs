@@ -164,8 +164,9 @@ pub enum PanelBackground {
     Picture,
 }
 
-/// How Super+Tab shows the windows beside the side panel: the overview's grid, a carousel
-/// (a ring of them turning in perspective), or a deck of 3D cards flipped through one by one.
+/// How Super+Tab (and the overview, if so set) shows the windows beside the side panel: the
+/// overview's grid, a carousel (a ring of them turning in perspective), or a deck of 3D cards
+/// gone through one by one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SwitcherStyle {
@@ -710,6 +711,9 @@ pub struct Config {
     /// Super+Tab's windows as the overview's grid, a carousel ring or a deck of 3D cards (the
     /// side panel and workspaces show with each).
     pub switcher_style: SwitcherStyle,
+    /// The overview opens in `switcher_style` too (a Super tap, the hot corner, a gesture), not
+    /// always as the grid.
+    pub overview_uses_style: bool,
     /// The overview's side panel's share of the screen width, in percent (20 to 50).
     pub switcher_panel_width: u32,
     /// Shrink the side panel's cards to fit its height instead of scrolling (down to 60%).
@@ -857,6 +861,7 @@ impl Default for Config {
             switcher_select_opacity: 35,
             switcher_hide_lone_ws: true,
             switcher_style: SwitcherStyle::Grid,
+            overview_uses_style: false,
             switcher_panel_width: 40,
             switcher_panel_fit: false,
             switcher_anim_ms: 260,

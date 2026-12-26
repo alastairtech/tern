@@ -75,6 +75,8 @@ pub enum Msg {
     HideLoneWs(bool),
     /// Super+Tab as the grid or a carousel.
     Style(SwitcherStyle),
+    /// The overview opens in that style too.
+    StyleOverview(bool),
     PanelWidth(u32),
     /// Shrink the side panel to fit instead of scrolling.
     PanelFit(bool),
@@ -241,6 +243,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             return false;
         }
         Msg::Style(v) => c.switcher_style = v,
+        Msg::StyleOverview(b) => c.overview_uses_style = b,
         Msg::Save => {}
         Msg::Reset => {
             let d = Config::default();
@@ -266,6 +269,7 @@ pub fn update(c: &mut Config, st: &mut State, msg: Msg) -> bool {
             c.switcher_select_opacity = d.switcher_select_opacity;
             c.switcher_hide_lone_ws = d.switcher_hide_lone_ws;
             c.switcher_style = d.switcher_style;
+            c.overview_uses_style = d.overview_uses_style;
             c.switcher_panel_width = d.switcher_panel_width;
             c.switcher_panel_fit = d.switcher_panel_fit;
             c.switcher_anim_ms = d.switcher_anim_ms;
@@ -481,17 +485,31 @@ fn cards_look(c: &Config) -> El {
     ])
 }
 
-/// Super+Tab as the overview's grid or a carousel.
+/// Super+Tab as the overview's grid or a 3D style, and whether the overview opens that way too.
 fn style_choice(c: &Config) -> El {
-    ui::choice(
+    let style = ui::choice(
         "Super+Tab style",
         match c.switcher_style {
             SwitcherStyle::Grid => "Every window in a grid beside the side panel",
-            SwitcherStyle::Carousel => "The windows round a ring in perspective, turning to bring the selected one to the front as you press Tab. The side panel stays; a Super tap or the hot corner still opens the grid",
-            SwitcherStyle::Cards => "The windows as a deck of 3D cards: each Tab flips the front one away to show the next. The side panel stays; a Super tap or the hot corner still opens the grid",
+            SwitcherStyle::Carousel => "The windows round a ring in perspective, turning to bring the selected one to the front as you press Tab. The side panel stays",
+            SwitcherStyle::Cards => "The windows as a deck of 3D cards: each Tab flips the front one away to show the next. The side panel stays",
         },
         [("Grid", SwitcherStyle::Grid), ("Carousel", SwitcherStyle::Carousel), ("3D cards", SwitcherStyle::Cards)].into_iter().map(|(n, v)| (n, c.switcher_style == v, m(Msg::Style(v)))).collect(),
-    )
+    );
+    if c.switcher_style == SwitcherStyle::Grid {
+        return style;
+    }
+    column![
+        style,
+        ui::divider(),
+        ui::toggle_row(
+            "Use this style for the overview too",
+            "Opening the overview with a Super tap, the hot corner or a gesture shows this style as well. Off: those open the grid, where you can drag windows onto workspaces",
+            c.overview_uses_style,
+            |b| m(Msg::StyleOverview(b)),
+        ),
+    ]
+    .into()
 }
 
 pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> El {
