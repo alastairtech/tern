@@ -43,8 +43,11 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 /// Least time between two pictures of one window (about 30 a second).
 const FRAME: Duration = Duration::from_millis(33);
 /// Pictures are scaled down to fit this at most, and to the cards' size when the UI gives it.
-const MAX_W: u32 = 960;
-const MAX_H: u32 = 640;
+/// (Under deck::QUICK, or they'd blink with each new picture.)
+const MAX_W: u32 = 900;
+const MAX_H: u32 = 580;
+/// The 3D cards are bigger, and drawn in halves.
+pub const MAX_CARD: (u32, u32) = (1120, 700);
 
 /// The apps whose windows get one picture, not live ones, from Tern Settings' app rules
 /// (window-rules.toml): those set to a still preview, and those hidden from screen sharing.
@@ -81,6 +84,8 @@ pub struct Thumb {
     pub handle: image::Handle,
     pub width: u32,
     pub height: u32,
+    /// As one of the 3D cards, when asked for ([`Capture::slant`]).
+    pub card: Option<crate::deck::Halves>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +110,8 @@ pub struct Capture {
     live: Arc<AtomicBool>,
     /// The size pictures are wanted at (width << 32 | height), 0 for the largest.
     fit: Arc<AtomicU64>,
+    /// Make the pictures into 3D cards too.
+    slant: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for Capture {
@@ -124,8 +131,17 @@ impl Capture {
     /// The size the pictures are shown at, in pixels: they are scaled to it, not larger.
     /// Cheap, so the view can call it as it lays the cards out.
     pub fn fit(&self, w: f32, h: f32) {
-        let (w, h) = ((w.ceil() as u64).clamp(1, MAX_W as u64), (h.ceil() as u64).clamp(1, MAX_H as u64));
+        let (mw, mh) = if self.slant.load(Ordering::Relaxed) { MAX_CARD } else { (MAX_W, MAX_H) };
+        let (w, h) = ((w.ceil() as u64).clamp(1, mw as u64), (h.ceil() as u64).clamp(1, mh as u64));
         self.fit.store(w << 32 | h, Ordering::Relaxed);
+    }
+
+    /// Whether the pictures are for the 3D cards (from the next [`Capture::watch`]).
+    pub fn slant(&self, on: bool) {
+        if self.slant.swap(on, Ordering::Relaxed) != on {
+            // the size was the other style's
+            self.fit.store(0, Ordering::Relaxed);
+        }
     }
 
     pub fn stop(&self) {
@@ -206,6 +222,7 @@ struct State {
     out: tokio::sync::mpsc::UnboundedSender<Event>,
     serial: u64,
     fit: Arc<AtomicU64>,
+    slant: Arc<AtomicBool>,
     /// The captured pixels, read here (kept between frames).
     raw: Vec<u8>,
 }
@@ -313,13 +330,34 @@ fn alloc(shm: &WlShm, w: u32, h: u32, format: wl_shm::Format, serial: u64, qh: &
     Ok(Buf { file, pool, buffer, width: w, height: h, stride })
 }
 
+/// A picture at half its size, or less if that's still too big to draw at once.
+fn shrink(px: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let mut by = 2;
+    while ((w / by).max(1) * (h / by).max(1) * 4) as usize >= crate::deck::QUICK {
+        by += 1;
+    }
+    let (nw, nh) = ((w / by).max(1), (h / by).max(1));
+    let mut out = Vec::with_capacity((nw * nh * 4) as usize);
+    let at = |x: u32, y: u32, c: usize| px[((y.min(h - 1) * w + x.min(w - 1)) * 4) as usize + c] as u32;
+    for y in 0..nh {
+        for x in 0..nw {
+            let (x, y) = (x * by, y * by);
+            // four of the pixels it stands for
+            out.extend([0, 1, 2, 3].map(|c| ((at(x, y, c) + at(x + by / 2, y, c) + at(x, y + by / 2, c) + at(x + by / 2, y + by / 2, c)) / 4) as u8));
+        }
+    }
+    (nw, nh, out)
+}
+
 /// Read the captured pixels (XRGB/ARGB8888, little-endian: B G R A in memory) into `raw` and
-/// scale them down to fit `max_w` × `max_h`, averaging each block of source pixels.
-fn thumbnail(buf: &Buf, raw: &mut Vec<u8>, (max_w, max_h): (u32, u32)) -> Option<Thumb> {
+/// scale them down to fit `max_w` × `max_h`, averaging each block of source pixels. With
+/// `slant`, that's the size of the 3D card to make of it too, which it's scaled to fill.
+fn thumbnail(buf: &Buf, raw: &mut Vec<u8>, (max_w, max_h): (u32, u32), slant: bool) -> Option<Thumb> {
     raw.resize((buf.stride * buf.height) as usize, 0);
     buf.file.read_exact_at(raw, 0).ok()?;
     let (sw, sh) = (buf.width, buf.height);
-    let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(1.0);
+    let (kw, kh) = (max_w as f32 / sw as f32, max_h as f32 / sh as f32);
+    let scale = if slant { kw.max(kh) } else { kw.min(kh) }.min(1.0);
     let (dw, dh) = (((sw as f32 * scale).round() as u32).max(1), ((sh as f32 * scale).round() as u32).max(1));
     let mut out = vec![0u8; (dw * dh * 4) as usize];
     for y in 0..dh {
@@ -352,7 +390,13 @@ fn thumbnail(buf: &Buf, raw: &mut Vec<u8>, (max_w, max_h): (u32, u32)) -> Option
             out[o + 3] = 255;
         }
     }
-    Some(Thumb { handle: image::Handle::from_rgba(dw, dh, out), width: dw, height: dh })
+    if slant {
+        let card = Some(crate::deck::picture(&out, (dw, dh), (max_w, max_h)));
+        // the picture itself is then just for the workspace previews
+        let (width, height, out) = shrink(&out, dw, dh);
+        return Some(Thumb { handle: image::Handle::from_rgba(width, height, out), width, height, card });
+    }
+    Some(Thumb { handle: image::Handle::from_rgba(dw, dh, out), width: dw, height: dh, card: None })
 }
 
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
@@ -438,7 +482,9 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
 
 impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
     fn event(state: &mut Self, proxy: &ExtImageCopyCaptureFrameV1, event: cf::Event, win: &u32, _: &Connection, qh: &QueueHandle<Self>) {
+        let slant = state.slant.load(Ordering::Relaxed);
         let fit = match state.fit.load(Ordering::Relaxed) {
+            0 if slant => MAX_CARD,
             0 => (MAX_W, MAX_H),
             v => ((v >> 32) as u32, v as u32),
         };
@@ -455,7 +501,7 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for State {
                 s.frame.take().unwrap().destroy();
                 // nothing changed since the last picture: no need to send it again
                 if s.damaged || !s.sent || !s.tells_damage {
-                    if let Some(t) = s.buf.as_ref().and_then(|b| thumbnail(b, &mut state.raw, fit)) {
+                    if let Some(t) = s.buf.as_ref().and_then(|b| thumbnail(b, &mut state.raw, fit, slant)) {
                         s.sent = true;
                         let _ = state.out.send(Event::Thumb(*win, t));
                     }
@@ -514,7 +560,8 @@ fn run(out: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     let live = Arc::new(AtomicBool::new(false));
     let fit = Arc::new(AtomicU64::new(0));
-    let _ = out.send(Event::Ready(Capture { tx, conn: conn.clone(), qh: qh.clone(), live: live.clone(), fit: fit.clone() }));
+    let slant = Arc::new(AtomicBool::new(false));
+    let _ = out.send(Event::Ready(Capture { tx, conn: conn.clone(), qh: qh.clone(), live: live.clone(), fit: fit.clone(), slant: slant.clone() }));
 
     // while capturing, wake the loop now and then so a window whose frame came early (before
     // FRAME had passed) gets its next one when it is due
@@ -536,7 +583,7 @@ fn run(out: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
 
-    let mut state = State { tops: Vec::new(), sessions: Vec::new(), shm, sources, copier, out, serial: 0, fit, raw: Vec::new() };
+    let mut state = State { tops: Vec::new(), sessions: Vec::new(), shm, sources, copier, out, serial: 0, fit, slant, raw: Vec::new() };
     let mut wants: HashMap<u32, Want> = HashMap::new();
     loop {
         queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
@@ -571,6 +618,15 @@ fn run(out: tokio::sync::mpsc::UnboundedSender<Event>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrunk_pictures_are_small_enough_to_draw_at_once() {
+        // a very tall window
+        let (w, h, px) = shrink(&vec![9; 1120 * 4000 * 4], 1120, 4000);
+        assert!(px.len() < crate::deck::QUICK && px.len() == (w * h * 4) as usize && px.iter().all(|v| *v == 9));
+        assert_eq!(shrink(&[7; 4], 1, 1), (1, 1, vec![7; 4]));
+        assert!(((MAX_W * MAX_H * 4) as usize) < crate::deck::QUICK);
+    }
 
     #[test]
     fn pairs_by_app_then_title() {

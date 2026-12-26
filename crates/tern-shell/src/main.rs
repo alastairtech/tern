@@ -7,6 +7,7 @@
 // shared with tern-settings and tern-lock, which use parts the bar does not
 #[allow(dead_code)]
 mod config;
+mod deck;
 mod nightlight;
 mod cast;
 mod equalizer;
@@ -1351,7 +1352,7 @@ fn overview_colour(choice: config::OverviewColour, custom: &str) -> Color {
     }
 }
 
-/// Where a card is drawn in a 3D style, as seen from the front: its picture's middle (from the
+/// Where a card is drawn on the carousel's ring, as seen from the front: its picture's middle (from the
 /// area's middle), its size against the front card's, how much of its width shows as it turns
 /// (1 face on), how opaque it is, and its depth (drawn nearest last).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1383,35 +1384,6 @@ fn ring_place(d: f32, n: usize, r: f32, ph: f32) -> Card3 {
         squash: cos.abs().max(0.06),
         alpha: 0.3 + 0.7 * (1.0 + cos) / 2.0,
         z: cos,
-    }
-}
-
-/// The deck of 3D cards: the front card `d` = 0, the ones to come stacked behind it (smaller,
-/// higher, fading), and the ones gone by flipping away to the left as `d` goes from 0 to -1.
-/// `pw`, `ph`: the front picture's size.
-fn deck_place(d: f32, pw: f32, ph: f32) -> Card3 {
-    if d < 0.0 {
-        let t = (-d).min(1.0);
-        let turn = t * std::f32::consts::FRAC_PI_2;
-        return Card3 {
-            x: -t * pw * 0.6,
-            y: t * ph * 0.04,
-            // toward the viewer as it turns away
-            scale: 1.0 + 0.1 * t,
-            squash: turn.cos().max(0.0),
-            alpha: 1.0 - t,
-            z: 1.0 + t,
-        };
-    }
-    let scale = 0.88f32.powf(d);
-    Card3 {
-        x: d * pw * 0.05,
-        y: -d * ph * 0.11,
-        scale,
-        squash: 1.0,
-        // four behind can be seen; the fifth fades in
-        alpha: (1.0 - d * 0.15).max(0.0) * (5.0 - d).clamp(0.0, 1.0),
-        z: -d,
     }
 }
 
@@ -1958,12 +1930,12 @@ impl Shell {
                     let dt = self.sw_car_at.map_or(0.016, |t| (now - t).as_secs_f32()).min(0.05);
                     self.sw_car_at = Some(now);
                     let diff = self.sw_car_diff();
-                    let k = (dt * 14.0).min(1.0);
+                    // the deck's cards have further to go, so take a little longer (about 0.6 s)
+                    let rate = if self.sw_style == config::SwitcherStyle::Carousel { 14.0 } else { 8.5 };
+                    let k = 1.0 - (-dt * rate).exp();
                     self.sw_car_pos = if diff.abs() < 0.002 { self.sw_sel as f32 } else { self.sw_car_pos + diff * k };
-                    if self.sw_style == config::SwitcherStyle::Carousel {
-                        // round the ring: the place stays in 0..n
-                        self.sw_car_pos = self.sw_car_pos.rem_euclid(self.sw_list.len().max(1) as f32);
-                    }
+                    // round the ring or deck: the place stays in 0..n
+                    self.sw_car_pos = self.sw_car_pos.rem_euclid(self.sw_list.len().max(1) as f32);
                 } else {
                     self.sw_car_at = None;
                 }
@@ -4359,6 +4331,7 @@ impl Shell {
             Task::none()
         };
         if let Some(c) = &self.capture {
+            c.slant(style == config::SwitcherStyle::Cards);
             c.watch(self.sw_wants());
         }
         self.pane_open = None;
@@ -4376,12 +4349,13 @@ impl Shell {
         self.sw_style != config::SwitcherStyle::Grid
     }
 
-    /// How far the ring or deck has to turn to the selected window: round the ring the
-    /// shorter way.
+    /// How far the ring or deck has to turn to the selected window: the shorter way round (on,
+    /// when it's as far either way).
     fn sw_car_diff(&self) -> f32 {
         let diff = self.sw_sel as f32 - self.sw_car_pos;
         let n = self.sw_list.len().max(1) as f32;
-        if self.sw_style == config::SwitcherStyle::Carousel { (diff + n / 2.0).rem_euclid(n) - n / 2.0 } else { diff }
+        let on = diff.rem_euclid(n);
+        if on > n / 2.0 { on - n } else { on }
     }
 
     /// The ring or deck is still turning to the selected window.
@@ -5682,8 +5656,8 @@ impl Shell {
         }
     }
 
-    /// Super+Tab in a 3D style, in the overview's window area: the carousel's ring turning to
-    /// the selected window, or the deck flipping through them one by one.
+    /// Super+Tab in a 3D style, in the overview's window area: the deck of cards, or the
+    /// carousel's ring turning to the selected window.
     fn flow_view(&self, size: iced::Size, p: f32, key: &str) -> Element<'_, Message> {
         // the workspace previews line up with the top of the area
         let area_top = SW_TOP + (theme::SIZE - 1.0) * 1.3 + 2.0 * (SW_PILL_Y + 1.0) + SW_HEAD_GAP;
@@ -5692,40 +5666,33 @@ impl Shell {
         if n == 0 {
             return Space::new().width(Length::Fill).height(Length::Fill).into();
         }
+        if self.sw_style == config::SwitcherStyle::Cards {
+            return self.deck_view(size, p);
+        }
         let aspect = self.sw_aspect();
-        let ring = self.sw_style == config::SwitcherStyle::Carousel;
         // the front picture's size, and the ring's radius
-        let (mut pw, mut ph, mut r) = if ring {
-            let ph = (size.height * 0.4).clamp(100.0, 360.0).min(size.width * 0.38 / aspect);
-            (ph * aspect, ph, 0.0)
-        } else {
-            // room above for the cards behind, and to the left for the one flipping away
-            let ph = (size.height * 0.58).min(size.width * 0.5 / aspect);
-            (ph * aspect, ph, 0.0)
-        };
-        if ring {
-            // as wide as fits (the sides are seen at 1/1.4 of their size), then cards small
-            // enough that neighbours at the front don't cover each other much
-            let fit = |pw: f32| ((size.width / 2.0 - pw * 0.35) * 1.4).max(pw * 0.6);
+        let mut ph = (size.height * 0.4).clamp(100.0, 360.0).min(size.width * 0.38 / aspect);
+        let mut pw = ph * aspect;
+        // as wide as fits (the sides are seen at 1/1.4 of their size), then cards small
+        // enough that neighbours at the front don't cover each other much
+        let fit = |pw: f32| ((size.width / 2.0 - pw * 0.35) * 1.4).max(pw * 0.6);
+        let mut r = fit(pw);
+        let most = r * std::f32::consts::TAU / n.max(5) as f32 / 0.85;
+        if pw > most {
+            pw = most.max(60.0);
+            ph = pw / aspect;
             r = fit(pw);
-            let step = std::f32::consts::TAU / n.max(5) as f32;
-            let most = r * step / 0.85;
-            if pw > most {
-                pw = most.max(60.0);
-                ph = pw / aspect;
-                r = fit(pw);
-            }
         }
         if let Some(c) = &self.capture {
             c.fit(pw * 1.5, ph * 1.5);
         }
         // opening and closing: everything fades in and grows a little
         let grow = 0.92 + 0.08 * p;
-        let (cx, cy) = (size.width / 2.0, size.height / 2.0 + if ring { ph * 0.15 } else { ph * 0.18 });
+        let (cx, cy) = (size.width / 2.0, size.height / 2.0 + ph * 0.15);
         let mut cards: Vec<(usize, Card3)> = (0..n)
             .map(|i| {
                 let d = i as f32 - self.sw_car_pos;
-                (i, if ring { ring_place(d, n, r, ph) } else { deck_place(d, pw, ph) })
+                (i, ring_place(d, n, r, ph))
             })
             .filter(|(_, c)| c.alpha > 0.01 && c.squash > 0.01)
             .collect();
@@ -5743,7 +5710,95 @@ impl Shell {
         container(layers).clip(true).width(Length::Fill).height(Length::Fill).into()
     }
 
-    /// One window in a 3D style: its picture (squashed as the card turns) and, while it faces
+    /// The deck of 3D cards: slanted pictures stepping up and back, the front one going to the
+    /// back as the selection moves on.
+    fn deck_view(&self, size: iced::Size, p: f32) -> Element<'_, Message> {
+        let n = self.sw_list.len();
+        let deck = deck::Deck::new(size, n);
+        if let Some(c) = &self.capture {
+            c.fit(deck.w * 1.25, deck.h * 1.25);
+        }
+        // opening and closing: the deck fades in, grows a little and spreads out
+        let (grow, spread) = (0.92 + 0.08 * p, 0.4 + 0.6 * p);
+        let mut cards: Vec<(usize, deck::Place)> =
+            (0..n).map(|i| (i, deck.place(i as f32 - self.sw_car_pos, n))).filter(|(_, c)| c.alpha > 0.01 || c.over > 0.01).collect();
+        cards.sort_by(|a, b| b.1.depth.total_cmp(&a.1.depth));
+        // the card leaving the front is under the rest, and fading out over them
+        let leaving: Vec<(usize, deck::Place)> = cards.iter().filter(|(_, c)| c.over > 0.01).map(|(i, c)| (*i, deck::Place { alpha: c.over, ..*c })).collect();
+        let mut layers = iced::widget::Stack::new().width(Length::Fill).height(Length::Fill);
+        let mut clicks = Vec::new();
+        for (i, c) in cards.into_iter().chain(leaving) {
+            let k = c.scale * grow;
+            let at = Point::new(deck.centre.x + c.x * spread, deck.centre.y + c.y * spread);
+            clicks.push((i, at, iced::Size::new(deck.w * k, deck.h * k)));
+            layers = self.deck_card(layers, i, at, (deck.w, deck.h), k, c.alpha * p);
+        }
+        clicks.reverse();
+        layers = layers.push(iced::widget::canvas(deck::Clicks(clicks)).width(Length::Fill).height(Length::Fill));
+        container(layers).clip(true).width(Length::Fill).height(Length::Fill).into()
+    }
+
+    /// One card of the deck, `k` of its full size `w` x `h` with its middle `at`: its shadow, a
+    /// frame (the selected window's in its colour), the picture, and its name at the bottom.
+    fn deck_card<'a>(&'a self, layers: iced::widget::Stack<'a, Message>, i: usize, at: Point, (w, h): (f32, f32), k: f32, a: f32) -> iced::widget::Stack<'a, Message> {
+        let win = &self.sw_list[i];
+        let (fw, fh) = (w * k, h * k);
+        // a slanted picture `grow` bigger than the card all round
+        let sheet = |handle: image::Handle, grow: f32, down: f32, alpha: f32| {
+            let (sw, sh) = (fw + 2.0 * grow, fh + 2.0 * grow);
+            let tall = sh + sw * deck::SLOPE;
+            iced::widget::pin(image(handle).content_fit(iced::ContentFit::Fill).opacity(alpha).width(sw).height(tall)).x(at.x - sw / 2.0).y(at.y - tall / 2.0 + down)
+        };
+        let opaque = |c: Color| Color { a: 1.0, ..c };
+        let frame = if i == self.sw_sel {
+            self.sw_select_colour()
+        } else {
+            // as strongly in the other cards' colour as they're shaded in the grid
+            let (from, to, t) = (theme::surface(), self.sw_card_colour(), self.config.switcher_card_opacity.min(100) as f32 / 100.0);
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            Color::from_rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
+        };
+        let edge = (w * 0.005).max(3.0) * k;
+        let shot = self.thumbs.get(&win.id).and_then(|t| t.card.clone());
+        let bare = shot.is_none();
+        let mut layers = layers
+            .push(sheet(deck::solid(Color::BLACK, true), fw * 0.05, fh * 0.03, 0.45 * a))
+            .push(sheet(deck::solid(opaque(frame), false), edge, 0.0, a));
+        layers = match shot {
+            Some(s) => {
+                let tall = fh + fw * deck::SLOPE;
+                let (from, to) = (at.x - fw / 2.0, at.x + fw / 2.0);
+                // they meet on a whole pixel: part way through one, it'd show as a line. (A hair
+                // past it, so that at 125% and the like both round to the same one.)
+                let join = (from + fw * s.join).round() + 0.02;
+                let half = |shot: image::Image<image::Handle>, x0: f32, x1: f32| {
+                    iced::widget::pin(shot.content_fit(iced::ContentFit::Fill).opacity(a).width(x1 - x0).height(tall)).x(x0).y(at.y - tall / 2.0)
+                };
+                layers.push(half(image(s.left), from, join)).push(half(image(s.right), join, to))
+            }
+            None => layers.push(sheet(deck::solid(opaque(theme::surface()), false), 0.0, 0.0, a)),
+        };
+        // no picture (yet): the app's icon
+        if bare {
+            let d = fh * 0.35;
+            layers = layers.push(iced::widget::pin(app_icon(&self.apps, &win.app_id, d)).x(at.x - d / 2.0).y(at.y - d / 2.0));
+        }
+        let name = if win.app_id.is_empty() { win.title.clone() } else { search::app_name(&self.apps, &win.app_id) };
+        let words = if win.title.is_empty() || win.title == name { name } else { format!("{name}  ·  {}", win.title) };
+        // about 9 px a character, on two thirds of the card at most
+        let tag = deck::label(&truncate(&words, ((w * 0.66 / 9.0) as usize).clamp(8, 40)), theme::text(), opaque(theme::panel()));
+        // on the card's slant: where its left end is, that far down
+        let inset = w * 0.022;
+        let (tx, down) = (at.x - fw / 2.0 + inset * k, at.y + fh / 2.0 - (inset + deck::LABEL_H) * k + (inset - w / 2.0) * k * deck::SLOPE);
+        layers = layers.push(iced::widget::pin(image(tag.handle).content_fit(iced::ContentFit::Fill).opacity(a).width(tag.width * k).height(tag.height * k)).x(tx).y(down));
+        if a > 0.5 {
+            let d = 22.0 * k;
+            layers = layers.push(iced::widget::pin(app_icon(&self.apps, &win.app_id, d)).x(tx + 12.0 * k).y(down + (deck::LABEL_H * k - d) / 2.0 + 23.0 * k * deck::SLOPE));
+        }
+        layers
+    }
+
+    /// One window on the carousel: its picture (squashed as the card turns) and, while it faces
     /// you, its name and title; shaded as the Overview settings say. A click picks it.
     #[allow(clippy::too_many_arguments)]
     fn flow_card(&self, i: usize, w: &Window, pw: f32, ph: f32, pad: f32, words: bool, a: f32) -> Element<'_, Message> {
@@ -8157,22 +8212,6 @@ mod switcher_tests {
             assert!((c.x - last.x).abs() < 10.0 && (c.scale - last.scale).abs() < 0.01, "jump at {i}");
             last = c;
         }
-    }
-
-    #[test]
-    fn the_deck_flips_the_front_card_away() {
-        let (pw, ph) = (400.0, 250.0);
-        let front = deck_place(0.0, pw, ph);
-        assert_eq!((front.scale, front.squash, front.alpha), (1.0, 1.0, 1.0));
-        // the next one waits behind, smaller and higher
-        let next = deck_place(1.0, pw, ph);
-        assert!(next.scale < 1.0 && next.y < 0.0 && next.z < front.z);
-        // half way through flipping: narrower, to the left, fading, over the rest
-        let half = deck_place(-0.5, pw, ph);
-        assert!(half.squash < 0.8 && half.x < 0.0 && half.alpha < 1.0 && half.z > front.z);
-        // gone once it has turned edge on; far down the deck can't be seen
-        assert!(deck_place(-1.0, pw, ph).alpha < 1e-6);
-        assert!(deck_place(6.0, pw, ph).alpha < 1e-6);
     }
 
     #[test]

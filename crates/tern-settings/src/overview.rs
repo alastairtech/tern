@@ -492,7 +492,7 @@ fn style_choice(c: &Config) -> El {
         match c.switcher_style {
             SwitcherStyle::Grid => "Every window in a grid beside the side panel",
             SwitcherStyle::Carousel => "The windows round a ring in perspective, turning to bring the selected one to the front as you press Tab. The side panel stays",
-            SwitcherStyle::Cards => "The windows as a deck of 3D cards: each Tab flips the front one away to show the next. The side panel stays",
+            SwitcherStyle::Cards => "The windows as a deck of slanted cards filling the space: each Tab sends the front one to the back and the rest step forward. The side panel stays",
         },
         [("Grid", SwitcherStyle::Grid), ("Carousel", SwitcherStyle::Carousel), ("3D cards", SwitcherStyle::Cards)].into_iter().map(|(n, v)| (n, c.switcher_style == v, m(Msg::Style(v)))).collect(),
     );

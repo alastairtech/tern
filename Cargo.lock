@@ -4496,7 +4496,7 @@ dependencies = [
 
 [[package]]
 name = "tern-common"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "image",
  "serde",
@@ -4506,7 +4506,7 @@ dependencies = [
 
 [[package]]
 name = "tern-comp"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "smithay",
  "tracing",
@@ -4515,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "tern-greeter"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "iced",
@@ -4531,7 +4531,7 @@ dependencies = [
 
 [[package]]
 name = "tern-lock"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "iced",
@@ -4546,7 +4546,7 @@ dependencies = [
 
 [[package]]
 name = "tern-osk"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "iced",
@@ -4565,7 +4565,7 @@ dependencies = [
 
 [[package]]
 name = "tern-settings"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ashpd",
  "chrono",
@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "tern-shell"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "freedesktop-desktop-entry",
@@ -4605,7 +4605,7 @@ dependencies = [
 
 [[package]]
 name = "tern-update"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "chrono",
  "iced",
@@ -4619,7 +4619,7 @@ dependencies = [
 
 [[package]]
 name = "tern-wallpaper"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "iced",
  "iced_layershell",

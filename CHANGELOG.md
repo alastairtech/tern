@@ -4,6 +4,11 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.13 · 26 December 2026
+
+- **New 3D cards.** The 3D cards style is redrawn as a deck of slanted cards that fills the space beside the side panel. Each press of Tab sends the front card to the back while the rest step forward, round and round. Every card has its app's icon and name on it, and you can click any card you can see. Pick it under "Super+Tab style" in Settings → Overview. <!-- see: settings overview -->
+- **Fixed: blinking previews.** Large previews of windows with something moving in them, such as a video, could flicker in the overview.
+
 ## v0.1.12 · 26 December 2026
 
 - **Your Super+Tab style for the overview too.** If Super+Tab shows your windows as a carousel or 3D cards, the overview can now open the same way when you tap Super, use the hot corner or make a gesture. Turn on "Use this style for the overview too" in Settings → Overview. <!-- see: settings overview -->
