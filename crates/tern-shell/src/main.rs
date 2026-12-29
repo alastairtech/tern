@@ -517,7 +517,15 @@ struct Shell {
     notes_group: Option<String>,
     toasts: Vec<toasts::Toast>,
     toast_window: Option<window::Id>,
-    toast_hover: Option<u32>,
+    /// The pointer is over the toasts, so they're spread out and stay.
+    toast_hover: bool,
+    /// Toasts fading away.
+    toast_leaving: Vec<toasts::Leaving>,
+    /// They're moving, and when the last frame was.
+    toast_moving: bool,
+    toast_frame_at: Option<Instant>,
+    /// The toast surface's height.
+    toast_room: u32,
     notify_bus: Option<notify::Bus>,
     /// Where the toast surface was opened.
     toast_pos: config::NotifyPosition,
@@ -1590,7 +1598,8 @@ enum Message {
     ToastClick(u32),
     ToastAction(u32, String),
     ToastClose(u32),
-    ToastHover(Option<u32>),
+    ToastHover(bool),
+    ToastFrame,
     ToastTick,
     NoteRemove(u32),
     NotesClear,
@@ -1750,6 +1759,7 @@ impl Shell {
             } else {
                 Subscription::none()
             },
+            if self.toasts_moving() { iced::time::every(Duration::from_millis(8)).map(|_| Message::ToastFrame) } else { Subscription::none() },
             iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick),
             iced::time::every(Duration::from_secs(1)).map(|_| Message::ConfigCheck),
             if self.recording.is_some() { iced::time::every(Duration::from_secs(1)).map(|_| Message::RecordTick) } else { Subscription::none() },
@@ -2793,6 +2803,7 @@ impl Shell {
                 }
                 if self.toast_window == Some(id) {
                     self.toast_window = None;
+                    (self.toast_hover, self.toast_room) = (false, 0);
                 }
                 if self.osd_window == Some(id) {
                     self.osd_window = None;
@@ -3517,10 +3528,10 @@ impl Shell {
             }
             Message::ToastAction(id, key) => return self.invoke(id, key),
             Message::ToastClose(id) => {
-                self.toast_hover = None;
                 return self.drop_toast(id, Some(notify::Reason::Dismissed));
             }
-            Message::ToastHover(h) => self.toast_hover = h,
+            Message::ToastHover(over) => return self.toast_point(over),
+            Message::ToastFrame => return self.toast_frame(),
             Message::ToastTick => return self.toast_tick(),
             Message::NoteRemove(id) => {
                 self.notes.retain(|n| n.id != id);

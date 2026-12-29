@@ -106,7 +106,7 @@ pub fn view(c: &Config) -> El {
         ui::choice("Position", "", NotifyPosition::ALL.iter().map(|p| (p.name(), c.notify_position == *p, m(Msg::Position(*p)))).collect()),
         ui::divider(),
         ui::slider_row("Show for", c.notify_seconds, 2.0..=30.0, " s", |x| m(Msg::Seconds(x)), m(Msg::Save)),
-        text("Unless the app asks for another time. Pointing at one keeps it.").size(ui::SIZE - 2.0).color(ui::dim()),
+        text("Unless the app asks for another time. Several stack up: pointing at them spreads them out and keeps them there.").size(ui::SIZE - 2.0).color(ui::dim()),
         ui::divider(),
         ui::slider_row("At most", c.notify_max, 1.0..=8.0, " at once", |x| m(Msg::Max(x)), m(Msg::Save)),
         ui::divider(),

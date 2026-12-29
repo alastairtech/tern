@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.14 · 30 December 2026
+
+- **Notifications that stack.** When several notifications arrive together, they now gather into a neat stack with the newest in front, and urgent ones ahead of the rest. Point at the stack to spread it out and read them all; it waits while you do. They slide and settle smoothly as they come and go. <!-- see: settings notifications -->
+
 ## v0.1.13 · 26 December 2026
 
 - **New 3D cards.** The 3D cards style is redrawn as a deck of slanted cards that fills the space beside the side panel. Each press of Tab sends the front card to the back while the rest step forward, round and round. Every card has its app's icon and name on it, and you can click any card you can see. Pick it under "Super+Tab style" in Settings → Overview. <!-- see: settings overview -->
