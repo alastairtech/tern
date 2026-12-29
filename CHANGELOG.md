@@ -4,6 +4,11 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.15 · 30 December 2026
+
+- **Tern now builds on niri 26.12.** niri is what arranges your windows, and its newest release has the live window previews and the Super tap that Tern used to need an unfinished version for. Everyone with Tern's own niri now gets this same release, with Tern's touchscreen gestures added. If you have it, this update builds it again, which takes about 10 minutes, and it's used from your next login.
+- **Live previews without Tern's own niri.** Once your system's niri is 26.12 or newer, window previews and tapping Super for the overview work with it as it is. You only need Tern's own niri for touchscreen gestures, and for windows that glide when the on-screen keyboard opens.
+
 ## v0.1.14 · 30 December 2026
 
 - **Notifications that stack.** When several notifications arrive together, they now gather into a neat stack with the newest in front, and urgent ones ahead of the rest. Point at the stack to spread it out and read them all; it waits while you do. They slide and settle smoothly as they come and go. <!-- see: settings notifications -->

@@ -23,7 +23,7 @@
 # TERN_GREETER=1 or 0 (Tern's login screen: on by default when there's none, off when there's
 # another to switch from),
 # TERN_FIREWALL=1 or 0 (firewalld, offered only when no firewall is on),
-# TERN_NIRI=1 or 0 (building the latest niri, for live window previews),
+# TERN_NIRI=1 or 0 (building Tern's niri, for live window previews and touch gestures),
 # TERN_KEYRING=1 or 0 (GNOME Keyring, unlocked at login; on unless 0),
 # TERN_LOOKS=1 or 0 (more fonts and cursor themes for the Theme page),
 # TERN_USER (run as root: the account to install Tern for, made if it doesn't exist),
@@ -608,7 +608,7 @@ if [ -d /run/archiso ] && [ "$(id -u)" -eq 0 ] && [ "${TERN_IN_NEW_SYSTEM:-0}" !
         "Computer   $host, $tz, $locale, keyboard $keymap"
         ""
         "Then       Tern, graphics drivers, Tern's login screen"
-        "           (with fingerprint login), the latest niri,"
+        "           (with fingerprint login), Tern's niri,"
         "           NetworkManager, Bluetooth, firewalld, Flatpak"
         "           with Flathub and the Bazaar app store$([ "$cosmic" = 1 ] && echo ',')")
     [ "$cosmic" = 1 ] && summary+=("           the COSMIC apps")
@@ -1154,18 +1154,13 @@ else
     todo "Tern itself"
 fi
 
-# The latest niri: live window previews in the overview and switcher need window capture,
-# which niri's main branch has and the released niri doesn't yet.
-niri_src="${NIRI_SRC:-}"
-if [ -z "$niri_src" ]; then
-    niri_src="$HOME/Projects/niri"
-    [ -d "$niri_src" ] || niri_src="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
-fi
+# Tern's niri: live window previews in the overview and switcher need window capture, which niri
+# has from 26.12, and touchscreen gestures need Tern's own changes to it.
 niri_tern="$HOME/.local/bin/niri-tern"
 if [ -x "$niri_tern" ]; then
-    ok "The latest niri, built for Tern"
+    ok "niri, built for Tern"
 else
-    todo "The latest niri, for live window previews"
+    todo "Tern's niri, for live window previews and touch gestures"
 fi
 
 # The login screen entry, and a launcher for tern-session where login screens look for programs
@@ -1372,9 +1367,9 @@ if [ ${#missing_gpu[@]} -gt 0 ] || [ ${#gpu_units[@]} -gt 0 ]; then
     plan_add gpu "Graphics drivers" "${missing_gpu[*]}${gpu_units[*]:+ (and ${#gpu_units[@]} services)}" "$(default_on)"
 fi
 if [ -x "$niri_tern" ]; then
-    plan_add niri "Latest niri" "keep it up to date for live window previews" "$(default_on "${TERN_NIRI:-1}")"
+    plan_add niri "Tern's niri" "keep it up to date for live window previews and touch gestures" "$(default_on "${TERN_NIRI:-1}")"
 else
-    plan_add niri "Latest niri" "live window previews in the overview (about 10 minutes)" "$(default_on "${TERN_NIRI:-}")"
+    plan_add niri "Tern's niri" "live window previews and touch gestures (about 10 minutes)" "$(default_on "${TERN_NIRI:-}")"
 fi
 if [ "$session_needed" = 1 ]; then
     plan_add session "Tern on the login screen" "its session entry and app permission prompts" "$(default_on)"
@@ -1582,34 +1577,22 @@ if chosen looks; then
     [ "$RC" = 0 ] || warn "Some cursor themes didn't download. Try again later with: tern cursors"
 fi
 
-# --- the latest niri ---
+# --- Tern's niri ---
 # Built into ~/.local/bin/niri-tern for the Tern session only; the system's niri stays for
-# everything else. Run again, this pulls niri's latest and rebuilds when it changed.
-# ~/Projects/niri, if you have one, is used as it is.
+# everything else. 'tern niri' downloads the release in niri/version and adds Tern's changes; run
+# again, this rebuilds it when either changed. NIRI_SRC builds a checkout of your own instead.
 if chosen niri; then
     rebuild=0
-    if [ -d "$niri_src/.git" ]; then
-        before=$(git -C "$niri_src" rev-parse HEAD)
-        if [ "$niri_src" != "$HOME/Projects/niri" ]; then
-            try "Updating niri's code" git -C "$niri_src" pull --ff-only
-            [ "$RC" = 0 ] || warn "Couldn't update niri's code; building what's there"
-        fi
-        [ "$(git -C "$niri_src" rev-parse HEAD)" != "$before" ] && rebuild=1
-    else
-        run "Downloading niri" git clone --depth 1 https://github.com/niri-wm/niri.git "$niri_src"
-        rebuild=1
-    fi
     [ -x "$niri_tern" ] || rebuild=1
-    # Tern's own changes to niri (niri/patches) changed since it was built
     stamp="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri-patches"
-    [ "$(cat "$stamp" 2>/dev/null)" = "$(cat "$src"/niri/patches/*.patch 2>/dev/null | sha256sum | cut -c1-16)" ] || rebuild=1
+    [ "$(cat "$stamp" 2>/dev/null)" = "$(cat "$src/niri/version" "$src"/niri/patches/*.patch 2>/dev/null | sha256sum | cut -c1-16)" ] || rebuild=1
     if [ "$rebuild" = 1 ]; then
         # PipeWire's Rust bindings are generated with libclang
         if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null && [ "$PACMAN" = 1 ]; then
             run "Installing clang, which niri's build needs" pacman_s clang
         fi
-        try "Building niri (about 10 minutes)" env NIRI_SRC="$niri_src" "$src/bin/tern" niri
-        [ "$RC" = 0 ] || warn "Tern keeps the system's niri (app icons in the overview, not window previews)."
+        try "Building niri (about 10 minutes)" "$src/bin/tern" niri
+        [ "$RC" = 0 ] || warn "Tern keeps the niri it has. Before niri 26.12, the overview shows app icons, not window previews."
     else
         ok "niri for Tern is up to date  $DIM$("$niri_tern" --version 2>/dev/null)$RST"
     fi

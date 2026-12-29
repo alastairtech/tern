@@ -12,11 +12,11 @@
 #   tern nested     open a Tern session in a window, for testing
 #   tern comp       build tern-comp and run it in a window with UniBar and a terminal
 #   tern status     show what is installed and running
-#   tern niri       build niri from source (NIRI_SRC, default ~/Projects/niri, else the installer's
-#                   copy in ~/.local/share/tern/niri) with Tern's changes in niri/patches, and use it
+#   tern niri       build the niri release in niri/version, with Tern's changes in niri/patches, and use it
 #                   for the Tern session from the next login (window pictures in the switcher,
 #                   swiping up for the on-screen keyboard). 'tern update' builds it again when
-#                   the changes change
+#                   the release or the changes change. Its code is kept in ~/.local/share/tern/niri;
+#                   set NIRI_SRC to build a checkout of your own, as it is, instead
 #   tern niri-remove  go back to the system's niri at the next login
 #   tern greeter install  build Tern's login screen and make greetd show it (asks for your
 #                   password; needs only greetd and niri, no other greeter)
@@ -37,16 +37,19 @@ NIRI_CONF="$CONF/niri/config.kdl"
 SESSION_FILE=/usr/share/wayland-sessions/tern.desktop
 # A niri built by 'tern niri', used by the Tern session in place of the system's.
 NIRI_TERN="$BIN/niri-tern"
-# The niri source: yours in ~/Projects/niri, else the copy the installer keeps.
+# The niri source: a checkout of your own if NIRI_SRC names one, else Tern's copy, which is kept at
+# the release in niri/version.
+NIRI_OWN=1
 if [ -z "${NIRI_SRC:-}" ]; then
-    NIRI_SRC="$HOME/Projects/niri"
-    [ -d "$NIRI_SRC" ] || NIRI_SRC="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
+    NIRI_OWN=0
+    NIRI_SRC="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri"
 fi
 
 niri_bin() { if [ -x "$NIRI_TERN" ]; then echo "$NIRI_TERN"; else command -v niri; fi; }
 # Tern's changes to niri (animated room for the on-screen keyboard, swiping up from the bottom
 # edge), and which of them the built niri has.
 NIRI_PATCHES="$REPO/niri/patches"
+NIRI_VERSION="$(cat "$REPO/niri/version")"
 NIRI_PATCHES_STAMP="${XDG_DATA_HOME:-$HOME/.local/share}/tern/niri-patches"
 # The commit the installed build is of, and this checkout: Software Update lists what's new since.
 INSTALLED_STAMP="${XDG_DATA_HOME:-$HOME/.local/share}/tern/installed"
@@ -90,21 +93,42 @@ update_greeter() {
         warn "Tern's login screen wasn't updated: run tern greeter install"
 }
 
+# Put Tern's copy of niri's code at the release in niri/version, downloading it if need be.
+niri_source() {
+    local tag="refs/tags/$NIRI_VERSION"
+    if [ ! -d "$NIRI_SRC/.git" ]; then
+        say "Downloading niri $NIRI_VERSION"
+        git clone -q --depth 1 --branch "$NIRI_VERSION" -c advice.detachedHead=false https://github.com/niri-wm/niri.git "$NIRI_SRC"
+        return
+    fi
+    if ! git -C "$NIRI_SRC" rev-parse -q --verify "$tag^{commit}" >/dev/null; then
+        say "Downloading niri $NIRI_VERSION"
+        git -C "$NIRI_SRC" fetch -q --depth 1 origin "$tag:$tag" || return 1
+    fi
+    # Tern's own copy: anything changed in it is left over from a build that was cut short
+    # (clean keeps target/, which niri's .gitignore names)
+    git -C "$NIRI_SRC" checkout -q -f --detach "$tag" && git -C "$NIRI_SRC" clean -fdq
+}
+
 # Build niri with Tern's changes and use it for the Tern session ('tern niri').
 build_niri() {
-    [ -f "$NIRI_SRC/Cargo.toml" ] || {
-        warn "No niri source in $NIRI_SRC. Clone it first: git clone https://github.com/niri-wm/niri.git $NIRI_SRC"
+    if [ "$NIRI_OWN" = 1 ] && [ ! -f "$NIRI_SRC/Cargo.toml" ]; then
+        warn "No niri source in $NIRI_SRC (NIRI_SRC)"
         return 1
-    }
+    fi
     # PipeWire's Rust bindings are generated with libclang
     # (grep without -q: with pipefail, -q quitting early makes ldconfig fail on SIGPIPE)
     if ! ldconfig -p 2>/dev/null | grep 'libclang\.so' >/dev/null; then
         warn "Building niri needs libclang. Install it first: sudo pacman -S clang"
         return 1
     fi
+    if [ "$NIRI_OWN" = 0 ] && ! niri_source; then
+        warn "Couldn't get the code of niri $NIRI_VERSION (no network?)"
+        return 1
+    fi
     say "Building niri from $NIRI_SRC ($(git -C "$NIRI_SRC" log --oneline -1 2>/dev/null || echo 'not a git checkout'))"
     # Tern's changes to niri, put in for the build and taken out after it, so the source stays as
-    # it was (and 'git pull' updates it). One that's in already (your own checkout) is left be.
+    # it was. One that's in already (your own checkout) is left be.
     local applied=() p
     for p in "$NIRI_PATCHES"/*.patch; do
         [ -f "$p" ] || continue
@@ -139,10 +163,11 @@ build_niri() {
     say "'tern nested' tries it in a window now. 'tern niri-remove' goes back to $(command -v niri)."
 }
 
-# Which of Tern's niri changes there are, to rebuild niri when they change.
-niri_patches_id() { cat "$NIRI_PATCHES"/*.patch 2>/dev/null | sha256sum | cut -c1-16; }
+# Which niri release and which of Tern's changes to it, to rebuild niri when they change.
+# (install.sh works it out the same way.)
+niri_patches_id() { cat "$REPO/niri/version" "$NIRI_PATCHES"/*.patch 2>/dev/null | sha256sum | cut -c1-16; }
 
-# A niri built by 'tern niri' without the current changes (none built: nothing to do).
+# A niri built by 'tern niri' of another release or without the current changes (none built: nothing to do).
 niri_outdated() { [ -x "$NIRI_TERN" ] && [ "$(cat "$NIRI_PATCHES_STAMP" 2>/dev/null)" != "$(niri_patches_id)" ]; }
 
 # Tern's niri config: your niri settings, without DMS's binds, plus Tern's binds.
@@ -463,7 +488,7 @@ update)
     [ "$NO_BUILD" = 1 ] || build
     [ "$NO_BUILD" = 1 ] || record_installed
     if [ "$NO_BUILD" = 0 ] && niri_outdated; then
-        say "Tern's changes to niri changed: building niri again (about 10 minutes)"
+        say "Tern has a newer niri, or new changes to it: building niri $NIRI_VERSION (about 10 minutes)"
         build_niri || warn "niri didn't build; the Tern session keeps the one it has"
     fi
     install_files

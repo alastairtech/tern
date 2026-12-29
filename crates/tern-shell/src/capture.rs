@@ -2,7 +2,7 @@
 //! ext-foreign-toplevel-list (the windows), ext-foreign-toplevel-image-capture-source (a window
 //! as a capture source) and ext-image-copy-capture (copying it into a shared-memory buffer).
 //!
-//! niri has these from its main branch (after 26.04); without them the switcher shows app icons.
+//! niri has these from 26.12; without them the switcher shows app icons.
 //! While the switcher is open each window gets a capture session. The next frame is asked for as
 //! soon as one arrives (at most every [`FRAME`]); the compositor sends it when the window has
 //! changed, and frames with nothing changed are skipped, so the pictures are live but still

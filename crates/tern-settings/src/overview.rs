@@ -516,7 +516,7 @@ pub fn view(c: &Config, st: &State, status: &Option<Result<String, String>>) -> 
     let supported = crate::niri::release_binds();
     let tap_now = SuperTap::of(c);
     let tap_hint = if !supported {
-        "Needs a newer niri than this one (release bindings). Until then the Super+Tab settings below decide; this turns on by itself once niri can do it"
+        "Needs niri 26.12 or newer. Until then the Super+Tab settings below decide; this turns on by itself once niri can do it"
     } else {
         match tap_now {
             SuperTap::Off => "Off: Super by itself does nothing, and Super+Tab opens the overview",

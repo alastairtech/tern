@@ -213,15 +213,18 @@ with Tern's key bindings (`session/binds.kdl`) in place of your own, then the fi
 The shell drives itself from a terminal too: `tern-shell msg switcher show`, `tern-shell msg search query TEXT`,
 `tern-shell msg calendar toggle`, and so on.
 
-**Live window previews** need a compositor that can capture single windows (ext-image-copy-capture). niri 26.04
-can't yet; niri's main branch can. `tern niri` builds niri from `~/Projects/niri` for the Tern session only, and
-`tern niri-remove` goes back. Without it the overview shows app icons instead.
+**Live window previews** need a compositor that can capture single windows (ext-image-copy-capture). niri can from
+26.12; with an older one the overview shows app icons instead.
 
-It builds niri with two small changes of Tern's, in `niri/patches`: windows glide up and down when the
+**Tern's own niri** is for touchscreen gestures, and for live previews where the system's niri is older. `tern niri`
+downloads the niri release named in `niri/version` and builds it for the Tern session only; `tern niri-remove` goes
+back. (Set `NIRI_SRC` to build a checkout of your own instead.)
+
+It has two small changes of Tern's, in `niri/patches`: windows glide up and down when the
 on-screen keyboard makes room for itself, and touchscreen bind triggers for the gestures: `TouchEdgeSwipeUp`
 (and `Down`, `Left`, `Right`) for a finger swiping in from an edge, `TouchSwipe3Up`, `TouchSwipe4Left` and so on,
 and `TouchTap3` and `TouchTap4`. The patches go in for the build and come out after it, so the
-niri checkout stays clean. `tern update` builds niri again when they change.
+niri checkout stays clean. `tern update` builds niri again when they or the release change.
 
 ## Licence
 
