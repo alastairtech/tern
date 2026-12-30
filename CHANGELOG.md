@@ -4,6 +4,10 @@
 
 Every change to Tern since 9 December 2026, newest first, each with its version number from v0.1.0 on, written for people who use Tern rather than people who build it. To get them, open **Software Update** and click **Update** beside Tern.
 
+## v0.1.16 · 30 December 2026
+
+- **The overview opens on the window you're in.** Tapping Super, using the hot corner or making a gesture used to open the overview with your previous window selected. Now the current one is, so pressing Enter takes you straight back to it. Super+Tab still starts on the previous window, for switching quickly between two. <!-- see: shell switcher show -->
+
 ## v0.1.15 · 30 December 2026
 
 - **Tern now builds on niri 26.12.** niri is what arranges your windows, and its newest release has the live window previews and the Super tap that Tern used to need an unfinished version for. Everyone with Tern's own niri now gets this same release, with Tern's touchscreen gestures added. If you have it, this update builds it again, which takes about 10 minutes, and it's used from your next login.

@@ -3040,7 +3040,9 @@ impl Shell {
             }
             Message::Ipc(ipc::Command::SwitcherShow) => {
                 let style = if self.config.overview_uses_style { self.config.switcher_style } else { config::SwitcherStyle::Grid };
-                let t = self.switcher_open_or_step(1, style);
+                // it opens on the window you're in; asked for again while open, it moves on
+                let open = self.switcher.is_some() && self.sw_leaving.is_none();
+                let t = self.switcher_open_or_step(i32::from(open), style);
                 self.sw_sticky = true;
                 return t;
             }
@@ -4259,7 +4261,19 @@ impl Shell {
         self.switcher_open_or_step(d, style)
     }
 
-    /// Open in `style` on the previous window, or move the selection if it is open (which keeps
+    /// Where the selection starts: Super+Tab (1) on the window before this one, Super+Shift+Tab (-1)
+    /// on the last, and the overview (0) on the one you're in, or the latest if you're in none.
+    fn sw_start(&self, d: i32) -> usize {
+        let n = self.sw_list.len();
+        match d {
+            0 => self.sw_from.and_then(|id| self.sw_list.iter().position(|w| w.id == id)).unwrap_or(0),
+            _ if n < 2 => 0,
+            _ if d < 0 => n - 1,
+            _ => 1,
+        }
+    }
+
+    /// Open in `style` on the window `sw_start` gives for `d`, or move the selection if it is open (which keeps
     /// the style it opened in).
     fn switcher_open_or_step(&mut self, d: i32, style: config::SwitcherStyle) -> Task<Message> {
         // pressed again while it zooms out: finish that, and open afresh
@@ -4285,12 +4299,7 @@ impl Shell {
         self.sw_fading.clear();
         self.sw_list = self.windows.iter().filter(|w| !self.config.switcher_hidden_apps.contains(&w.app_id)).cloned().collect();
         self.sw_from = self.windows.iter().find(|w| w.activated).map(|w| w.id);
-        let n = self.sw_list.len();
-        self.sw_sel = match n {
-            0 | 1 => 0,
-            _ if d < 0 => n - 1,
-            _ => 1,
-        };
+        self.sw_sel = self.sw_start(d);
         self.sw_car_pos = self.sw_sel as f32;
         self.pointer_from = None;
         self.hover_armed = false;
@@ -4670,8 +4679,8 @@ impl Shell {
         let n = self.sw_list.len();
         self.sw_sel = match sel.and_then(|id| self.sw_list.iter().position(|w| w.id == id)) {
             Some(i) => i,
-            // the one before this (the first is the window you're in)
-            None => usize::from(n > 1),
+            // Super+Tab: the one before this (the first is the window you're in); the overview: the first
+            None => usize::from(n > 1 && !self.sw_sticky),
         };
     }
 
@@ -8254,6 +8263,20 @@ mod switcher_tests {
     }
     fn win(id: u32, title: &str) -> Window {
         Window { id, title: title.into(), app_id: "app".into(), activated: false }
+    }
+
+    #[test]
+    fn overview_starts_on_the_current_window() {
+        let mut sh = Shell::default();
+        assert_eq!([0, 1, -1].map(|d| sh.sw_start(d)), [0, 0, 0]);
+        sh.sw_list = vec![win(1, "a"), win(2, "b"), win(3, "c")];
+        // in none of them: the latest
+        assert_eq!(sh.sw_start(0), 0);
+        sh.sw_from = Some(1);
+        assert_eq!([0, 1, -1].map(|d| sh.sw_start(d)), [0, 1, 2]);
+        // wherever it is in the list
+        sh.sw_from = Some(3);
+        assert_eq!(sh.sw_start(0), 2);
     }
 
     #[test]
